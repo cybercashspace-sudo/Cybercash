@@ -189,3 +189,74 @@ def test_non_agent_cannot_purchase_idata_bundle(client, db_session):
         headers=headers,
     )
     assert response.status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_agent_cannot_repeat_matching_pending_idata_order(client, db_session, monkeypatch):
+    user = User(
+        email="agent-pending@example.com",
+        password_hash="hashedpassword",
+        is_active=True,
+        is_agent=True,
+        role="agent",
+        status="active",
+    )
+    db_session.add(user)
+    db_session.commit()
+    db_session.refresh(user)
+
+    wallet = Wallet(user_id=user.id, balance=50.0, currency="GHS")
+    agent = Agent(user_id=user.id, status="active", float_balance=0.0, commission_balance=0.0)
+    bundle = BundleCatalog(
+        network="MTN",
+        bundle_code="IDATA_PENDING",
+        amount=5.0,
+        currency="GHS",
+        provider="idata",
+        is_active=True,
+        metadata_json=json.dumps({"idata_package_id": 5}),
+    )
+    db_session.add_all([wallet, agent, bundle])
+    db_session.commit()
+    db_session.refresh(wallet)
+    db_session.refresh(agent)
+    db_session.refresh(bundle)
+
+    pending_order = DataOrder(
+        user_id=user.id,
+        agent_id=agent.id,
+        bundle_catalog_id=bundle.id,
+        network="mtn",
+        phone="0241234567",
+        bundle_id=5,
+        amount=4.5,
+        currency="GHS",
+        status="pending",
+        provider="idata",
+    )
+    db_session.add(pending_order)
+    db_session.commit()
+
+    from backend.routes import data_orders as data_orders_route
+
+    data_orders_route.idata_service.api_key = "test_idata_key"
+    data_orders_route.idata_service.base_url = "https://idatagh.test/wp-json/custom/v1"
+
+    async def _unexpected_provider_call(**_kwargs):
+        raise AssertionError("A duplicate pending order must not reach iData.")
+
+    monkeypatch.setattr(data_orders_route.idata_service, "place_order", _unexpected_provider_call)
+
+    token = create_access_token(data={"sub": user.email})
+    response = client.post(
+        "/agent/data",
+        json={"network": "mtn", "phone": "0241234567", "bundle_id": bundle.id},
+        headers={"Authorization": f"Bearer {token}"},
+    )
+
+    assert response.status_code == 409, response.text
+    assert "still processing" in response.json()["detail"]
+    db_session.refresh(wallet)
+    db_session.refresh(agent)
+    assert wallet.balance == 50.0
+    assert agent.float_balance == 0.0

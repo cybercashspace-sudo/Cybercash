@@ -77,6 +77,8 @@ services:
         value: "false"
       - key: IDATA_API_KEY
         sync: false
+      - key: IDATA_BASE_URL
+        value: https://idatagh.com/wp-json/custom/v1
       - key: AIRTIME_CASH_SMS_WEBHOOK_TOKEN
         sync: false
       - key: AIRTIME_CASH_MOMO_CALLBACK_URL

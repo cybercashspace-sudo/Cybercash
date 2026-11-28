@@ -338,6 +338,28 @@ async def _sync_idata_catalog(db: AsyncSession, *, network: str) -> list[BundleC
         db.add(bundle)
         synced.append(bundle)
 
+    # Keep the app catalog aligned with the provider. Only retire stale rows
+    # after receiving at least one usable package, so a malformed/empty
+    # provider response cannot accidentally disable the whole catalog.
+    if synced:
+        active_provider_ids = {
+            _extract_idata_package_id(bundle)
+            for bundle in synced
+            if _extract_idata_package_id(bundle) is not None
+        }
+        result = await db.execute(
+            select(BundleCatalog).filter(
+                BundleCatalog.network == system_network,
+                BundleCatalog.provider == "idata",
+                BundleCatalog.is_active.is_(True),
+            )
+        )
+        for existing in result.scalars().all():
+            package_id = _extract_idata_package_id(existing)
+            if package_id is not None and package_id not in active_provider_ids:
+                existing.is_active = False
+                db.add(existing)
+
     await db.flush()
     return synced
 

@@ -170,6 +170,26 @@ async def purchase_data_as_agent(
                 detail="Bundle is missing iData package id. Update BundleCatalog.metadata_json with idata_package_id.",
             )
 
+        # Protect agent float/wallet and the provider from an accidental retry
+        # while iData is still resolving the same recipient/package order.
+        pending_result = await db.execute(
+            select(DataOrder.id)
+            .filter(
+                DataOrder.user_id == current_user.id,
+                DataOrder.provider == "idata",
+                DataOrder.status == "pending",
+                DataOrder.network == idata_network,
+                DataOrder.phone == phone,
+                DataOrder.bundle_id == int(provider_package_id),
+            )
+            .limit(1)
+        )
+        if pending_result.scalar_one_or_none() is not None:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="A matching data bundle order is still processing. Check its status before placing it again.",
+            )
+
         selling_price = float(bundle.amount or 0.0)
         if selling_price <= 0:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Bundle price is not configured.")
