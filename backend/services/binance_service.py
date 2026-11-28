@@ -39,6 +39,8 @@ class BinanceService:
     Keeps all secrets server-side (env only) and never logs keys.
     """
 
+    PUBLIC_MARKET_BASE_URL = "https://data-api.binance.vision"
+
     def __init__(self) -> None:
         def _normalize_secret(value: str) -> str:
             cleaned = str(value or "").strip()
@@ -91,14 +93,16 @@ class BinanceService:
         *,
         signed: bool = False,
         params: dict[str, Any] | None = None,
+        base_url: str | None = None,
         _retry_after_time_sync: bool = True,
     ) -> Any:
-        if not self.base_url:
+        request_base_url = str(base_url or self.base_url).strip().rstrip("/")
+        if not request_base_url:
             raise BinanceApiError("BINANCE_BASE_URL is not configured.")
         if signed and not self.is_configured():
             raise BinanceApiError("Binance credentials are not configured.")
 
-        url = f"{self.base_url}{path}"
+        url = f"{request_base_url}{path}"
         base_params = dict(params or {})
 
         headers: dict[str, str] = {}
@@ -144,6 +148,7 @@ class BinanceService:
                     path,
                     signed=signed,
                     params=base_params,
+                    base_url=request_base_url,
                     _retry_after_time_sync=False,
                 )
 
@@ -152,7 +157,18 @@ class BinanceService:
         return payload
 
     async def get_symbol_price(self, symbol: str) -> float:
-        data = await self._request("GET", "/api/v3/ticker/price", signed=False, params={"symbol": symbol})
+        try:
+            data = await self._request(
+                "GET",
+                "/api/v3/ticker/price",
+                signed=False,
+                params={"symbol": symbol},
+                base_url=self.PUBLIC_MARKET_BASE_URL,
+            )
+        except Exception:
+            # Keep compatibility with Binance's standard Spot API if the
+            # dedicated public market-data host is temporarily unavailable.
+            data = await self._request("GET", "/api/v3/ticker/price", signed=False, params={"symbol": symbol})
         if not isinstance(data, dict) or "price" not in data:
             raise BinanceApiError("Unexpected Binance price response.", response=data)
         return float(data["price"])

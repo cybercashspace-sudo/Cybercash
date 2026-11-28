@@ -588,6 +588,7 @@ class AdminDashboardScreen(ActionScreen):
     binance_btc_price_text = StringProperty("BTC/USDT $0.00")
     binance_btc_ghs_value_text = StringProperty("~ GHS 0.00")
     binance_btc_address_text = StringProperty("Address: --")
+    binance_btc_address_message = StringProperty("BTC address is loading. Please wait and try again.")
 
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
@@ -777,8 +778,11 @@ class AdminDashboardScreen(ActionScreen):
 
         self._binance_loading = False
         if not ok or not isinstance(payload, dict):
-            detail = self._extract_detail(payload) or "Unable to load Binance BTC dashboard."
-            self.binance_btc_status_text = f"Binance error: {detail}"
+            detail = "Unable to refresh Binance BTC data. Check the connection and try again."
+            self._binance_btc_address_raw = ""
+            self.binance_btc_status_text = detail
+            self.binance_btc_address_text = "BTC deposit address unavailable."
+            self.binance_btc_address_message = detail
             if not silent:
                 self._set_feedback(detail, "warning")
             return
@@ -789,24 +793,46 @@ class AdminDashboardScreen(ActionScreen):
         usd_price = float(payload.get("usd_price", 0.0) or 0.0)
         ghs_value = float(payload.get("ghs_value", 0.0) or 0.0)
         address = str(payload.get("address") or "").strip()
+        address_status = str(payload.get("address_status") or ("ready" if address else "missing"))
+        address_message = str(payload.get("address_message") or "BTC deposit address is unavailable. Refresh and try again.")
+        balance_available = bool(payload.get("balance_available", configured))
+        price_available = bool(payload.get("price_available", True))
+        deposit_network = str(payload.get("network") or "BTC").strip() or "BTC"
         updated_at = str(payload.get("updated_at") or "").strip()
 
         self._binance_btc_address_raw = address
         if not configured:
-            self.binance_btc_status_text = "Binance not configured (set BINANCE_API_KEY and BINANCE_SECRET_KEY)."
+            self.binance_btc_status_text = "Connect Binance in the backend's private Render settings."
+        elif address_status == "error" or not balance_available:
+            self.binance_btc_status_text = "Binance connected; BTC address lookup needs attention."
+        elif not price_available:
+            self.binance_btc_status_text = "Binance account connected; live BTC price is unavailable."
         else:
             refreshed = f"Updated {updated_at}" if updated_at else "Updated recently"
             self.binance_btc_status_text = f"Binance connected. {refreshed}"
 
-        self.binance_btc_balance_text = f"BTC {btc_balance:,.6f} (locked {btc_locked:,.6f})"
-        self.binance_btc_price_text = f"BTC/USDT ${usd_price:,.2f}"
-        self.binance_btc_ghs_value_text = f"~ GHS {ghs_value:,.2f}"
-        self.binance_btc_address_text = f"Address: {address or '--'}"
+        self.binance_btc_balance_text = (
+            f"BTC {btc_balance:,.6f} (locked {btc_locked:,.6f})"
+            if balance_available
+            else "BTC balance unavailable. Check API read permission."
+        )
+        self.binance_btc_price_text = f"BTC/USDT ${usd_price:,.2f}" if price_available else "BTC/USDT price unavailable"
+        self.binance_btc_ghs_value_text = (
+            f"~ GHS {ghs_value:,.2f}"
+            if balance_available and price_available
+            else "~ GHS --"
+        )
+        self.binance_btc_address_text = (
+            f"Address ({deposit_network}): {address}"
+            if address
+            else address_message
+        )
+        self.binance_btc_address_message = address_message
 
     def copy_binance_btc_address(self) -> None:
         address = str(getattr(self, "_binance_btc_address_raw", "") or "").strip()
         if not address:
-            self._set_feedback("Binance BTC address not available yet.", "warning")
+            self._set_feedback(self.binance_btc_address_message, "warning")
             return
         Clipboard.copy(address)
         self._set_feedback("Binance BTC address copied.", "success")

@@ -169,8 +169,11 @@ async def get_btc_dashboard(admin_user: User = Depends(require_admin)):
 
     try:
         usd_price = await binance_service.get_symbol_price("BTCUSDT")
-    except BinanceApiError as exc:
-        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc))
+        price_available = float(usd_price) > 0
+    except Exception as exc:
+        usd_price = 0.0
+        price_available = False
+        logger.warning("Binance BTC price lookup failed (error_type=%s)", type(exc).__name__)
 
     configured = binance_service.is_configured()
     btc_free = 0.0
@@ -178,35 +181,61 @@ async def get_btc_dashboard(admin_user: User = Depends(require_admin)):
     deposit_address = None
     deposit_network = None
     deposit_tag = None
+    address_status = "not_configured" if not configured else "error"
+    address_message = (
+        "Add Binance API credentials to the backend's private Render settings."
+        if not configured
+        else "Unable to load the BTC deposit address. Refresh and try again."
+    )
+    balance_available = configured
 
     if configured:
         try:
             balance = await binance_service.get_asset_balance("BTC")
             btc_free = float(balance.get("free") or 0.0)
             btc_locked = float(balance.get("locked") or 0.0)
-        except BinanceApiError as exc:
-            raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc))
+        except Exception as exc:
+            balance_available = False
+            logger.warning("Binance BTC balance lookup failed (error_type=%s)", type(exc).__name__)
 
         try:
-            address_payload = await binance_service.get_deposit_address(coin="BTC")
-            deposit_address = address_payload.get("address")
-            deposit_network = address_payload.get("network")
+            address_payload = await binance_service.get_deposit_address(coin="BTC", network="BTC")
+            deposit_address = str(address_payload.get("address") or "").strip() or None
+            deposit_network = str(address_payload.get("network") or "").strip() or None
             deposit_tag = address_payload.get("tag")
-        except BinanceApiError as exc:
-            raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc))
+            if deposit_address:
+                address_status = "ready"
+                address_message = "BTC deposit address is ready to copy."
+            else:
+                address_status = "missing"
+                address_message = (
+                    "Binance did not return a BTC deposit address for this account. "
+                    "Check the BTC deposit page in Binance, then refresh."
+                )
+        except Exception as exc:
+            address_status = "error"
+            address_message = (
+                "Binance could not provide the BTC deposit address. "
+                "Check API read permission and BTC deposit access, then refresh."
+            )
+            logger.warning("Binance BTC deposit address lookup failed (error_type=%s)", type(exc).__name__)
 
-    ghs_value = btc_free * float(usd_price or 0.0) * usd_to_ghs_rate
+    ghs_value = btc_free * float(usd_price or 0.0) * usd_to_ghs_rate if balance_available and price_available else 0.0
     payload = {
         "configured": configured,
         "asset": "BTC",
         "btc_balance": btc_free,
         "btc_locked": btc_locked,
+        "balance_available": balance_available,
+        "price_available": price_available,
         "usd_price": float(usd_price or 0.0),
         "usd_to_ghs_rate": usd_to_ghs_rate,
         "ghs_value": float(ghs_value or 0.0),
         "address": deposit_address,
         "network": deposit_network,
         "tag": deposit_tag,
+        "address_status": address_status,
+        "address_message": address_message,
         "updated_at": updated_at,
         "source": "binance",
     }
