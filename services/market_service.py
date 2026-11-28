@@ -19,7 +19,7 @@ class MarketService(BaseApiService):
             pass
 
         try:
-            response = requests.get("https://api.binance.com/api/v3/ticker/24hr?symbol=BTCUSDT", timeout=8)
+            response = requests.get("https://data-api.binance.vision/api/v3/ticker/24hr?symbol=BTCUSDT", timeout=5)
             response.raise_for_status()
             market = response.json()
             last_price = float(market.get("lastPrice") or market.get("price") or 0.0)

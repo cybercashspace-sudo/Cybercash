@@ -29,6 +29,12 @@ crypto_service = CryptoService()
 logger = logging.getLogger(__name__)
 _fx_cache_lock = threading.Lock()
 _fx_cache = {"rate": None, "updated_at": 0.0, "source_updated_at": None}
+_btc_market_cache_lock = threading.Lock()
+_btc_market_cache = {"payload": None, "updated_at": 0.0}
+_BTC_MARKET_ENDPOINTS = (
+    "https://data-api.binance.vision/api/v3/ticker/24hr?symbol=BTCUSDT",
+    "https://api.binance.com/api/v3/ticker/24hr?symbol=BTCUSDT",
+)
 
 
 def _get_usd_ghs_rate():
@@ -72,19 +78,43 @@ async def get_supported_coins():
 @router.get("/market/btc")
 def get_btc_market_snapshot():
     btc_details = crypto_service.supported_coins.get("BTC", {})
-    try:
-        response = requests.get(
-            "https://api.binance.com/api/v3/ticker/24hr?symbol=BTCUSDT",
-            timeout=8,
-            headers={"Accept": "application/json"},
+    now = time.monotonic()
+    with _btc_market_cache_lock:
+        cached = _btc_market_cache.get("payload")
+        if cached and now - float(_btc_market_cache.get("updated_at", 0.0)) < 5:
+            return dict(cached)
+
+    market_data = None
+    last_error = None
+    for endpoint in _BTC_MARKET_ENDPOINTS:
+        try:
+            response = requests.get(
+                endpoint,
+                timeout=5,
+                headers={"Accept": "application/json"},
+            )
+            response.raise_for_status()
+            market_data = response.json()
+            if not isinstance(market_data, dict):
+                raise ValueError("Invalid BTC market response")
+            break
+        except Exception as exc:
+            last_error = exc
+            market_data = None
+
+    if market_data is None:
+        logger.warning("BTC market feed unavailable (error_type=%s)", type(last_error).__name__)
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="BTC market data is temporarily unavailable. Please try again shortly.",
         )
-        response.raise_for_status()
-        payload = response.json()
-        last_price = float(payload.get("lastPrice") or payload.get("price") or 0.0)
-        price_change_percent = float(payload.get("priceChangePercent") or 0.0)
-        high_price = float(payload.get("highPrice") or 0.0)
-        low_price = float(payload.get("lowPrice") or 0.0)
-        volume = float(payload.get("volume") or 0.0)
+
+    try:
+        last_price = float(market_data.get("lastPrice") or market_data.get("price") or 0.0)
+        price_change_percent = float(market_data.get("priceChangePercent") or 0.0)
+        high_price = float(market_data.get("highPrice") or 0.0)
+        low_price = float(market_data.get("lowPrice") or 0.0)
+        volume = float(market_data.get("volume") or 0.0)
         if last_price <= 0:
             raise ValueError("Invalid BTC quote")
     except Exception as exc:
@@ -96,7 +126,7 @@ def get_btc_market_snapshot():
 
     usd_to_ghs_rate, fx_updated_at = _get_usd_ghs_rate()
     estimated_ghs_per_btc = last_price * usd_to_ghs_rate if usd_to_ghs_rate else None
-    return {
+    snapshot = {
         "symbol": "BTCUSDT",
         "network": btc_details.get("network", "Bitcoin"),
         "min_deposit_btc": float(btc_details.get("min_deposit", 0.0001) or 0.0001),
@@ -113,6 +143,9 @@ def get_btc_market_snapshot():
         "source": "binance",
         "fx_source": "API Ghana" if usd_to_ghs_rate else None,
     }
+    with _btc_market_cache_lock:
+        _btc_market_cache.update(payload=snapshot, updated_at=time.monotonic())
+    return snapshot
 
 @router.post("/wallets", response_model=CryptoWalletResponse, status_code=status.HTTP_201_CREATED)
 async def create_crypto_wallet(

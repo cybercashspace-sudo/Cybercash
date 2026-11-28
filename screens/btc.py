@@ -946,8 +946,8 @@ class BTCScreen(ActionScreen):
 
         try:
             response = requests.get(
-                "https://api.binance.com/api/v3/ticker/24hr?symbol=BTCUSDT",
-                timeout=8,
+                "https://data-api.binance.vision/api/v3/ticker/24hr?symbol=BTCUSDT",
+                timeout=5,
             )
             response.raise_for_status()
             market = response.json()
