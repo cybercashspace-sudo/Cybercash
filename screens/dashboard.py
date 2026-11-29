@@ -1312,7 +1312,9 @@ class DashboardScreen(PullToRefreshMixin, MDScreen):
             self._render_recent_activity(self._recent_activity_rows)
             if error_text and not self.balance_loaded:
                 self.dashboard_status = error_text
-        if error_text:
+        if not error_text:
+            self._last_warning_popup = ""
+        else:
             self._show_warning_popup(self._friendly_sync_message(error_text, "Dashboard sync is temporarily unavailable."))
         self._finish_pull_refresh()
 
