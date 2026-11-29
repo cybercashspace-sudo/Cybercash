@@ -1889,7 +1889,7 @@ KV = """
         BottomNavBar:
             id: bottom_navigation
             opacity: 0
-            nav_variant: "dashboard"
+            nav_variant: "default"
             active_target: "home"
             layout_scale: root.layout_scale
             text_scale: root.text_scale

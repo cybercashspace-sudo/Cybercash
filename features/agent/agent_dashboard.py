@@ -3,11 +3,13 @@ from threading import Thread
 
 from kivy.clock import Clock
 from kivy.lang import Builder
+from kivy.properties import BooleanProperty
 from kivymd.app import MDApp
 from kivymd.uix.screen import MDScreen
 from core.pull_refresh import PullToRefreshMixin
 from core.popup_manager import show_backend_result_popup
 from core.navigation import navigate
+from core.bottom_nav import BottomNavBar  # noqa: F401 - registers the shared KV widget
 
 from features.agent.agent_controller import AgentController
 
@@ -16,11 +18,12 @@ Builder.load_file(str(Path(__file__).with_name("agent_dashboard.kv")))
 
 
 class AgentDashboard(PullToRefreshMixin, MDScreen):
+    loading = BooleanProperty(False)
+
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
         self.controller = AgentController()
         self._agent = {}
-        self.loading = False
 
     def on_enter(self):
         self.load_dashboard()
@@ -29,7 +32,10 @@ class AgentDashboard(PullToRefreshMixin, MDScreen):
         if self.loading:
             return
         self.loading = True
-        Thread(target=self._load_worker, daemon=True).start()
+        try:
+            Thread(target=self._load_worker, daemon=True).start()
+        except Exception:
+            self._finish_dashboard_error("Dashboard is temporarily unavailable. Please try again.")
 
     def _load_worker(self):
         try:

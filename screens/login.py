@@ -276,7 +276,7 @@ class LoginScreen(ResponsiveScreen):
                         session.clear_remember_me()
                     except Exception:
                         pass
-                self.show_message("Login successful.")
+                self.show_message("Welcome back! You are signed in.")
                 app = MDApp.get_running_app()
                 target_screen = "home"
                 if app is not None:

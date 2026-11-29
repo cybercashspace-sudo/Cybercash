@@ -42,12 +42,12 @@ class BottomNavBar(MDCard):
             {"target": "escrow", "icon": "shield-lock-outline", "label": "Escrow"},
             {"target": "settings", "icon": "menu", "label": "Menu"},
         ],
+        # Keep legacy dashboard screens on the same four-button APK navigation.
         "dashboard": [
             {"target": "home", "icon": "home", "label": "Home"},
-            {"target": "wallet", "icon": "wallet-outline", "label": "Wallet"},
-            {"target": "pay_bills", "icon": "qrcode-scan", "label": "Scan & Pay"},
             {"target": "virtual_card", "icon": "credit-card-outline", "label": "Cards"},
-            {"target": "settings", "icon": "account-circle-outline", "label": "Profile"},
+            {"target": "escrow", "icon": "shield-lock-outline", "label": "Escrow"},
+            {"target": "settings", "icon": "menu", "label": "Menu"},
         ],
         "admin": [
             {"target": "admin_dashboard", "icon": "home", "label": "Home"},
@@ -66,6 +66,12 @@ class BottomNavBar(MDCard):
             {"target": "virtual_card", "icon": "credit-card-outline", "label": "Cards"},
             {"target": "btc", "icon": "bitcoin", "label": "BTC"},
             {"target": "settings", "icon": "menu", "label": "Menu"},
+        ],
+        "agent_dashboard": [
+            {"target": "home", "icon": "home", "label": "Home"},
+            {"target": "virtual_card", "icon": "credit-card-outline", "label": "Cards"},
+            {"target": "escrow", "icon": "shield-lock-outline", "label": "Escrow"},
+            {"target": "agent_dashboard", "icon": "account-tie-outline", "label": "Agent"},
         ],
         "agent": [
             {"target": "home", "icon": "home", "label": "Home"},

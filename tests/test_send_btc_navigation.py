@@ -154,6 +154,22 @@ def test_cards_bottom_nav_hit_target_includes_icon_and_label():
     assert NotificationBadge.on_touch_up(None, None) is False
 
 
+def test_every_bottom_navigation_variant_uses_four_apk_buttons():
+    assert BottomNavBar._variants
+    assert all(len(items) == 4 for items in BottomNavBar._variants.values())
+
+
+def test_agent_dashboard_uses_registered_four_button_navigation():
+    assert SCREEN_SPECS["agent_dashboard"] == ("features.agent.agent_dashboard", "AgentDashboard")
+    from features.agent import agent_dashboard
+
+    kv = Path(agent_dashboard.__file__).with_name("agent_dashboard.kv").read_text(encoding="utf-8")
+    assert kv.count("BottomNavBar:") == 1
+    assert 'nav_variant: "agent_dashboard"' in kv
+    assert 'active_target: "agent_dashboard"' in kv
+    assert "Loading agent dashboard..." in kv
+
+
 def test_bottom_nav_glyph_is_centered_in_icon_card():
     import inspect
     from core.bottom_nav import BottomNavBar

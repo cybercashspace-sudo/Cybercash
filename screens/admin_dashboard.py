@@ -674,7 +674,14 @@ class AdminDashboardScreen(ActionScreen):
 
         self._dashboard_loading = True
         generation = self._screen_generation
-        Thread(target=self._load_dashboard_worker, args=(generation, silent), daemon=True).start()
+        try:
+            Thread(target=self._load_dashboard_worker, args=(generation, silent), daemon=True).start()
+        except Exception:
+            self._dashboard_loading = False
+            message = "Admin dashboard is temporarily unavailable. Please try again."
+            self._set_feedback(message, "warning")
+            if not silent:
+                self._show_popup("Admin Dashboard", message)
 
     def _load_dashboard_worker(self, generation: int, silent: bool) -> None:
         try:
@@ -757,7 +764,14 @@ class AdminDashboardScreen(ActionScreen):
             return
         self._binance_loading = True
         generation = self._screen_generation
-        Thread(target=self._refresh_binance_worker, args=(generation, silent), daemon=True).start()
+        try:
+            Thread(target=self._refresh_binance_worker, args=(generation, silent), daemon=True).start()
+        except Exception:
+            self._binance_loading = False
+            message = "Unable to refresh BTC data right now. Please try again."
+            self.binance_btc_status_text = message
+            if not silent:
+                self._show_popup("BTC Data", message)
 
     def _refresh_binance_worker(self, generation: int, silent: bool) -> None:
         try:

@@ -1312,6 +1312,8 @@ class DashboardScreen(PullToRefreshMixin, MDScreen):
             self._render_recent_activity(self._recent_activity_rows)
             if error_text and not self.balance_loaded:
                 self.dashboard_status = error_text
+        if error_text:
+            self._show_warning_popup(self._friendly_sync_message(error_text, "Dashboard sync is temporarily unavailable."))
         self._finish_pull_refresh()
 
     def load_dashboard_data(self):
@@ -1336,8 +1338,15 @@ class DashboardScreen(PullToRefreshMixin, MDScreen):
         self._is_loading = True
         self._load_sequence += 1
         sequence = self._load_sequence
-        self.dashboard_status = "Refreshing dashboard..."
-        threading.Thread(target=self._load_dashboard_worker, args=(token, sequence), daemon=True).start()
+        self.dashboard_status = "Loading dashboard..."
+        try:
+            threading.Thread(target=self._load_dashboard_worker, args=(token, sequence), daemon=True).start()
+        except Exception:
+            self._is_loading = False
+            message = "Dashboard is temporarily unavailable. Please try again."
+            self.dashboard_status = message
+            self._show_warning_popup(message)
+            self._finish_pull_refresh()
 
     def _go_to_screen(self, screen_name: str):
         app = MDApp.get_running_app()
