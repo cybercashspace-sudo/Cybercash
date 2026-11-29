@@ -25,6 +25,13 @@ def test_agent_kyc_screen_has_back_button_four_agent_nav_and_document_uploads():
     assert "failover=False" in source
 
 
+def test_kyc_photo_labels_use_supported_centered_shortening():
+    layout = Path("features/agent/agent_kyc.kv").read_text(encoding="utf-8")
+
+    assert 'shorten_from: "middle"' not in layout
+    assert layout.count('shorten_from: "center"') == 3
+
+
 def test_kyc_submission_error_popup_does_not_display_backend_response_text():
     from features.agent.agent_kyc import AgentKycScreen
 
@@ -141,3 +148,4 @@ def test_kyc_response_finishes_loading_without_showing_popup_on_another_screen()
     AgentKycScreen._apply_submission(harness, {"ok": False, "status_code": 500}, 1)
     assert harness.loading is False
     assert messages == []
+
