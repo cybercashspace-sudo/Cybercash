@@ -152,3 +152,15 @@ def test_cards_bottom_nav_hit_target_includes_icon_and_label():
     assert NotificationBadge.on_touch_down(None, None) is False
     assert NotificationBadge.on_touch_move(None, None) is False
     assert NotificationBadge.on_touch_up(None, None) is False
+
+
+def test_bottom_nav_glyph_is_centered_in_icon_card():
+    import inspect
+    from core.bottom_nav import BottomNavBar
+
+    source = inspect.getsource(BottomNavBar._rebuild)
+    assert 'pos_hint={"center_x": 0.5, "center_y": 0.5}' in source
+    assert 'halign="center"' in source
+    assert 'valign="middle"' in source
+    assert "text_size=(dp(46 * layout_scale), dp(46 * layout_scale))" in source
+

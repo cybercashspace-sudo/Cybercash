@@ -336,6 +336,7 @@ class BottomNavBar(MDCard):
                 pos_hint={"center_x": 0.5, "center_y": 0.5},
                 halign="center",
                 valign="middle",
+                text_size=(dp(46 * layout_scale), dp(46 * layout_scale)),
                 theme_text_color="Custom",
                 text_color=[0.08, 0.08, 0.08, 1] if is_active else text_color,
             )
@@ -377,3 +378,4 @@ try:
     Factory.register("BottomNavBar", cls=BottomNavBar)
 except Exception:
     pass
+
