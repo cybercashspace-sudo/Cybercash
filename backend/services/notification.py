@@ -126,6 +126,8 @@ class NotificationService:
         sender_number: str | None = None,
         receiver_name: str | None = None,
         receiver_number: str | None = None,
+        fee: Decimal | float | int | str | None = None,
+        reference: str | None = None,
         idempotency_key: str | None = None,
     ) -> dict:
         try:
@@ -153,6 +155,17 @@ class NotificationService:
             sender = _format_transfer_party(sender_name, sender_number, "Sender")
             receiver = _format_transfer_party(receiver_name, receiver_number, "Receiver")
             message = f"{message} {sender} {receiver}"
+        if fee is not None:
+            try:
+                fee_value = Decimal(str(fee)).quantize(Decimal("0.01"))
+                if fee_value < 0:
+                    raise ValueError("fee cannot be negative")
+                message = f"{message} Fees: {currency.upper()} {fee_value:.2f}."
+            except Exception:
+                logger.warning("Transaction notification fee omitted for user_id=%s: invalid fee", user.id)
+        clean_reference = " ".join(str(reference or "").split())[:100]
+        if clean_reference:
+            message = f"{message} Reference: {clean_reference}."
         return await self.send_to_user(user, message, subject=subject, idempotency_key=idempotency_key)
 
     async def send_to_user_id(

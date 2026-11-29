@@ -126,6 +126,8 @@ async def test_transfer_email_includes_both_party_names_and_numbers_safely(monke
         sender_number="0241234567",
         receiver_name="Kojo <Test>",
         receiver_number="0207654321",
+        fee="1.25",
+        reference="TRX-42",
         idempotency_key="transaction:8:user:8:success",
     )
 
@@ -134,6 +136,8 @@ async def test_transfer_email_includes_both_party_names_and_numbers_safely(monke
     body = sends[0][2]
     assert "Sender: Ama Mensah (0241234567)" in body
     assert "Receiver: Kojo &lt;Test&gt; (0207654321)" in body
+    assert "Fees: GHS 1.25" in body
+    assert "Reference: TRX-42" in body
     assert sends[0][3]["idempotency_key"] == "transaction:8:user:8:success"
 
 

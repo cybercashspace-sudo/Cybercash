@@ -109,8 +109,14 @@ def _tx_to_dict(
         or metadata.get("reference")
         or metadata.get("provider_reference")
         or metadata.get("payment_reference")
+        or f"TRX-{t.id}"
         or ""
     ).strip()
+    fee_value = metadata.get("transfer_fee", metadata.get("fee", metadata.get("transaction_fee")))
+    try:
+        fee_value = max(Decimal("0.00"), Decimal(str(fee_value)).quantize(Decimal("0.01"))) if fee_value is not None else None
+    except Exception:
+        fee_value = None
     direction = str(metadata.get("direction") or t.entry_type or "").strip().lower()
     counterparty_name = receiver_name if direction in {"send", "debit", "out", "outgoing"} else sender_name
     counterparty_role = "Receiver" if direction in {"send", "debit", "out", "outgoing"} else "Sender"
@@ -129,6 +135,7 @@ def _tx_to_dict(
         "status": t.status,
         "timestamp": timestamp.isoformat() if timestamp else datetime.now(timezone.utc).isoformat(),
         "reference": reference,
+        "fee": float(fee_value) if fee_value is not None else None,
         "username": str(getattr(user, "full_name", "") or "").strip(),
         "momo_number": str(getattr(user, "momo_number", "") or getattr(user, "phone_number", "") or "").strip(),
         "sender_name": sender_name,
@@ -618,6 +625,10 @@ async def transfer_funds(
         await db.flush()
 
         transfer_reference = f"TRX-{int(sender_transaction.id)}"
+        for transfer_transaction in (sender_transaction, recipient_transaction):
+            transfer_metadata = _safe_load_metadata(transfer_transaction.metadata_json)
+            transfer_metadata["reference"] = transfer_reference
+            transfer_transaction.metadata_json = json.dumps(transfer_metadata, default=str)
         sender_party = _transaction_party_label(current_user)
         recipient_party = _transaction_party_label(recipient_user)
         db.add_all(
@@ -683,6 +694,8 @@ async def transfer_funds(
                 sender_number=str(current_user.momo_number or current_user.phone_number or "").strip(),
                 receiver_name=str(recipient_user.full_name or "").strip(),
                 receiver_number=str(recipient_user.momo_number or recipient_user.phone_number or "").strip(),
+                fee=transfer_fee,
+                reference=transfer_reference,
                 idempotency_key=f"transaction:{sender_transaction.id}:user:{current_user.id}:success",
             ),
             notification_service.send_transaction_notification(
@@ -696,6 +709,8 @@ async def transfer_funds(
                 sender_number=str(current_user.momo_number or current_user.phone_number or "").strip(),
                 receiver_name=str(recipient_user.full_name or "").strip(),
                 receiver_number=str(recipient_user.momo_number or recipient_user.phone_number or "").strip(),
+                fee=transfer_fee,
+                reference=transfer_reference,
                 idempotency_key=f"transaction:{recipient_transaction.id}:user:{recipient_user.id}:success",
             ),
             return_exceptions=True,

@@ -166,6 +166,7 @@ async def initiate_momo_bill_payment(
             raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Failed to process bill payment.")
 
         db_payment.processor_transaction_id = sim_response.get("processor_transaction_id")
+        db_transaction.provider_reference = db_payment.processor_transaction_id
         db_payment.status = "successful"
         db_transaction.status = "completed"
         await db.commit()
@@ -180,6 +181,7 @@ async def initiate_momo_bill_payment(
             bill_payment_request.amount,
             currency=bill_payment_request.currency,
             subject="Bill payment successful",
+            reference=db_payment.processor_transaction_id or f"TRX-{db_transaction.id}",
             idempotency_key=f"transaction:{db_transaction.id}:user:{current_user.id}:success",
         )
         return db_payment

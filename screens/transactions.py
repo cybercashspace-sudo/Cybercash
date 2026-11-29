@@ -139,6 +139,53 @@ class TransactionScreen(ActionScreen):
     def _format_currency(value: object) -> str:
         return f"{safe_float(value):,.2f}"
 
+    @staticmethod
+    def _clean_detail(value: object, fallback: str = "Not available") -> str:
+        cleaned = " ".join(str(value or "").split())
+        return cleaned[:120] if cleaned else fallback
+
+    def _transaction_detail_message(self, tx: dict) -> str:
+        currency = self._clean_detail(tx.get("currency"), "GHS").upper()
+        amount = abs(safe_float(tx.get("amount", 0.0)))
+        fee = tx.get("fee")
+        fee_text = f"{currency} {self._format_currency(fee)}" if fee is not None else "Not provided"
+        reference = self._clean_detail(tx.get("reference"))
+        raw_timestamp = str(tx.get("timestamp", "") or "")
+        timestamp = self._friendly_time(raw_timestamp)
+        try:
+            parsed_timestamp = datetime.fromisoformat(raw_timestamp.replace("Z", "+00:00"))
+            if parsed_timestamp.tzinfo is None:
+                parsed_timestamp = parsed_timestamp.replace(tzinfo=timezone.utc)
+            timestamp = parsed_timestamp.astimezone().strftime("%d %b %Y, %I:%M %p")
+        except (TypeError, ValueError, OverflowError):
+            pass
+        lines = [
+            f"Type: {self._friendly_title(tx)}",
+            f"Amount: {currency} {self._format_currency(amount)}",
+            f"Fees: {fee_text}",
+        ]
+        sender = self._clean_detail(tx.get("sender_name"), "")
+        sender_number = self._clean_detail(tx.get("sender_number"), "")
+        receiver = self._clean_detail(tx.get("receiver_name"), "")
+        receiver_number = self._clean_detail(tx.get("receiver_number"), "")
+        account_name = self._clean_detail(tx.get("username"), "")
+        account_number = self._clean_detail(tx.get("momo_number"), "")
+        if sender or sender_number:
+            lines.append(f"Sender: {sender or 'CyberCash user'}{f' ({sender_number})' if sender_number else ''}")
+        if receiver or receiver_number:
+            lines.append(f"Receiver: {receiver or 'CyberCash user'}{f' ({receiver_number})' if receiver_number else ''}")
+        if not sender and not receiver and (account_name or account_number):
+            lines.append(f"Account: {account_name or 'CyberCash user'}{f' ({account_number})' if account_number else ''}")
+        lines.extend([
+            f"Date: {timestamp}",
+            f"Reference: {reference}",
+            f"Status: {self._clean_detail(tx.get('status'), 'Pending').title()}",
+        ])
+        return "\n".join(lines)
+
+    def _show_transaction_details(self, tx: dict) -> None:
+        self._show_popup("Transaction details", self._transaction_detail_message(tx))
+
     def _friendly_title(self, tx: dict) -> str:
         key = str(tx.get("type", "") or "").strip().lower()
         metadata = self._parse_metadata(tx)
@@ -210,6 +257,7 @@ class TransactionScreen(ActionScreen):
             elevation=0,
             padding=[dp(12 * layout_scale), dp(8 * layout_scale), dp(12 * layout_scale), dp(8 * layout_scale)],
         )
+        card.bind(on_release=lambda *_args, transaction=tx: self._show_transaction_details(transaction))
         row = MDBoxLayout(orientation="horizontal", spacing=dp(8 * layout_scale))
         meta = MDBoxLayout(orientation="vertical", spacing=dp(2 * layout_scale))
         meta.add_widget(

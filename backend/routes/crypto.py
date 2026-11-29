@@ -427,6 +427,7 @@ async def crypto_deposit_webhook(
                     amount,
                     currency=coin_type,
                     subject=f"{coin_type} deposit successful",
+                    reference=db_crypto_transaction.transaction_hash or f"CRYPTO-{db_crypto_transaction.id}",
                     idempotency_key=f"crypto-deposit:{db_crypto_transaction.id}:user:{crypto_wallet.user_id}:success",
                 )
         except Exception as exc:

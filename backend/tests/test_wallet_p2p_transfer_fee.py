@@ -1,3 +1,5 @@
+from decimal import Decimal
+
 from backend.core.security import create_access_token
 from backend.core.transaction_types import TransactionType
 from backend.models import Transaction, User, UserNotification, Wallet
@@ -188,12 +190,16 @@ def test_p2p_transaction_history_shows_sender_and_receiver_names_without_leaking
     assert sent["receiver_number"] == recipient.phone_number
     assert sent["counterparty_role"] == "Receiver"
     assert sent["description"] == "Sent to Receiver Example"
+    assert sent["fee"] == 0.0
+    assert sent["reference"] == f"TRX-{sent['id']}"
     assert received["sender_name"] == "Sender Example"
     assert received["receiver_name"] == "Receiver Example"
     assert received["sender_number"] == sender.phone_number
     assert received["receiver_number"] == recipient.phone_number
     assert received["counterparty_role"] == "Sender"
     assert received["description"] == "Received from Sender Example"
+    assert received["fee"] == 0.0
+    assert received["reference"] == f"TRX-{sent['id']}"
     assert "metadata_json" not in sent and "metadata_json" not in received
     assert "p2p_names_receiver@test.com" not in str(sent)
     assert "p2p_names_sender@test.com" not in str(received)
@@ -215,10 +221,14 @@ def test_p2p_transaction_history_shows_sender_and_receiver_names_without_leaking
     assert email_by_user[sender.id]["sender_number"] == sender.phone_number
     assert email_by_user[sender.id]["receiver_name"] == "Receiver Example"
     assert email_by_user[sender.id]["receiver_number"] == recipient.phone_number
+    assert email_by_user[sender.id]["fee"] == Decimal("0.00")
+    assert email_by_user[sender.id]["reference"] == f"TRX-{sent['id']}"
     assert email_by_user[recipient.id]["sender_name"] == "Sender Example"
     assert email_by_user[recipient.id]["sender_number"] == sender.phone_number
     assert email_by_user[recipient.id]["receiver_name"] == "Receiver Example"
     assert email_by_user[recipient.id]["receiver_number"] == recipient.phone_number
+    assert email_by_user[recipient.id]["fee"] == Decimal("0.00")
+    assert email_by_user[recipient.id]["reference"] == f"TRX-{sent['id']}"
 
 
 def test_p2p_transfer_idempotency_replays_success_without_duplicate_debit(client, db_session):

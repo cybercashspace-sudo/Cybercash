@@ -237,6 +237,16 @@ class TransactionEngine:
                 amount=amount,
                 currency=wallet.currency or "GHS",
                 direction="send" if normalized_type == TransactionType.TRANSFER else None,
+                fee=(metadata or {}).get("transfer_fee", (metadata or {}).get("fee", (metadata or {}).get("transaction_fee"))),
+                reference=str(
+                    (metadata or {}).get("reference")
+                    or (metadata or {}).get("provider_reference")
+                    or f"TRX-{transaction.id}"
+                ),
+                sender_name=(metadata or {}).get("sender_name"),
+                sender_number=(metadata or {}).get("sender_number") or (metadata or {}).get("sender_wallet_id"),
+                receiver_name=(metadata or {}).get("receiver_name") or (metadata or {}).get("recipient_name"),
+                receiver_number=(metadata or {}).get("receiver_number") or (metadata or {}).get("recipient_number") or (metadata or {}).get("recipient_wallet_id"),
                 notification_key=f"transaction:{transaction.id}:user:{user_id}:success",
             )
             await self._notify_transaction_recipient(
@@ -353,6 +363,12 @@ class TransactionEngine:
                 amount=transaction.amount,
                 currency=transaction.currency or "GHS",
                 direction="send" if normalize_transaction_type(transaction.type) == TransactionType.TRANSFER else None,
+                fee=metadata.get("transfer_fee", metadata.get("fee", metadata.get("transaction_fee"))),
+                reference=str(metadata.get("reference") or metadata.get("provider_reference") or f"TRX-{transaction.id}"),
+                sender_name=metadata.get("sender_name"),
+                sender_number=metadata.get("sender_number") or metadata.get("sender_wallet_id"),
+                receiver_name=metadata.get("receiver_name") or metadata.get("recipient_name"),
+                receiver_number=metadata.get("receiver_number") or metadata.get("recipient_number") or metadata.get("recipient_wallet_id"),
                 notification_key=f"transaction:{transaction.id}:user:{transaction.user_id}:success",
             )
             await self._notify_transaction_recipient(
@@ -1032,6 +1048,12 @@ class TransactionEngine:
                 amount=amount,
                 currency=currency,
                 direction="receive",
+                fee=metadata.get("transfer_fee", metadata.get("fee", metadata.get("transaction_fee"))),
+                reference=str(metadata.get("reference") or metadata.get("provider_reference") or f"TRX-{transaction_id}"),
+                sender_name=metadata.get("sender_name"),
+                sender_number=metadata.get("sender_number") or metadata.get("sender_wallet_id"),
+                receiver_name=metadata.get("receiver_name") or metadata.get("recipient_name"),
+                receiver_number=metadata.get("receiver_number") or metadata.get("recipient_number") or metadata.get("recipient_wallet_id"),
                 notification_key=f"transaction:{transaction_id}:user:{recipient_id}:success",
             )
         elif transaction_type == TransactionType.ESCROW_RELEASE:
@@ -1062,6 +1084,12 @@ class TransactionEngine:
         amount: Decimal | float | int | str | None = None,
         currency: str = "GHS",
         direction: str | None = None,
+        fee: Decimal | float | int | str | None = None,
+        reference: str | None = None,
+        sender_name: str | None = None,
+        sender_number: str | None = None,
+        receiver_name: str | None = None,
+        receiver_number: str | None = None,
         subject: str = "Transaction update",
         notification_key: str | None = None,
     ):
@@ -1082,6 +1110,12 @@ class TransactionEngine:
                     currency=currency,
                     subject=subject,
                     direction=direction,
+                    fee=fee,
+                    reference=reference,
+                    sender_name=sender_name,
+                    sender_number=sender_number,
+                    receiver_name=receiver_name,
+                    receiver_number=receiver_number,
                     idempotency_key=notification_key,
                 )
             else:
