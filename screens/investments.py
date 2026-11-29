@@ -5,7 +5,7 @@ from threading import Thread
 
 from kivy.clock import Clock
 from kivy.lang import Builder
-from kivy.properties import StringProperty
+from kivy.properties import BooleanProperty, StringProperty
 
 from core.screen_actions import ActionScreen
 from core.popup_manager import show_confirm_dialog
@@ -222,7 +222,8 @@ KV = """
 
                         MDRaisedButton:
                             id: invest_button
-                            text: "Invest Now"
+                            text: root.investment_button_text
+                            disabled: root.investment_busy
                             md_bg_color: GOLD_SOFT
                             text_color: BG
                             size_hint_y: None
@@ -269,13 +270,17 @@ KV = """
                             height: self.minimum_height
 
                             MDRaisedButton:
-                                text: "Load Active"
+                                id: load_active_button
+                                text: root.active_load_button_text
+                                disabled: root.active_load_busy
                                 size_hint_y: None
                                 height: dp(46 * root.layout_scale)
                                 on_release: root.load_last_active_investment()
 
                             MDRaisedButton:
-                                text: "Payout"
+                                id: payout_button
+                                text: root.payout_button_text
+                                disabled: root.payout_busy
                                 size_hint_y: None
                                 height: dp(46 * root.layout_scale)
                                 on_release: root.payout_investment()
@@ -307,7 +312,13 @@ KV = """
 
 class InvestmentScreen(ActionScreen):
     investment_summary = StringProperty("No active investment loaded.")
-    main_balance_display = StringProperty("GHS 0.00")
+    main_balance_display = StringProperty("Loading balance...")
+    investment_busy = BooleanProperty(False)
+    payout_busy = BooleanProperty(False)
+    active_load_busy = BooleanProperty(False)
+    investment_button_text = StringProperty("Invest Now")
+    payout_button_text = StringProperty("Payout")
+    active_load_button_text = StringProperty("Load Active")
     selected_duration_text = StringProperty(str(DEFAULT_INVESTMENT_PERIOD_DAYS))
     projection_text = StringProperty("Enter amount and pick a period to preview your standard profit.")
     lock_note_text = StringProperty(
@@ -391,7 +402,15 @@ class InvestmentScreen(ActionScreen):
         if self._wallet_load_in_progress:
             return
         self._wallet_load_in_progress = True
-        Thread(target=self._load_wallet_balance_worker, args=(bool(notify),), daemon=True).start()
+        self.main_balance_display = "Loading balance..."
+        try:
+            Thread(target=self._load_wallet_balance_worker, args=(bool(notify),), daemon=True).start()
+        except Exception:
+            self._wallet_load_in_progress = False
+            self.main_balance_display = "Balance unavailable"
+            message = "We could not load your balance right now. Please try again."
+            self._set_feedback(message, "error")
+            self._show_popup("Balance unavailable", message)
 
     def _load_wallet_balance_worker(self, notify: bool):
         try:
@@ -404,13 +423,18 @@ class InvestmentScreen(ActionScreen):
         self._wallet_load_in_progress = False
         ok, payload = result
         if ok and isinstance(payload, dict):
-            balance = float(payload.get("balance", 0.0) or 0.0)
-            self.main_balance_display = f"GHS {balance:,.2f}"
-            if notify:
-                self._set_feedback("Main balance updated.", "success")
-            return
+            try:
+                balance = float(payload.get("balance", 0.0) or 0.0)
+                if balance >= 0 and balance < float("inf"):
+                    self.main_balance_display = f"GHS {balance:,.2f}"
+                    if notify:
+                        self._set_feedback("Main balance updated.", "success")
+                    return
+            except (TypeError, ValueError, OverflowError):
+                pass
 
         detail = self._extract_detail(payload) or "Unable to load main balance."
+        self.main_balance_display = "Balance unavailable"
         self._set_feedback(detail, "error")
         if notify:
             self._show_popup("Balance Sync Error", detail)
@@ -507,6 +531,8 @@ class InvestmentScreen(ActionScreen):
             )
             return
         self._investment_busy = True
+        self.investment_busy = True
+        self.investment_button_text = "Please wait..."
         button = self.ids.get("invest_button")
         if button is not None:
             button.disabled = True
@@ -515,11 +541,23 @@ class InvestmentScreen(ActionScreen):
             self._pending_investment_terms = terms
         self._set_feedback("Confirming PIN and creating your investment...", "info")
         request_id = self._pending_investment_request_id
-        Thread(
-            target=self._create_investment_worker,
-            args=(float(amount), int(duration), str(pin), request_id),
-            daemon=True,
-        ).start()
+        try:
+            Thread(
+                target=self._create_investment_worker,
+                args=(float(amount), int(duration), str(pin), request_id),
+                daemon=True,
+            ).start()
+        except Exception:
+            self._investment_busy = False
+            self.investment_busy = False
+            self.investment_button_text = "Invest Now"
+            self._pending_investment_request_id = ""
+            self._pending_investment_terms = None
+            if "investment_pin" in self.ids:
+                self.ids.investment_pin.text = ""
+            message = "We could not start the investment request. Please try again."
+            self._set_feedback(message, "error")
+            self._show_popup("Investment not started", message)
 
     def _create_investment_worker(self, amount, duration, pin, request_id):
         try:
@@ -542,6 +580,8 @@ class InvestmentScreen(ActionScreen):
 
     def _finish_investment_request(self, result, amount, duration):
         self._investment_busy = False
+        self.investment_busy = False
+        self.investment_button_text = "Invest Now"
         button = self.ids.get("invest_button")
         if button is not None:
             button.disabled = False
@@ -581,7 +621,10 @@ class InvestmentScreen(ActionScreen):
 
         detail = self._extract_detail(payload) or "Unable to create investment. Please try again."
         status_code = int(payload.get("_status_code", 0) or 0) if isinstance(payload, dict) else 0
-        if status_code:
+        # Keep the idempotency key when delivery is uncertain (timeouts and server
+        # errors may happen after the transaction commits). Only definitive client
+        # rejections are safe to retry with a fresh key.
+        if 400 <= status_code < 500 and status_code not in {408, 409, 425, 429}:
             self._pending_investment_request_id = ""
             self._pending_investment_terms = None
         if "locked" in detail.lower():
@@ -595,8 +638,18 @@ class InvestmentScreen(ActionScreen):
         if self._investment_history_load_in_progress:
             return
         self._investment_history_load_in_progress = True
+        self.active_load_busy = True
+        self.active_load_button_text = "Loading..."
         self._set_feedback("Loading active investments...", "info")
-        Thread(target=self._load_active_investment_worker, daemon=True).start()
+        try:
+            Thread(target=self._load_active_investment_worker, daemon=True).start()
+        except Exception:
+            self._investment_history_load_in_progress = False
+            self.active_load_busy = False
+            self.active_load_button_text = "Load Active"
+            message = "We could not load your investment right now. Please try again."
+            self._set_feedback(message, "error")
+            self._show_popup("Load failed", message)
 
     def _load_active_investment_worker(self):
         try:
@@ -607,6 +660,8 @@ class InvestmentScreen(ActionScreen):
 
     def _finish_active_investment_load(self, result):
         self._investment_history_load_in_progress = False
+        self.active_load_busy = False
+        self.active_load_button_text = "Load Active"
         ok, payload = result
         if not ok or not isinstance(payload, list):
             detail = self._extract_detail(payload) or "Unable to load investments."
@@ -668,12 +723,24 @@ class InvestmentScreen(ActionScreen):
     def _submit_payout(self, investment_id, pin):
         # Keep the request lock until the server confirms the payout, preventing duplicate taps.
         self._payout_busy = True
+        self.payout_busy = True
+        self.payout_button_text = "Please wait..."
         self._set_feedback("Checking maturity and processing payout...", "info")
-        Thread(
-            target=self._payout_worker,
-            args=(int(investment_id), str(pin)),
-            daemon=True,
-        ).start()
+        try:
+            Thread(
+                target=self._payout_worker,
+                args=(int(investment_id), str(pin)),
+                daemon=True,
+            ).start()
+        except Exception:
+            self._payout_busy = False
+            self.payout_busy = False
+            self.payout_button_text = "Payout"
+            if "payout_pin" in self.ids:
+                self.ids.payout_pin.text = ""
+            message = "We could not start the payout request. Please try again."
+            self._set_feedback(message, "error")
+            self._show_popup("Payout not started", message)
 
     def _payout_worker(self, investment_id, pin):
         try:
@@ -691,6 +758,8 @@ class InvestmentScreen(ActionScreen):
 
     def _finish_payout(self, result, investment_id):
         self._payout_busy = False
+        self.payout_busy = False
+        self.payout_button_text = "Payout"
         if "payout_pin" in self.ids:
             self.ids.payout_pin.text = ""
         ok, payload = result

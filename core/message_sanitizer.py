@@ -20,6 +20,7 @@ _RULES: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\b(?:test|debug)\s*otp\b", re.I), GENERIC_SERVER_MESSAGE),
     (re.compile(r"number already registered|phone number already registered", re.I), "This MoMo number already has an account. Please sign in instead."),
     (re.compile(r"email already registered|email already exists", re.I), "This email is already linked to an account. Sign in or use a different email address."),
+    (re.compile(r"insufficient available balance|insufficient balance", re.I), "Your available balance is too low for this amount. Add funds or enter a smaller amount and try again."),
     (re.compile(r"pending admin approval|pending approval", re.I), "Your account is pending approval. Please try again after review is complete."),
     (re.compile(r"temporarily locked|failed pin attempts", re.I), "Too many incorrect PIN attempts were entered. Please wait a few minutes and try again."),
     (re.compile(r"agent registration requires", re.I), "To open an agent account, add your business name, Ghana Card ID, and agent location."),
