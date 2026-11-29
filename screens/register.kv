@@ -163,8 +163,9 @@
                             adaptive_height: True
 
                         MDFillRoundFlatIconButton:
-                            text: "Create Account"
-                            icon: "account-check-outline"
+                            text: "Creating account..." if root.registering else "Create Account"
+                            icon: "loading" if root.registering else "account-check-outline"
+                            disabled: root.registering
                             md_bg_color: GOLD_SOFT
                             text_color: BG
                             size_hint_y: None

@@ -26,6 +26,7 @@ class RegisterScreen(ResponsiveScreen):
     name_hint_text = StringProperty(DEFAULT_NAME_HINT_TEXT)
     feedback_text = StringProperty(DEFAULT_FEEDBACK_TEXT)
     feedback_color = ColorProperty([0.72, 0.74, 0.79, 1])
+    registering = BooleanProperty(False)
     detected_first_name = StringProperty("")
     hero_source = StringProperty("")
     card_art_source = StringProperty("")
@@ -190,15 +191,24 @@ class RegisterScreen(ResponsiveScreen):
         self._set_feedback("Creating your account...", "info")
 
         self._registering = True
+        self.registering = True
         self._register_generation += 1
         generation = self._register_generation
         self._register_inflight_generation = generation
 
-        threading.Thread(
-            target=self._register_account_worker,
-            args=(momo, email, pin, agent_mode, first_name, generation),
-            daemon=True,
-        ).start()
+        try:
+            threading.Thread(
+                target=self._register_account_worker,
+                args=(momo, email, pin, agent_mode, first_name, generation),
+                daemon=True,
+            ).start()
+        except Exception:
+            self._registering = False
+            self.registering = False
+            self._register_inflight_generation = None
+            message = "Account creation is temporarily unavailable. Please try again."
+            self._set_feedback(message, "error")
+            self._show_popup("Please try again", message)
 
     def _register_account_worker(
         self,
@@ -228,9 +238,11 @@ class RegisterScreen(ResponsiveScreen):
         if generation != self._register_generation:
             if generation == self._register_inflight_generation:
                 self._registering = False
+                self.registering = False
                 self._register_inflight_generation = None
             return
         self._registering = False
+        self.registering = False
         self._register_inflight_generation = None
         app = MDApp.get_running_app()
 
@@ -243,9 +255,10 @@ class RegisterScreen(ResponsiveScreen):
             display_name = detected or first_name or "Cyber Cash User"
             if detected:
                 self.ids.first_name_input.text = detected
-            app.user_name = display_name
-            app.user_email = email
-            app.pending_momo = momo
+            if app is not None:
+                app.user_name = display_name
+                app.user_email = email
+                app.pending_momo = momo
             if self.manager and self.manager.has_screen("otp"):
                 otp_screen = self.manager.get_screen("otp")
                 otp_screen.momo_number = momo
@@ -264,7 +277,9 @@ class RegisterScreen(ResponsiveScreen):
 
         error_message = self._extract_detail(response) or "Registration failed."
         self._set_feedback(error_message, "error")
-        self._show_popup("Registration Failed", error_message)
+        lower_error = error_message.lower()
+        title = "Account already exists" if "already has an account" in lower_error or "already linked to an account" in lower_error else "Registration failed"
+        self._show_popup(title, error_message)
 
     def _continue_after_registration(self, screen_name: str, generation: int) -> None:
         if generation != self._register_generation:

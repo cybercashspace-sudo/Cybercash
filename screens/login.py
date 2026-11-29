@@ -11,6 +11,7 @@ from core.message_sanitizer import extract_backend_message
 from core.navigation import navigate
 from core.session import session
 from components.app_snackbar import show_app_snackbar
+from core.popup_manager import show_message_dialog
 from features.auth.auth_controller import AuthController
 from core.responsive_screen import ResponsiveScreen
 from utils.network import normalize_ghana_number
@@ -235,7 +236,12 @@ class LoginScreen(ResponsiveScreen):
         if not self._active or generation != self._login_generation:
             return
         self._set_loading(False)
-        self.show_message(message)
+        self._show_login_error(message)
+
+    def _show_login_error(self, payload, fallback: str = "Unable to sign in right now.") -> None:
+        message = extract_backend_message(payload, fallback=fallback)
+        title = "Incorrect PIN" if message.startswith("Incorrect PIN.") else "Sign-in failed"
+        show_message_dialog(self, title=title, message=message, close_label="Close")
 
     def _apply_login_response(self, momo_number: str, result: dict, generation: int | None = None) -> None:
         self._login_inflight = False
@@ -243,7 +249,7 @@ class LoginScreen(ResponsiveScreen):
             return
         try:
             if not isinstance(result, dict):
-                self.show_message("Unable to sign in right now.")
+                self._show_login_error(result)
                 return
 
             status = str(result.get("status", "") or "").strip().lower()
@@ -285,13 +291,9 @@ class LoginScreen(ResponsiveScreen):
                     self._schedule_authenticated_navigation(target_screen)
                 return
 
-            detail = extract_backend_message(
-                result,
-                fallback="Unable to sign in right now.",
-            )
-            self.show_message(detail)
+            self._show_login_error(result)
         except Exception:
-            self.show_message("Login failed. Please try again.")
+            self._show_login_error("Login failed. Please try again.", fallback="Login failed. Please try again.")
         finally:
             self._set_loading(False)
 

@@ -162,8 +162,8 @@
 
                         MDFillRoundFlatIconButton:
                             id: login_button
-                            text: "Sign In"
-                            icon: "login-variant"
+                            text: "Signing in..." if root.loading else "Sign In"
+                            icon: "loading" if root.loading else "login-variant"
                             md_bg_color: GOLD_SOFT
                             text_color: BG
                             size_hint_y: None

@@ -160,3 +160,23 @@ def test_login_recovers_if_worker_thread_cannot_start(monkeypatch):
     assert screen._login_inflight is False
     assert screen.loading is False
     assert screen.message == "Sign-in is temporarily unavailable. Please try again."
+
+
+def test_auth_loading_and_duplicate_account_feedback_is_explicit():
+    login_kv = _read("screens/login.kv")
+    register_kv = _read("screens/register.kv")
+    register_py = _read("screens/register.py")
+
+    assert '"Signing in..." if root.loading else "Sign In"' in login_kv
+    assert '"Creating account..." if root.registering else "Create Account"' in register_kv
+    assert "disabled: root.registering" in register_kv
+    assert '"Account already exists"' in register_py
+
+
+def test_auth_error_messages_are_user_friendly_and_sanitized():
+    from core.message_sanitizer import extract_backend_message
+
+    assert extract_backend_message({"detail": "Invalid PIN"}) == "Incorrect PIN. Check your PIN and try again."
+    assert extract_backend_message({"detail": "Email already registered."}) == (
+        "This email is already linked to an account. Sign in or use a different email address."
+    )
