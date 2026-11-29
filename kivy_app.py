@@ -377,13 +377,6 @@ class CyberCashApp(MDApp):
             logger.warning("RBAC Security: Admin dashboard can only be opened from the user dashboard.")
             target = "home" if self.access_token else "login"
 
-        if sm is not None:
-            if current == target:
-                return True
-            if getattr(sm, "_cybercash_nav_busy", False):
-                pending = str(getattr(sm, "_cybercash_pending_target", "") or "").strip()
-                return pending == target
-
         if sm and self.ensure_screen(target):
             if target == "admin_dashboard":
                 self._admin_dashboard_entry_authorized = True

@@ -47,6 +47,17 @@ class NotificationBadge(MDCard):
         self.opacity = 1 if self.visible and count > 0 else 0
         self.disabled = not bool(self.visible and count > 0)
 
+    def on_touch_down(self, touch):
+        # The badge only communicates a count; it is not an action. Let the
+        # owning button/card receive the touch instead of trapping it here.
+        return False
+
+    def on_touch_move(self, touch):
+        return False
+
+    def on_touch_up(self, touch):
+        return False
+
 
 try:
     from kivy.factory import Factory

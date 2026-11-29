@@ -67,15 +67,20 @@ def test_transition_lock_uses_actual_duration_and_resets_default(monkeypatch):
     assert manager._cybercash_nav_busy is True
     assert restore_event.timeout == 0.16
 
-    # A rapid second tap is ignored while the first transition is active.
-    assert not transitions.smooth_switch_screen(manager, "transactions")
-    assert manager._cybercash_pending_target == "wallet"
+    # Rapid navigation taps are queued and the most recent target is honored.
+    assert transitions.smooth_switch_screen(manager, "transactions")
+    assert manager._cybercash_pending_target == "transactions"
 
     restore_event.callback(0.16)
+    assert manager.current == "transactions"
+    assert manager._cybercash_nav_busy is True
+    assert manager._cybercash_pending_target == "transactions"
+    second_restore_event = manager._cybercash_restore_event
+    second_restore_event.callback(0.16)
     assert manager._cybercash_nav_busy is False
     assert manager._cybercash_pending_target == ""
     assert manager.transition.duration == transitions.DEFAULT_TRANSITION_DURATION
-    assert requested_transitions == [("slide_left", 1.0)]
+    assert requested_transitions == [("slide_left", 1.0), ("fade_up", transitions.DEFAULT_TRANSITION_DURATION)]
 
 
 def test_back_navigation_pops_history_without_home_fallback(monkeypatch):

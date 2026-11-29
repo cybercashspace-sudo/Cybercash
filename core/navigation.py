@@ -27,10 +27,6 @@ def navigate(
     if not target:
         return False
 
-    if getattr(manager, "_cybercash_nav_busy", False):
-        pending = str(getattr(manager, "_cybercash_pending_target", "") or "").strip()
-        return pending == target
-
     style = str(transition_style or "").strip() or resolve_transition_style(target, previous)
     if smooth_switch_screen(manager, target, style=style):
         return True

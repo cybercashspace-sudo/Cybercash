@@ -67,11 +67,11 @@ def smooth_switch_screen(
         return True
 
     if str(getattr(current, "name", "") or "") == target:
+        # A tap on the screen already being shown is the newest navigation
+        # choice, so discard any different destination queued mid-transition.
+        manager._cybercash_pending_target = ""
+        manager._cybercash_pending_style = ""
         return True
-
-    if getattr(manager, "_cybercash_nav_busy", False):
-        pending = str(getattr(manager, "_cybercash_pending_target", "") or "").strip()
-        return pending == target
 
     try:
         manager.get_screen(target)
@@ -80,6 +80,13 @@ def smooth_switch_screen(
             manager.current = target
         except Exception:
             return False
+        return True
+
+    if getattr(manager, "_cybercash_nav_busy", False):
+        # Keep the most recent tap and apply it as soon as the current short
+        # animation ends. Bottom navigation taps are never discarded.
+        manager._cybercash_pending_target = target
+        manager._cybercash_pending_style = str(style or "fade")
         return True
 
     _cancel_restore_event(manager)
@@ -108,14 +115,20 @@ def smooth_switch_screen(
     except Exception:
         manager._cybercash_nav_busy = False
         manager._cybercash_pending_target = ""
+        manager._cybercash_pending_style = ""
         manager.transition = _default_transition()
         return False
 
     def _restore_default(_dt):
+        pending = str(getattr(manager, "_cybercash_pending_target", "") or "").strip()
+        pending_style = str(getattr(manager, "_cybercash_pending_style", "") or "fade")
         manager._cybercash_nav_busy = False
         manager._cybercash_pending_target = ""
+        manager._cybercash_pending_style = ""
         manager.transition = _default_transition()
         manager._cybercash_restore_event = None
+        if pending and pending != str(getattr(manager, "current", "") or "").strip():
+            smooth_switch_screen(manager, pending, style=pending_style)
 
     manager._cybercash_restore_event = Clock.schedule_once(_restore_default, transition_duration + 0.02)
     return True

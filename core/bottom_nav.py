@@ -10,9 +10,8 @@ from kivy.uix.behaviors import ButtonBehavior
 from kivy.uix.screenmanager import Screen
 from kivymd.app import MDApp
 from kivymd.uix.boxlayout import MDBoxLayout
-from kivymd.uix.button import MDIconButton
 from kivymd.uix.card import MDCard
-from kivymd.uix.label import MDLabel
+from kivymd.uix.label import MDIcon, MDLabel
 
 from components.notification_badge import NotificationBadge
 from core.feedback_engine import tap_feedback
@@ -244,6 +243,26 @@ class BottomNavBar(MDCard):
                     return
             except Exception:
                 pass
+
+            # These user destinations are public and must remain reachable
+            # from every bottom bar. If the app router declines a tap, use
+            # the already-registered screen directly without redirecting to a
+            # different destination or bypassing admin route checks.
+            if target in {"virtual_card", "escrow"}:
+                try:
+                    if not manager.has_screen(target) and hasattr(app, "ensure_screen"):
+                        app.ensure_screen(target)
+                    if manager.has_screen(target) and navigate(
+                        manager,
+                        target,
+                        previous=current,
+                        fallback="",
+                        transition_style="fade",
+                    ):
+                        self._sync_selection_to_current_screen()
+                        return
+                except Exception:
+                    pass
             return
 
         if hasattr(manager, "has_screen") and manager.has_screen(target):
@@ -264,8 +283,7 @@ class BottomNavBar(MDCard):
             return
         try:
             Animation.cancel_all(card, "elevation")
-            Animation(elevation=4, duration=0.08, transition="out_quad").start(card)
-            Animation(elevation=1.5, duration=0.16, transition="out_back").start(card)
+            Animation(elevation=2.5, duration=0.10, transition="out_quad").start(card)
         except Exception:
             pass
 
@@ -308,24 +326,20 @@ class BottomNavBar(MDCard):
                 line_color=[0.95, 0.74, 0.12, 0.28] if is_active else [1, 1, 1, 0.06],
                 elevation=0,
                 pos_hint={"center_x": 0.5, "center_y": 0.5},
+                on_release=lambda *_args, item_target=target: self._navigate(item_target),
             )
-            icon_button = MDIconButton(
+            icon = MDIcon(
                 icon=item["icon"],
-                icon_size=f"{25 * icon_scale:.1f}sp",
+                font_size=f"{25 * icon_scale:.1f}sp",
+                size_hint=(None, None),
+                size=(dp(46 * layout_scale), dp(46 * layout_scale)),
+                pos_hint={"center_x": 0.5, "center_y": 0.5},
+                halign="center",
+                valign="middle",
                 theme_text_color="Custom",
                 text_color=[0.08, 0.08, 0.08, 1] if is_active else text_color,
-                disabled=True,
             )
-            icon_wrap.add_widget(icon_button)
-
-            def center_icon(card, *_args, button=icon_button):
-                button.pos = (
-                    card.center_x - button.width / 2,
-                    card.center_y - button.height / 2,
-                )
-
-            icon_wrap.bind(pos=center_icon, size=center_icon)
-            center_icon(icon_wrap)
+            icon_wrap.add_widget(icon)
             badge = self._build_badge(target, layout_scale)
 
             icon_layer = FloatLayout(size_hint=(1, None), height=icon_slot_height)
