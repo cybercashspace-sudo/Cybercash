@@ -23,6 +23,19 @@ class _BottomNavItem(ButtonBehavior, MDBoxLayout):
     """Make both the nav icon and its label part of one large tap target."""
 
 
+class _BottomNavIconCard(MDCard):
+    """Draw the icon tile without letting a nested button consume nav touches."""
+
+    def on_touch_down(self, touch):
+        return False
+
+    def on_touch_move(self, touch):
+        return False
+
+    def on_touch_up(self, touch):
+        return False
+
+
 class BottomNavBar(MDCard):
     active_target = StringProperty("")
     selected_target = StringProperty("")
@@ -345,7 +358,7 @@ class BottomNavBar(MDCard):
                 padding=0,
                 on_release=lambda _item, item_target=target: self._navigate(item_target),
             )
-            icon_wrap = MDCard(
+            icon_wrap = _BottomNavIconCard(
                 size_hint=(None, None),
                 size=(dp(46 * layout_scale), dp(46 * layout_scale)),
                 radius=[dp(14 * layout_scale)] if target == "home" else [dp(23 * layout_scale)],
@@ -353,7 +366,6 @@ class BottomNavBar(MDCard):
                 line_color=[0.95, 0.74, 0.12, 0.28] if is_active else [1, 1, 1, 0.06],
                 elevation=0,
                 pos_hint={"center_x": 0.5, "center_y": 0.5},
-                on_release=lambda *_args, item_target=target: self._navigate(item_target),
             )
             # Center the glyph in a smaller box to avoid density-dependent
             # font baseline offsets inside the Android navigation card.

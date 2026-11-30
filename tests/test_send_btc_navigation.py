@@ -179,7 +179,7 @@ def test_cards_bottom_nav_opens_registered_screen_without_router(monkeypatch):
 
 def test_cards_bottom_nav_hit_target_includes_icon_and_label():
     from kivy.uix.behaviors import ButtonBehavior
-    from core.bottom_nav import _BottomNavItem
+    from core.bottom_nav import _BottomNavItem, _BottomNavIconCard
     from components.notification_badge import NotificationBadge
     from kivymd.uix.card import MDCard
     from kivymd.uix.label import MDIcon
@@ -189,6 +189,11 @@ def test_cards_bottom_nav_hit_target_includes_icon_and_label():
     # it cannot swallow touches before the card's on_release handler.
     assert ButtonBehavior in MDCard.__mro__
     assert ButtonBehavior not in MDIcon.__mro__
+    # The icon tile is visual only, so its ButtonBehavior cannot intercept the
+    # parent nav item's click before the shared Cards callback receives it.
+    assert _BottomNavIconCard.on_touch_down(None, None) is False
+    assert _BottomNavIconCard.on_touch_move(None, None) is False
+    assert _BottomNavIconCard.on_touch_up(None, None) is False
     assert NotificationBadge.on_touch_down(None, None) is False
     assert NotificationBadge.on_touch_move(None, None) is False
     assert NotificationBadge.on_touch_up(None, None) is False
