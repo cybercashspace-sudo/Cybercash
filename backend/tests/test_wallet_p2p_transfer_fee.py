@@ -216,19 +216,27 @@ def test_p2p_transaction_history_shows_sender_and_receiver_names_without_leaking
     assert "to Receiver Example (0242000052)" in sender_notice.message
     assert "from Sender Example (0242000051)" in recipient_notice.message
     assert "@test.com" not in sender_notice.message + recipient_notice.message
+    assert len(email_calls) == 2
     email_by_user = {user_id: kwargs for user_id, _kind, _amount, kwargs in email_calls}
+    assert set(email_by_user) == {sender.id, recipient.id}
+    assert all(kind == "transfer" and amount == Decimal("5.00") for _user_id, kind, amount, _kwargs in email_calls)
     assert email_by_user[sender.id]["sender_name"] == "Sender Example"
     assert email_by_user[sender.id]["sender_number"] == sender.phone_number
     assert email_by_user[sender.id]["receiver_name"] == "Receiver Example"
     assert email_by_user[sender.id]["receiver_number"] == recipient.phone_number
     assert email_by_user[sender.id]["fee"] == Decimal("0.00")
     assert email_by_user[sender.id]["reference"] == f"TRX-{sent['id']}"
+    assert email_by_user[sender.id]["direction"] == "send"
+    assert email_by_user[sender.id]["subject"] == "Transfer sent"
     assert email_by_user[recipient.id]["sender_name"] == "Sender Example"
     assert email_by_user[recipient.id]["sender_number"] == sender.phone_number
     assert email_by_user[recipient.id]["receiver_name"] == "Receiver Example"
     assert email_by_user[recipient.id]["receiver_number"] == recipient.phone_number
     assert email_by_user[recipient.id]["fee"] == Decimal("0.00")
     assert email_by_user[recipient.id]["reference"] == f"TRX-{sent['id']}"
+    assert email_by_user[recipient.id]["direction"] == "receive"
+    assert email_by_user[recipient.id]["subject"] == "Transfer received"
+    assert email_by_user[sender.id]["idempotency_key"] != email_by_user[recipient.id]["idempotency_key"]
 
 
 def test_p2p_transfer_idempotency_replays_success_without_duplicate_debit(client, db_session):

@@ -682,36 +682,33 @@ async def transfer_funds(
         # Email delivery is best-effort and must not delay or invalidate the
         # committed transfer. The in-app notices above are already durable.
         notification_service = NotificationService()
+        transfer_notification_details = {
+            "currency": request.currency,
+            "sender_name": str(current_user.full_name or "").strip(),
+            "sender_number": str(current_user.momo_number or current_user.phone_number or "").strip(),
+            "receiver_name": str(recipient_user.full_name or "").strip(),
+            "receiver_number": str(recipient_user.momo_number or recipient_user.phone_number or "").strip(),
+            "fee": transfer_fee,
+            "reference": transfer_reference,
+        }
         await asyncio.gather(
             notification_service.send_transaction_notification(
                 current_user,
                 "transfer",
                 requested_amount,
-                currency=request.currency,
                 subject="Transfer sent",
                 direction="send",
-                sender_name=str(current_user.full_name or "").strip(),
-                sender_number=str(current_user.momo_number or current_user.phone_number or "").strip(),
-                receiver_name=str(recipient_user.full_name or "").strip(),
-                receiver_number=str(recipient_user.momo_number or recipient_user.phone_number or "").strip(),
-                fee=transfer_fee,
-                reference=transfer_reference,
                 idempotency_key=f"transaction:{sender_transaction.id}:user:{current_user.id}:success",
+                **transfer_notification_details,
             ),
             notification_service.send_transaction_notification(
                 recipient_user,
                 "transfer",
                 requested_amount,
-                currency=request.currency,
                 subject="Transfer received",
                 direction="receive",
-                sender_name=str(current_user.full_name or "").strip(),
-                sender_number=str(current_user.momo_number or current_user.phone_number or "").strip(),
-                receiver_name=str(recipient_user.full_name or "").strip(),
-                receiver_number=str(recipient_user.momo_number or recipient_user.phone_number or "").strip(),
-                fee=transfer_fee,
-                reference=transfer_reference,
                 idempotency_key=f"transaction:{recipient_transaction.id}:user:{recipient_user.id}:success",
+                **transfer_notification_details,
             ),
             return_exceptions=True,
         )
