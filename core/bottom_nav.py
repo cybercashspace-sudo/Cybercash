@@ -239,6 +239,26 @@ class BottomNavBar(MDCard):
             return
         tap_feedback()
 
+        # Cards is a public destination and should not depend on any optional
+        # router hooks. Resolve and open its registered screen directly first
+        # so a declined router callback cannot leave the tab appearing dead.
+        if target == "virtual_card":
+            try:
+                ensure_screen = getattr(app, "ensure_screen", None)
+                if callable(ensure_screen):
+                    ensure_screen(target)
+                if manager.has_screen(target) and navigate(
+                    manager,
+                    target,
+                    previous=current,
+                    fallback="",
+                    transition_style="fade",
+                ):
+                    self._sync_selection_to_current_screen()
+                    return
+            except Exception:
+                pass
+
         if app is not None and hasattr(app, "go_to_screen"):
             try:
                 if app.go_to_screen(
@@ -255,7 +275,7 @@ class BottomNavBar(MDCard):
             # from every bottom bar. If the app router declines a tap, use
             # the already-registered screen directly without redirecting to a
             # different destination or bypassing admin route checks.
-            if target in {"virtual_card", "escrow"}:
+            if target == "escrow":
                 try:
                     if not manager.has_screen(target) and hasattr(app, "ensure_screen"):
                         app.ensure_screen(target)

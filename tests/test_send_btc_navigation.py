@@ -137,6 +137,46 @@ def test_cards_and_escrow_bottom_nav_recover_if_app_router_declines(monkeypatch)
     assert calls == ["virtual_card", "escrow"]
 
 
+
+def test_cards_bottom_nav_opens_registered_screen_without_router(monkeypatch):
+    from core import bottom_nav
+
+    calls = []
+
+    class _Manager:
+        current = "home"
+        screens = set()
+
+        def has_screen(self, target):
+            return target in self.screens
+
+    manager = _Manager()
+    app = SimpleNamespace(
+        root=manager,
+        go_to_screen=lambda *_args, **_kwargs: calls.append("router") or False,
+        ensure_screen=lambda target: manager.screens.add(target) or True,
+    )
+
+    class _NavHarness:
+        _navigate = BottomNavBar._navigate
+
+        @staticmethod
+        def _sync_selection_to_current_screen():
+            pass
+
+    monkeypatch.setattr(MDApp, "get_running_app", staticmethod(lambda: app))
+    monkeypatch.setattr(bottom_nav, "tap_feedback", lambda: None)
+    monkeypatch.setattr(
+        bottom_nav,
+        "navigate",
+        lambda _manager, target, **_kwargs: calls.append(target) or True,
+    )
+
+    _NavHarness()._navigate("virtual_card")
+
+    assert "virtual_card" in manager.screens
+    assert calls == ["virtual_card"]
+
 def test_cards_bottom_nav_hit_target_includes_icon_and_label():
     from kivy.uix.behaviors import ButtonBehavior
     from core.bottom_nav import _BottomNavItem
