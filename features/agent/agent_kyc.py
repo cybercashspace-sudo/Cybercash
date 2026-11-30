@@ -25,7 +25,7 @@ from core.responsive_screen import ResponsiveScreen
 Builder.load_file(os.path.join(os.path.dirname(__file__), "agent_kyc.kv"))
 
 MAX_KYC_UPLOAD_BYTES = int(3.5 * 1024 * 1024)
-MAX_KYC_IMAGE_PIXELS = 60_000_000
+MAX_KYC_IMAGE_PIXELS = 24_000_000
 
 
 class AgentKycScreen(ResponsiveScreen):
@@ -341,4 +341,7 @@ class AgentKycScreen(ResponsiveScreen):
         popup = self._file_popup
         self._file_popup = None
         if popup is not None:
-            popup.dismiss()
+            try:
+                popup.dismiss()
+            except Exception:
+                pass

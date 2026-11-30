@@ -184,3 +184,49 @@ def test_kyc_malformed_success_responses_show_friendly_state_without_crashing():
     assert submission_harness._photo_paths["front"] == "front.jpg"
     assert "Refresh" in submission_harness.status_text
     assert len(messages) == 2
+
+
+def test_kyc_photo_with_huge_dimensions_is_rejected_before_decode(monkeypatch):
+    from features.agent import agent_kyc
+    from features.agent.agent_kyc import AgentKycScreen
+
+    class _Image:
+        size = (5000, 5000)
+        format = "JPEG"
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def load(self):
+            raise AssertionError("Oversized image should be rejected before decoding")
+
+    monkeypatch.setattr(agent_kyc.Image, "open", lambda *_args, **_kwargs: _Image())
+    try:
+        AgentKycScreen._prepare_upload_photo("huge.jpg")
+    except ValueError as exc:
+        assert "too large" in str(exc)
+    else:
+        raise AssertionError("Oversized image dimensions should be rejected")
+
+
+def test_leaving_kyc_dismisses_photo_picker_without_leaking_overlay():
+    from types import SimpleNamespace
+
+    from features.agent.agent_kyc import AgentKycScreen
+
+    class _Popup:
+        dismissed = False
+
+        def dismiss(self):
+            self.dismissed = True
+
+    popup = _Popup()
+    screen = SimpleNamespace(_screen_active=True, _file_popup=popup)
+    AgentKycScreen._on_leave(screen)
+
+    assert screen._screen_active is False
+    assert screen._file_popup is None
+    assert popup.dismissed is True

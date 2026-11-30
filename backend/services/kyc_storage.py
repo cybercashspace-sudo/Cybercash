@@ -14,7 +14,7 @@ from backend.core.config import settings
 
 MAX_UPLOAD_BYTES = 4 * 1024 * 1024
 MAX_IMAGE_EDGE = 1800
-MAX_IMAGE_PIXELS = 60_000_000
+MAX_IMAGE_PIXELS = 24_000_000
 
 
 def _fernet() -> Fernet:
