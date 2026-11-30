@@ -184,3 +184,20 @@ def test_bottom_nav_glyph_is_centered_in_icon_card():
     assert "icon_size = dp(32 * layout_scale)" in source
     assert "text_size=(icon_size, icon_size)" in source
 
+
+
+def test_dashboard_deposit_and_withdraw_icons_are_centered_in_icon_cards():
+    from screens.dashboard import KV
+
+    actions = (
+        ('on_release: root.go_to_deposit()', 'icon: "plus"'),
+        ('on_release: root.go_to_withdraw()', 'icon: "cash-minus"'),
+    )
+    for route_marker, icon_marker in actions:
+        start = KV.index(route_marker)
+        block = KV[start:start + 1400]
+        assert icon_marker in block
+        assert "AnchorLayout:" in block
+        assert 'anchor_x: "center"' in block
+        assert 'anchor_y: "center"' in block
+        assert "pos: self.parent.center_x" not in block

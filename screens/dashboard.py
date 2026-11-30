@@ -397,15 +397,17 @@ KV = """
                                 elevation: 0
                                 padding: 0
 
-                                MDIconButton:
-                                    icon: "plus"
-                                    size_hint: None, None
-                                    size: dp(30 * root.layout_scale), dp(30 * root.layout_scale)
-                                    icon_size: sp(20 * root.icon_scale)
-                                    pos: self.parent.center_x - self.width / 2, self.parent.center_y - self.height / 2
-                                    theme_text_color: "Custom"
-                                    text_color: 0.23, 0.17, 0.08, 1
-                                    disabled: True
+                                AnchorLayout:
+                                    anchor_x: "center"
+                                    anchor_y: "center"
+                                    MDIconButton:
+                                        icon: "plus"
+                                        size_hint: None, None
+                                        size: dp(30 * root.layout_scale), dp(30 * root.layout_scale)
+                                        icon_size: sp(20 * root.icon_scale)
+                                        theme_text_color: "Custom"
+                                        text_color: 0.23, 0.17, 0.08, 1
+                                        disabled: True
 
                             MDLabel:
                                 text: "Deposit"
@@ -445,15 +447,17 @@ KV = """
                                 elevation: 0
                                 padding: 0
 
-                                MDIconButton:
-                                    icon: "cash-minus"
-                                    size_hint: None, None
-                                    size: dp(30 * root.layout_scale), dp(30 * root.layout_scale)
-                                    icon_size: sp(20 * root.icon_scale)
-                                    pos: self.parent.center_x - self.width / 2, self.parent.center_y - self.height / 2
-                                    theme_text_color: "Custom"
-                                    text_color: 0.78, 0.93, 0.77, 1
-                                    disabled: True
+                                AnchorLayout:
+                                    anchor_x: "center"
+                                    anchor_y: "center"
+                                    MDIconButton:
+                                        icon: "cash-minus"
+                                        size_hint: None, None
+                                        size: dp(30 * root.layout_scale), dp(30 * root.layout_scale)
+                                        icon_size: sp(20 * root.icon_scale)
+                                        theme_text_color: "Custom"
+                                        text_color: 0.78, 0.93, 0.77, 1
+                                        disabled: True
 
                             MDBoxLayout:
                                 orientation: "vertical"
