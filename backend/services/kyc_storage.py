@@ -4,6 +4,7 @@ import base64
 import hashlib
 import io
 import json
+import warnings
 
 from cryptography.fernet import Fernet, InvalidToken
 from PIL import Image, ImageOps
@@ -13,6 +14,7 @@ from backend.core.config import settings
 
 MAX_UPLOAD_BYTES = 4 * 1024 * 1024
 MAX_IMAGE_EDGE = 1800
+MAX_IMAGE_PIXELS = 60_000_000
 
 
 def _fernet() -> Fernet:
@@ -64,11 +66,16 @@ def normalize_image(raw: bytes) -> tuple[bytes, str]:
     if not raw or len(raw) > MAX_UPLOAD_BYTES:
         raise ValueError("Each photo must be smaller than 4 MB.")
     try:
-        with Image.open(io.BytesIO(raw)) as source:
-            if source.format not in {"JPEG", "PNG", "WEBP"}:
-                raise ValueError("Upload a JPG, PNG, or WebP image.")
-            source.verify()
-        with Image.open(io.BytesIO(raw)) as source:
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", Image.DecompressionBombWarning)
+            with Image.open(io.BytesIO(raw)) as source:
+                if source.format not in {"JPEG", "PNG", "WEBP"}:
+                    raise ValueError("Upload a JPG, PNG, or WebP image.")
+                width, height = source.size
+                if width <= 0 or height <= 0 or width * height > MAX_IMAGE_PIXELS:
+                    raise ValueError("The photo dimensions are too large. Choose a smaller image.")
+                source.verify()
+            with Image.open(io.BytesIO(raw)) as source:
             image = ImageOps.exif_transpose(source).convert("RGB")
             image.thumbnail((MAX_IMAGE_EDGE, MAX_IMAGE_EDGE), Image.Resampling.LANCZOS)
             output = io.BytesIO()

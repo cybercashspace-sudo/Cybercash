@@ -1,11 +1,13 @@
 import io
+import struct
+import zlib
 from unittest.mock import AsyncMock
 
 from PIL import Image
 
 from backend.core.security import create_access_token
 from backend.models import Agent, AgentProfile, Transaction, User, Wallet
-from backend.services.kyc_storage import decrypt_identity
+from backend.services.kyc_storage import decrypt_identity, normalize_image
 
 
 def _jpeg_bytes(color):
@@ -155,3 +157,18 @@ def test_legacy_agent_approve_endpoint_cannot_bypass_kyc(client, db_session, adm
     assert response.status_code == 409
     db_session.expire_all()
     assert db_session.query(Agent).filter_by(id=agent.id).one().status == "pending_kyc"
+
+
+def test_kyc_rejects_huge_image_dimensions_before_decoding():
+    def _chunk(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data) & 0xFFFFFFFF)
+
+    header = struct.pack(">IIBBBBB", 12000, 7000, 8, 2, 0, 0, 0)
+    oversized_png = b"\\x89PNG\\r\\n\\x1a\\n" + _chunk(b"IHDR", header) + _chunk(b"IDAT", b"")
+
+    try:
+        normalize_image(oversized_png)
+    except ValueError as exc:
+        assert "dimensions are too large" in str(exc)
+    else:
+        raise AssertionError("oversized image dimensions should be rejected")

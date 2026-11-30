@@ -85,6 +85,15 @@ class AgentKycScreen(ResponsiveScreen):
         self.loading = False
         if not AgentKycScreen._is_screen_active(self):
             return
+        if not isinstance(response, dict):
+            response = {}
+        payload = response.get("data")
+        if response.get("ok") and not isinstance(payload, dict):
+            self.kyc_status = "unavailable"
+            self.can_submit = False
+            self.status_text = "We could not confirm your verification status. Refresh and try again."
+            self._show_message("Agent verification", self.status_text)
+            return
         if not response.get("ok"):
             self.kyc_status = "unavailable"
             self.can_submit = False
@@ -99,7 +108,7 @@ class AgentKycScreen(ResponsiveScreen):
                 message = self.status_text
             self._show_message("Agent verification", message)
             return
-        payload = response.get("data") or {}
+        payload = payload or {}
         self.kyc_status = str(payload.get("kyc_status") or "not_submitted")
         self.can_submit = self.kyc_status in {"not_submitted", "rejected", "kyc_failed"}
         labels = {
@@ -283,7 +292,16 @@ class AgentKycScreen(ResponsiveScreen):
         self.loading = False
         if not AgentKycScreen._is_screen_active(self):
             return
-        payload = response.get("data") or {}
+        if not isinstance(response, dict):
+            response = {}
+        payload = response.get("data")
+        if response.get("ok") and not isinstance(payload, dict):
+            self.kyc_status = "unavailable"
+            self.can_submit = False
+            self.status_text = "We could not confirm whether your submission was received. Refresh verification status before retrying."
+            self._show_message("Check verification status", self.status_text)
+            return
+        payload = payload or {}
         if not response.get("ok"):
             # Keep arbitrary backend response text out of the Kivy UI.
             messages = {
