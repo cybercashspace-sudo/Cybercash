@@ -5,6 +5,7 @@ from kivy.clock import Clock
 from kivy.metrics import dp
 from kivy.properties import BooleanProperty, ColorProperty, DictProperty, NumericProperty, StringProperty
 from kivy.uix.floatlayout import FloatLayout
+from kivy.uix.anchorlayout import AnchorLayout
 from kivy.uix.gridlayout import GridLayout
 from kivy.uix.behaviors import ButtonBehavior
 from kivy.uix.screenmanager import Screen
@@ -334,19 +335,28 @@ class BottomNavBar(MDCard):
                 pos_hint={"center_x": 0.5, "center_y": 0.5},
                 on_release=lambda *_args, item_target=target: self._navigate(item_target),
             )
+            # Center the glyph in a smaller box to avoid density-dependent
+            # font baseline offsets inside the Android navigation card.
+            icon_size = dp(32 * layout_scale)
+            icon_anchor = AnchorLayout(
+                anchor_x="center",
+                anchor_y="center",
+                size_hint=(1, 1),
+                padding=0,
+            )
             icon = MDIcon(
                 icon=item["icon"],
                 font_size=f"{25 * icon_scale:.1f}sp",
                 size_hint=(None, None),
-                size=(dp(46 * layout_scale), dp(46 * layout_scale)),
-                pos_hint={"center_x": 0.5, "center_y": 0.5},
+                size=(icon_size, icon_size),
                 halign="center",
                 valign="middle",
-                text_size=(dp(46 * layout_scale), dp(46 * layout_scale)),
+                text_size=(icon_size, icon_size),
                 theme_text_color="Custom",
                 text_color=[0.08, 0.08, 0.08, 1] if is_active else text_color,
             )
-            icon_wrap.add_widget(icon)
+            icon_anchor.add_widget(icon)
+            icon_wrap.add_widget(icon_anchor)
             badge = self._build_badge(target, layout_scale)
 
             icon_layer = FloatLayout(size_hint=(1, None), height=icon_slot_height)

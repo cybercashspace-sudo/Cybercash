@@ -178,5 +178,9 @@ def test_bottom_nav_glyph_is_centered_in_icon_card():
     assert 'pos_hint={"center_x": 0.5, "center_y": 0.5}' in source
     assert 'halign="center"' in source
     assert 'valign="middle"' in source
-    assert "text_size=(dp(46 * layout_scale), dp(46 * layout_scale))" in source
+    assert "AnchorLayout(" in source
+    assert 'anchor_x="center"' in source
+    assert 'anchor_y="center"' in source
+    assert "icon_size = dp(32 * layout_scale)" in source
+    assert "text_size=(icon_size, icon_size)" in source
 
