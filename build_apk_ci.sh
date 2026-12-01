@@ -256,8 +256,10 @@ text = re.sub(
 )
 path.write_text(text, encoding="utf-8")
 PY
-  echo "Buildozer failed; sanitized build log follows:" >&2
-  tail -n 240 "$build_log" >&2
+  echo "Buildozer failure diagnostics (sanitized):" >&2
+  grep -Ein "error|failed|traceback|exception|fatal|undefined reference|no such file|killed|not found|cannot|could not|unsupported|permission denied|exit code" "$build_log" | tail -n 120 >&2 || true
+  echo "Buildozer final log lines (sanitized):" >&2
+  tail -n 100 "$build_log" >&2
   echo "Buildozer failed; private app dir contents:" >&2
   find "$private_app_dir" -maxdepth 2 -type f | sort | head -n 120 >&2 || true
   exit 1
