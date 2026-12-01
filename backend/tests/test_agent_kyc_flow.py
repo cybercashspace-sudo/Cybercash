@@ -163,12 +163,14 @@ def test_kyc_rejects_huge_image_dimensions_before_decoding():
     def _chunk(kind, data):
         return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data) & 0xFFFFFFFF)
 
-    header = struct.pack(">IIBBBBB", 12000, 7000, 8, 2, 0, 0, 0)
-    oversized_png = b"\\x89PNG\\r\\n\\x1a\\n" + _chunk(b"IHDR", header) + _chunk(b"IDAT", b"")
+    ihdr = struct.pack(">IIBBBBB", 12000, 7000, 8, 2, 0, 0, 0)
+    oversized_png = b"\x89PNG\r\n\x1a\n" + _chunk(b"IHDR", ihdr) + _chunk(b"IDAT", b"")
 
     try:
         normalize_image(oversized_png)
     except ValueError as exc:
         assert "dimensions are too large" in str(exc)
     else:
-        raise AssertionError("oversized image dimensions should be rejected")
+        raise AssertionError("Oversized image dimensions should be rejected before decoding")
+
+
