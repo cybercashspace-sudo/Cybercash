@@ -101,6 +101,44 @@ def test_agent_kyc_upload_is_encrypted_and_admin_only(client, db_session, monkey
     assert client.get("/admin/agents/kyc-pending", headers=_headers(user.email)).status_code == 403
 
 
+def test_agent_kyc_status_translates_legacy_pending_profile(client, db_session):
+    user, _agent = _create_paid_agent(db_session, user_id=8825, email="kyc-status@example.com")
+    profile = AgentProfile(user_id=user.id, kyc_status="pending")
+    db_session.add(profile)
+    db_session.commit()
+
+    response = client.get("/agents/me/kyc", headers=_headers(user.email))
+
+    assert response.status_code == 200, response.text
+    assert response.json()["kyc_status"] == "not_submitted"
+
+
+def test_agent_kyc_status_preserves_legacy_pending_review(client, db_session):
+    user, agent = _create_paid_agent(db_session, user_id=8826, email="kyc-review-status@example.com")
+    profile = AgentProfile(user_id=user.id, kyc_status="pending")
+    agent.status = "pending_kyc_review"
+    db_session.add_all([profile, agent])
+    db_session.commit()
+
+    response = client.get("/agents/me/kyc", headers=_headers(user.email))
+
+    assert response.status_code == 200, response.text
+    assert response.json()["kyc_status"] == "pending_admin_review"
+
+
+def test_agent_kyc_status_reports_approved_for_legacy_active_agent(client, db_session):
+    user, agent = _create_paid_agent(db_session, user_id=8827, email="kyc-approved-status@example.com")
+    profile = AgentProfile(user_id=user.id, kyc_status="pending")
+    agent.status = "active"
+    db_session.add_all([profile, agent])
+    db_session.commit()
+
+    response = client.get("/agents/me/kyc", headers=_headers(user.email))
+
+    assert response.status_code == 200, response.text
+    assert response.json()["kyc_status"] == "approved"
+
+
 def test_agent_role_cannot_access_admin_kyc_review_queue(client, db_session):
     user, agent = _create_paid_agent(db_session, user_id=8824, email="kyc-agent@example.com")
     user.is_agent = True
