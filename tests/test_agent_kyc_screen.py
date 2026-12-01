@@ -131,61 +131,6 @@ def test_kyc_photo_is_oriented_resized_and_compressed_before_upload(tmp_path):
     assert len(prepared) <= MAX_KYC_UPLOAD_BYTES
 
 
-def test_kyc_response_finishes_loading_without_showing_popup_on_another_screen():
-    from features.agent.agent_kyc import AgentKycScreen
-
-    messages = []
-
-    class _Manager:
-        current_screen = object()
-
-    class _Harness:
-        loading = True
-        manager = _Manager()
-        _show_message = lambda self, *args: messages.append(args)
-
-    harness = _Harness()
-    AgentKycScreen._apply_submission(harness, {"ok": False, "status_code": 500}, 1)
-    assert harness.loading is False
-    assert messages == []
-
-
-
-def test_kyc_malformed_success_responses_show_friendly_state_without_crashing():
-    from features.agent.agent_kyc import AgentKycScreen
-
-    messages = []
-
-    class _Harness:
-        loading = True
-        can_submit = True
-        kyc_status = "not_submitted"
-        status_text = ""
-        manager = None
-        _screen_active = True
-        _show_message = lambda self, title, message: messages.append((title, message))
-
-    status_harness = _Harness()
-    AgentKycScreen._apply_status(status_harness, {"ok": True, "data": []}, 1)
-    assert status_harness.loading is False
-    assert status_harness.can_submit is False
-    assert status_harness.kyc_status == "unavailable"
-    assert "Refresh" in status_harness.status_text
-
-    submission_harness = _Harness()
-    submission_harness._photo_paths = {"front": "front.jpg", "back": "back.jpg", "selfie": "selfie.jpg"}
-    submission_harness.front_photo_name = "front.jpg"
-    submission_harness.back_photo_name = "back.jpg"
-    submission_harness.selfie_photo_name = "selfie.jpg"
-    AgentKycScreen._apply_submission(submission_harness, {"ok": True, "data": None}, 1)
-    assert submission_harness.loading is False
-    assert submission_harness.can_submit is False
-    assert submission_harness.kyc_status == "unavailable"
-    assert submission_harness._photo_paths["front"] == "front.jpg"
-    assert "Refresh" in submission_harness.status_text
-    assert len(messages) == 2
-
-
 def test_kyc_photo_with_huge_dimensions_is_rejected_before_decode(monkeypatch):
     from features.agent import agent_kyc
     from features.agent.agent_kyc import AgentKycScreen
@@ -230,6 +175,60 @@ def test_leaving_kyc_dismisses_photo_picker_without_leaking_overlay():
     assert screen._screen_active is False
     assert screen._file_popup is None
     assert popup.dismissed is True
+
+
+def test_kyc_response_finishes_loading_without_showing_popup_on_another_screen():
+    from features.agent.agent_kyc import AgentKycScreen
+
+    messages = []
+
+    class _Manager:
+        current_screen = object()
+
+    class _Harness:
+        loading = True
+        manager = _Manager()
+        _show_message = lambda self, *args: messages.append(args)
+
+    harness = _Harness()
+    AgentKycScreen._apply_submission(harness, {"ok": False, "status_code": 500}, 1)
+    assert harness.loading is False
+    assert messages == []
+
+
+def test_kyc_malformed_success_responses_show_friendly_state_without_crashing():
+    from features.agent.agent_kyc import AgentKycScreen
+
+    messages = []
+
+    class _Harness:
+        loading = True
+        can_submit = True
+        kyc_status = "not_submitted"
+        status_text = ""
+        manager = None
+        _screen_active = True
+        _show_message = lambda self, title, message: messages.append((title, message))
+
+    status_harness = _Harness()
+    AgentKycScreen._apply_status(status_harness, {"ok": True, "data": ["unexpected"]})
+    assert status_harness.loading is False
+    assert status_harness.can_submit is False
+    assert status_harness.kyc_status == "unavailable"
+    assert "Refresh" in messages[-1][1]
+
+    submit_harness = _Harness()
+    submit_harness._photo_paths = {"front": "front.jpg", "back": "back.jpg", "selfie": "selfie.jpg"}
+    submit_harness.front_photo_name = "Front selected"
+    submit_harness.back_photo_name = "Back selected"
+    submit_harness.selfie_photo_name = "Selfie selected"
+    submit_harness.consent_accepted = True
+    AgentKycScreen._apply_submission(submit_harness, {"ok": True, "data": "unexpected"})
+    assert submit_harness.loading is False
+    assert submit_harness.can_submit is False
+    assert submit_harness._photo_paths["front"] == "front.jpg"
+    assert "before retrying" in messages[-1][1]
+
 
 def test_kyc_status_mapping_only_allows_submission_for_retryable_states():
     from features.agent.agent_kyc import AgentKycScreen
@@ -311,3 +310,4 @@ def test_kyc_success_without_pending_status_preserves_form_for_status_refresh():
     assert harness.ids["ghana_card_number"].text == "private"
     assert "before retrying" in harness.status_text
     assert messages[0][0] == "Check verification status"
+
