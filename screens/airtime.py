@@ -1,5 +1,6 @@
 from kivy.lang import Builder
 from kivy.properties import BooleanProperty, StringProperty
+import uuid
 
 from core.screen_actions import ActionScreen
 from utils.network import detect_network, normalize_ghana_number
@@ -186,12 +187,13 @@ KV = """
                             adaptive_height: True
 
                         MDFillRoundFlatIconButton:
-                            text: "Purchase Airtime"
+                            text: "Submit Airtime Order" if not root.submitting else "Submitting..."
                             icon: "cellphone"
                             md_bg_color: GOLD_SOFT
                             text_color: BG
                             size_hint_y: None
                             height: dp(52 * root.layout_scale)
+                            disabled: root.submitting
                             on_release: root.purchase_airtime()
 
                 MDLabel:
@@ -220,6 +222,8 @@ class AirtimeScreen(ActionScreen):
     selected_network = StringProperty("")
     network_helper_text = StringProperty("Select your network or type it below.")
     network_source_manual = BooleanProperty(False)
+    submitting = BooleanProperty(False)
+    _order_request_key = StringProperty("")
 
     def on_pre_enter(self):
         if not self.feedback_text:
@@ -228,6 +232,8 @@ class AirtimeScreen(ActionScreen):
             self.network_helper_text = "Select your network or type it below."
         if not self.selected_network:
             self.network_source_manual = False
+        if not self._order_request_key:
+            self._order_request_key = uuid.uuid4().hex
 
     def on_leave(self, *_args):
         parent_on_leave = getattr(super(), "on_leave", None)
@@ -303,6 +309,8 @@ class AirtimeScreen(ActionScreen):
         return text
 
     def purchase_airtime(self):
+        if self.submitting:
+            return
         phone = normalize_ghana_number(self.ids.phone_input.text.strip())
         amount = self._parse_amount(self.ids.amount_input.text)
         network_raw = self.ids.network_input.text.strip() or self.selected_network
@@ -322,19 +330,25 @@ class AirtimeScreen(ActionScreen):
             self._show_popup("Invalid Network", "Use MTN, Telecel, or AirtelTigo.")
             return
 
-        self._set_feedback("Submitting airtime purchase...", "info")
-        ok, payload = self._request(
-            "POST",
-            "/api/airtime/purchase",
-            payload={"network": network, "phone": phone, "amount": amount},
-        )
+        self.submitting = True
+        self._set_feedback("Submitting your order for manual completion...", "info")
+        try:
+            ok, payload = self._request(
+                "POST",
+                "/api/airtime/purchase",
+                payload={"network": network, "phone": phone, "amount": amount},
+                extra_headers={"Idempotency-Key": self._order_request_key},
+            )
+        finally:
+            self.submitting = False
         if ok and isinstance(payload, dict):
             tx_id = payload.get("id")
-            msg = "Airtime purchased successfully."
+            msg = "Order received. Your airtime will be completed manually; the amount is reserved until processing finishes."
             if tx_id:
-                msg = f"Airtime purchased successfully. Transaction #{tx_id}."
+                msg += f" Reference: AIR-{tx_id}."
+            self._order_request_key = uuid.uuid4().hex
             self._set_feedback(msg, "success")
-            self._show_popup("Purchase Successful", msg)
+            self._show_popup("Order Submitted", msg)
             return
 
         detail = self._extract_detail(payload) or "Unable to complete airtime purchase."

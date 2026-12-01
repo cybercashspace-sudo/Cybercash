@@ -216,8 +216,8 @@ def test_investment_rejects_non_finite_amounts(client, db_session):
 
     response = client.post(
         "/transactions/investment/create",
-        json=_build_create_payload(amount=float("inf"), duration_days=30),
-        headers=_auth_headers(user_id),
+        content=json.dumps(_build_create_payload(amount=float("inf"), duration_days=30), allow_nan=True),
+        headers={**_auth_headers(user_id), "Content-Type": "application/json"},
     )
 
     assert response.status_code == 422

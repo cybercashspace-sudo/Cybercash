@@ -362,6 +362,9 @@ async def startup_background_tasks():
         from backend.services.transfer_email_outbox import run_transfer_email_outbox_worker
 
         asyncio.create_task(run_transfer_email_outbox_worker())
+        from backend.services.airtime_order_email_outbox import run_airtime_order_email_outbox_worker
+
+        asyncio.create_task(run_airtime_order_email_outbox_worker())
 
 # ==========================================
 # CORS CONFIG

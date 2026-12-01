@@ -36,6 +36,7 @@ class Settings:
     MAIL_TIMEOUT_SECONDS = max(5, min(30, int(os.getenv("MAIL_TIMEOUT_SECONDS", "15"))))
     MAIL_PROVIDER = str(os.getenv("MAIL_PROVIDER", "auto") or "auto").strip().lower()
     RESEND_API_KEY = os.getenv("RESEND_API_KEY", "")
+    AIRTIME_ORDER_EMAIL = os.getenv("AIRTIME_ORDER_EMAIL", "Cybercashspace@gmail.com").strip()
     HUBTEL_AUTH: str = os.getenv("HUBTEL_AUTH", "")
     HUBTEL_BASE_URL: str = os.getenv("HUBTEL_BASE_URL", "https://api-otp.hubtel.com")
     HUBTEL_SENDER_ID: str = os.getenv("HUBTEL_SENDER_ID", "CyberCash")

@@ -1,4 +1,5 @@
 import json
+import hashlib
 import re
 import uuid
 from datetime import datetime, timezone
@@ -12,7 +13,7 @@ from backend.core.config import settings
 from backend.core.transaction_types import TransactionType
 from backend.database import get_db
 from backend.dependencies.auth import get_current_user
-from backend.models import AirtimeCashSale, AirtimeCashSmsLog, Transaction, User, Wallet
+from backend.models import AirtimeCashSale, AirtimeCashSmsLog, AirtimeOrderEmailOutbox, Transaction, User, Wallet
 from backend.schemas.airtime import (
     AirtimeCashConfirmRequest,
     AirtimeCashQuoteRequest,
@@ -122,26 +123,69 @@ async def _trigger_airtime_cash_payout(
 @router.post("/purchase", response_model=TransactionResponse, status_code=status.HTTP_201_CREATED)
 async def purchase_airtime(
     request: AirtimePurchaseRequest,
+    http_request: Request,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
     try:
-        network = request.network.upper()
+        network = request.network.strip().upper()
+        if network == "TELECEL":
+            network = "VODAFONE"
         if network not in SUPPORTED_NETWORKS:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="Unsupported network. Use MTN, VODAFONE, or AIRTELTIGO.",
             )
+        phone = normalize_ghana_number(request.phone)
+        if not phone or len(phone) != 10 or not phone.isdigit():
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Enter a valid 10-digit phone number.")
         amount = Decimal(str(request.amount)).quantize(Decimal("0.01"))
 
-        result = await db.execute(select(Wallet).filter(Wallet.user_id == current_user.id))
+        client_key = str(http_request.headers.get("Idempotency-Key") or "").strip()
+        if len(client_key) > 200:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid order request key.")
+        idempotency_key = (
+            hashlib.sha256(f"airtime:{current_user.id}:{client_key}".encode("utf-8")).hexdigest()
+            if client_key
+            else uuid.uuid4().hex
+        )
+        existing_result = await db.execute(
+            select(Transaction).where(Transaction.idempotency_key == idempotency_key)
+        )
+        existing_transaction = existing_result.scalars().first()
+        if existing_transaction is not None:
+            existing_metadata = _parse_metadata_json(existing_transaction.metadata_json)
+            if (
+                existing_transaction.user_id != current_user.id
+                or Decimal(str(existing_transaction.amount)).quantize(Decimal("0.01")) != amount
+                or str(existing_metadata.get("phone") or "") != phone
+                or str(existing_metadata.get("network") or "") != network
+            ):
+                raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="This order key was already used for a different request.")
+            return existing_transaction
+
+        result = await db.execute(select(Wallet).filter(Wallet.user_id == current_user.id).with_for_update())
         wallet = result.scalars().first()
         if not wallet:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Wallet not found.")
+        # Re-check after locking the wallet so concurrent retries cannot create two holds.
+        existing_result = await db.execute(
+            select(Transaction).where(Transaction.idempotency_key == idempotency_key)
+        )
+        existing_transaction = existing_result.scalars().first()
+        if existing_transaction is not None:
+            existing_metadata = _parse_metadata_json(existing_transaction.metadata_json)
+            if (
+                Decimal(str(existing_transaction.amount)).quantize(Decimal("0.01")) != amount
+                or str(existing_metadata.get("phone") or "") != phone
+                or str(existing_metadata.get("network") or "") != network
+            ):
+                raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="This order key was already used for a different request.")
+            return existing_transaction
         if wallet.balance < amount:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Insufficient wallet balance.")
 
-        # Deduct wallet before provider call.
+        # Reserve the customer funds until operations manually completes the order.
         wallet.balance -= amount
         transaction = Transaction(
             user_id=current_user.id,
@@ -151,58 +195,41 @@ async def purchase_airtime(
             amount=amount,
             currency=wallet.currency or "GHS",
             status="pending",
+            idempotency_key=idempotency_key,
             metadata_json=json.dumps(
                 {
                     "network": network,
-                    "phone": request.phone,
+                    "phone": phone,
+                    "reference": "pending",
+                    "fulfillment": "manual",
                 }
             ),
         )
         db.add(wallet)
         db.add(transaction)
         await db.flush()
-
-        provider_response = await momo_service.initiate_airtime_payment(
-            phone_number=request.phone,
-            amount=float(amount),
-            currency=transaction.currency,
-            network_provider=network,
-            user_id=current_user.id,
-        )
-        provider_status = (provider_response.get("status") or "").lower()
-        provider_ref = provider_response.get("processor_transaction_id") or f"MOMO_{uuid.uuid4().hex}"
-
-        transaction.provider = "momo"
-        transaction.provider_reference = provider_ref
         transaction.metadata_json = json.dumps(
             {
                 "network": network,
-                "phone": request.phone,
-                "provider_response": provider_response,
+                "phone": phone,
+                "reference": f"AIR-{transaction.id}",
+                "fulfillment": "manual",
             }
         )
-
-        if provider_status in {"successful", "success", "completed"}:
-            transaction.status = "completed"
-            await db.commit()
-            await db.refresh(transaction)
-            await notification_service.send_to_user(
-                current_user,
-                f"CyberCash: Airtime purchase successful. {transaction.currency} {amount:.2f} on {network}.",
-                subject="Airtime purchase successful",
-                idempotency_key=f"transaction:{transaction.id}:user:{current_user.id}:success",
-            )
-            return transaction
-
-        # Provider failed: refund wallet and mark failed.
-        wallet.balance += amount
-        db.add(wallet)
-        transaction.status = "failed"
-        await db.commit()
-        raise HTTPException(
-            status_code=status.HTTP_502_BAD_GATEWAY,
-            detail=provider_response.get("message", "Airtime purchase failed at provider."),
+        email_job = AirtimeOrderEmailOutbox(
+            transaction_id=transaction.id,
+            idempotency_key=f"airtime-order:{transaction.id}:operations",
         )
+        db.add(email_job)
+        await db.flush()
+        email_job_id = int(email_job.id)
+        await db.commit()
+        await db.refresh(transaction)
+
+        from backend.services.airtime_order_email_outbox import schedule_airtime_order_email
+
+        schedule_airtime_order_email(email_job_id)
+        return transaction
     finally:
         await db.close()
 
