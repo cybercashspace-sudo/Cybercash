@@ -11,7 +11,7 @@ class AgentProfile(Base):
     id = Column(Integer, primary_key=True, index=True)
     user_id = Column(Integer, ForeignKey("users.id"), unique=True, index=True, nullable=False)
     ghana_card_number = Column(String, nullable=True, index=True)
-    kyc_status = Column(String, default="pending")
+    kyc_status = Column(String, default="not_submitted")
     face_match_score = Column(Float, nullable=True)
 
     ghana_card_front_ref = Column(String, nullable=True)
@@ -34,4 +34,5 @@ class AgentProfile(Base):
     created_at = Column(DateTime(timezone=True), server_default=func.now())
 
     user = relationship("User", back_populates="agent_profile")
+
 
