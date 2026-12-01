@@ -250,7 +250,7 @@ import sys
 path = Path(sys.argv[1])
 text = path.read_text(encoding="utf-8", errors="replace")
 text = re.sub(
-    r"(?m)^([^\n]*#\s{4}[A-Z][A-Z0-9_]*\s*=\s*).*$",
+    r"(?m)^([^\n]*#\s+[A-Z][A-Z0-9_]*\s*=\s*).*$",
     r"\1'[REDACTED]'",
     text,
 )
