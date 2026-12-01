@@ -815,10 +815,20 @@ async def get_my_agent_kyc_status(
         agent = await _get_paid_agent_for_kyc(db, current_user.id)
         result = await db.execute(select(AgentProfile).filter(AgentProfile.user_id == current_user.id))
         profile = result.scalars().first()
+        kyc_status = str(profile.kyc_status or "").strip().lower() if profile else "not_submitted"
+        # Older profile rows use the historical "pending" default for both
+        # untouched profiles and submitted reviews. Resolve it from agent state.
+        if kyc_status in {"", "pending"}:
+            if agent.status == "pending_kyc_review":
+                kyc_status = "pending_admin_review"
+            elif agent.status == "active":
+                kyc_status = "approved"
+            else:
+                kyc_status = "not_submitted"
         return {
             "agent_id": agent.id,
             "agent_status": agent.status,
-            "kyc_status": profile.kyc_status if profile else "not_submitted",
+            "kyc_status": kyc_status,
             "submitted_at": profile.created_at.isoformat() if profile and profile.created_at else None,
         }
     finally:
@@ -916,3 +926,4 @@ async def submit_agent_kyc(
         raise HTTPException(status_code=503, detail="Secure identity storage is not available. Please try again later.") from exc
     finally:
         await db.close()
+
