@@ -230,3 +230,84 @@ def test_leaving_kyc_dismisses_photo_picker_without_leaking_overlay():
     assert screen._screen_active is False
     assert screen._file_popup is None
     assert popup.dismissed is True
+
+def test_kyc_status_mapping_only_allows_submission_for_retryable_states():
+    from features.agent.agent_kyc import AgentKycScreen
+
+    expected = {
+        "not_submitted": True,
+        "rejected": True,
+        "kyc_failed": True,
+        "pending_admin_review": False,
+        "approved": False,
+    }
+    for status, can_submit in expected.items():
+        class _Harness:
+            loading = True
+            can_submit = False
+            kyc_status = "loading"
+            status_text = ""
+            manager = None
+            _screen_active = True
+            _show_message = lambda *_args: None
+
+        harness = _Harness()
+        AgentKycScreen._apply_status(harness, {"ok": True, "data": {"kyc_status": status}})
+        assert harness.kyc_status == status
+        assert harness.can_submit is can_submit
+        assert harness.loading is False
+
+
+def test_kyc_missing_or_unknown_status_never_enables_submission():
+    from features.agent.agent_kyc import AgentKycScreen
+
+    messages = []
+
+    class _Harness:
+        loading = True
+        can_submit = True
+        kyc_status = "not_submitted"
+        status_text = ""
+        manager = None
+        _screen_active = True
+        _show_message = lambda self, title, message: messages.append((title, message))
+
+    for payload in ({}, {"kyc_status": "unexpected"}, {"kyc_status": None}):
+        harness = _Harness()
+        AgentKycScreen._apply_status(harness, {"ok": True, "data": payload})
+        assert harness.kyc_status == "unavailable"
+        assert harness.can_submit is False
+        assert "Refresh" in harness.status_text
+    assert len(messages) == 3
+
+
+def test_kyc_success_without_pending_status_preserves_form_for_status_refresh():
+    from features.agent.agent_kyc import AgentKycScreen
+
+    messages = []
+
+    class _Field:
+        text = "private"
+
+    class _Harness:
+        loading = True
+        can_submit = True
+        kyc_status = "not_submitted"
+        status_text = ""
+        manager = None
+        _screen_active = True
+        _photo_paths = {"front": "front.jpg", "back": "back.jpg", "selfie": "selfie.jpg"}
+        front_photo_name = back_photo_name = selfie_photo_name = "selected.jpg"
+        consent_accepted = True
+        ids = {"full_name": _Field(), "date_of_birth": _Field(), "ghana_card_number": _Field()}
+        _show_message = lambda self, title, message: messages.append((title, message))
+
+    harness = _Harness()
+    AgentKycScreen._apply_submission(harness, {"ok": True, "data": {}})
+
+    assert harness.kyc_status == "unavailable"
+    assert harness.can_submit is False
+    assert harness._photo_paths["front"] == "front.jpg"
+    assert harness.ids["ghana_card_number"].text == "private"
+    assert "before retrying" in harness.status_text
+    assert messages[0][0] == "Check verification status"

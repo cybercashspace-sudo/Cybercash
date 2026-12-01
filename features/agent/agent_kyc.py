@@ -26,6 +26,13 @@ Builder.load_file(os.path.join(os.path.dirname(__file__), "agent_kyc.kv"))
 
 MAX_KYC_UPLOAD_BYTES = int(3.5 * 1024 * 1024)
 MAX_KYC_IMAGE_PIXELS = 24_000_000
+KNOWN_KYC_STATUSES = {
+    "not_submitted",
+    "pending_admin_review",
+    "approved",
+    "rejected",
+    "kyc_failed",
+}
 
 
 class AgentKycScreen(ResponsiveScreen):
@@ -109,7 +116,14 @@ class AgentKycScreen(ResponsiveScreen):
             self._show_message("Agent verification", message)
             return
         payload = payload or {}
-        self.kyc_status = str(payload.get("kyc_status") or "not_submitted")
+        status_value = payload.get("kyc_status")
+        if not isinstance(status_value, str) or status_value.strip().lower() not in KNOWN_KYC_STATUSES:
+            self.kyc_status = "unavailable"
+            self.can_submit = False
+            self.status_text = "We could not confirm your verification status. Refresh and try again."
+            self._show_message("Agent verification", self.status_text)
+            return
+        self.kyc_status = status_value.strip().lower()
         self.can_submit = self.kyc_status in {"not_submitted", "rejected", "kyc_failed"}
         labels = {
             "not_submitted": "Registration payment confirmed. Submit your identity details to continue.",
@@ -315,7 +329,14 @@ class AgentKycScreen(ResponsiveScreen):
             message = messages.get(response.get("status_code"), "We could not submit your documents. Check your connection and try again.")
             self._show_message("Submission not sent", message)
             return
-        self.kyc_status = str(payload.get("kyc_status") or "pending_admin_review")
+        submitted_status = payload.get("kyc_status")
+        if not isinstance(submitted_status, str) or submitted_status.strip().lower() != "pending_admin_review":
+            self.kyc_status = "unavailable"
+            self.can_submit = False
+            self.status_text = "We could not confirm whether your submission was received. Refresh verification status before retrying."
+            self._show_message("Check verification status", self.status_text)
+            return
+        self.kyc_status = "pending_admin_review"
         self.can_submit = False
         self.status_text = "Your identity documents are submitted and awaiting admin approval."
         self._photo_paths = {"front": "", "back": "", "selfie": ""}
