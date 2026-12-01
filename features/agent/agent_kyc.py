@@ -359,6 +359,9 @@ class AgentKycScreen(ResponsiveScreen):
 
     def _on_leave(self, *_args):
         self._screen_active = False
+        # Invalidate pending network callbacks so a reopened screen uses fresh status.
+        self._request_generation += 1
+        self.loading = False
         popup = self._file_popup
         self._file_popup = None
         if popup is not None:
