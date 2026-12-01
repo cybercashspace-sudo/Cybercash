@@ -411,3 +411,221 @@ def test_p2p_transfer_charges_fee_only_above_daily_free_limit(client, db_session
     recipient_wallet = db_session.query(Wallet).filter(Wallet.user_id == recipient.id).first()
     assert float(sender_wallet.balance) == 89.95
     assert float(recipient_wallet.balance) == 110.0
+
+def test_transfer_emails_report_fee_only_to_sender_and_same_reference_to_both(
+    client, db_session, monkeypatch
+):
+    email_calls = []
+
+    async def capture_transaction_email(self, user, transaction_type, amount, **kwargs):
+        email_calls.append((user.id, amount, kwargs))
+        return {"status": "queued", "provider": "email"}
+
+    monkeypatch.setattr(
+        "backend.services.notification.NotificationService.send_transaction_notification",
+        capture_transaction_email,
+    )
+    sender = _create_user_with_wallet(
+        db_session,
+        email="p2p_fee_sender@test.com",
+        phone_number="0242000061",
+        balance=300.0,
+    )
+    sender.full_name = "Fee Sender"
+    recipient = _create_user_with_wallet(
+        db_session,
+        email="p2p_fee_receiver@test.com",
+        phone_number="0242000062",
+        balance=0.0,
+    )
+    recipient.full_name = "Fee Receiver"
+    db_session.commit()
+
+    transfer = client.post(
+        "/wallet/transfer",
+        json={
+            "recipient_wallet_id": recipient.phone_number,
+            "amount": 120.0,
+            "currency": "GHS",
+            "source_balance": "balance",
+            "recipient_must_be_agent": False,
+        },
+        headers=_auth_headers(sender.id),
+    )
+
+    assert transfer.status_code == 200, transfer.text
+    assert transfer.json()["transfer_reference"].startswith("TRX-")
+    by_user = {user_id: (amount, kwargs) for user_id, amount, kwargs in email_calls}
+    assert set(by_user) == {sender.id, recipient.id}
+    assert by_user[sender.id][0] == by_user[recipient.id][0] == Decimal("120.00")
+    sender_kwargs = by_user[sender.id][1]
+    recipient_kwargs = by_user[recipient.id][1]
+    assert sender_kwargs["sender_name"] == recipient_kwargs["sender_name"] == "Fee Sender"
+    assert sender_kwargs["sender_number"] == recipient_kwargs["sender_number"] == sender.phone_number
+    assert sender_kwargs["receiver_name"] == recipient_kwargs["receiver_name"] == "Fee Receiver"
+    assert sender_kwargs["receiver_number"] == recipient_kwargs["receiver_number"] == recipient.phone_number
+    assert sender_kwargs["fee"] == Decimal("0.10")
+    assert recipient_kwargs["fee"] == Decimal("0.00")
+    assert sender_kwargs["reference"] == recipient_kwargs["reference"] == transfer.json()["transfer_reference"]
+
+
+def test_transfer_email_outbox_retries_without_repeating_the_transfer(client, db_session, monkeypatch):
+    from backend.services.notification import NotificationService
+    from backend.services.transfer_email_outbox import process_transfer_email_outbox
+
+    delivery_results = iter((
+        {"status": "error", "provider": "email", "detail": "temporary"},
+        {"status": "queued", "provider": "email"},
+        {"status": "queued", "provider": "email"},
+    ))
+    delivered_users = []
+
+    async def send_transaction_notification(self, user, transaction_type, amount, **kwargs):
+        delivered_users.append((user.id, kwargs["direction"], kwargs["idempotency_key"]))
+        return next(delivery_results)
+
+    monkeypatch.setattr(NotificationService, "send_transaction_notification", send_transaction_notification)
+    sender = _create_user_with_wallet(
+        db_session,
+        email="p2p_outbox_sender@test.com",
+        phone_number="0242000053",
+        balance=50.0,
+    )
+    sender.full_name = "Outbox Sender"
+    recipient = _create_user_with_wallet(
+        db_session,
+        email="p2p_outbox_receiver@test.com",
+        phone_number="0242000054",
+        balance=0.0,
+    )
+    recipient.full_name = "Outbox Receiver"
+    db_session.commit()
+    body = {
+        "recipient_wallet_id": recipient.phone_number,
+        "amount": 5.0,
+        "currency": "GHS",
+        "source_balance": "balance",
+        "recipient_must_be_agent": False,
+    }
+    headers = {**_auth_headers(sender.id), "Idempotency-Key": "transfer-outbox-retry-001"}
+
+    transfer = client.post("/wallet/transfer", json=body, headers=headers)
+    assert transfer.status_code == 200, transfer.text
+    jobs = (
+        db_session.query(TransferEmailOutbox)
+        .filter(TransferEmailOutbox.user_id.in_([sender.id, recipient.id]))
+        .order_by(TransferEmailOutbox.id)
+        .all()
+    )
+    assert len(jobs) == 2
+    failed_job = next(job for job in jobs if job.status == "pending")
+    assert failed_job.attempts == 1
+    assert failed_job.next_attempt_at > datetime.now(timezone.utc).replace(tzinfo=None)
+
+    failed_job.next_attempt_at = datetime.now(timezone.utc)
+    db_session.commit()
+    asyncio.run(process_transfer_email_outbox(outbox_ids=[failed_job.id]))
+    db_session.expire_all()
+    assert db_session.query(TransferEmailOutbox).filter(TransferEmailOutbox.status == "pending").count() == 0
+    assert db_session.query(TransferEmailOutbox).filter(TransferEmailOutbox.status == "sent").count() == 2
+    assert len(delivered_users) == 3
+
+    replay = client.post("/wallet/transfer", json=body, headers=headers)
+    assert replay.status_code == 200
+    assert replay.json()["transfer_reference"] == transfer.json()["transfer_reference"]
+    assert db_session.query(TransferEmailOutbox).count() == 2
+
+
+def test_p2p_transfer_idempotency_replays_success_without_duplicate_debit(client, db_session):
+    sender = _create_user_with_wallet(
+        db_session,
+        email="p2p_sender_idempotent@test.com",
+        phone_number="0242000041",
+        balance=100.0,
+    )
+    recipient = _create_user_with_wallet(
+        db_session,
+        email="p2p_recipient_idempotent@test.com",
+        phone_number="0242000042",
+        balance=0.0,
+    )
+    headers = {**_auth_headers(sender.id), "Idempotency-Key": "p2p-test-retry-001"}
+    body = {
+        "recipient_wallet_id": "0242000042",
+        "amount": 10.0,
+        "currency": "GHS",
+        "source_balance": "balance",
+        "recipient_must_be_agent": False,
+    }
+
+    first = client.post("/wallet/transfer", json=body, headers=headers)
+    replay = client.post("/wallet/transfer", json=body, headers=headers)
+
+    assert first.status_code == replay.status_code == 200
+    assert replay.json()["transfer_reference"] == first.json()["transfer_reference"]
+    sender_wallet = db_session.query(Wallet).filter(Wallet.user_id == sender.id).first()
+    recipient_wallet = db_session.query(Wallet).filter(Wallet.user_id == recipient.id).first()
+    sender_transfers = (
+        db_session.query(Transaction)
+        .filter(Transaction.user_id == sender.id, Transaction.type == TransactionType.TRANSFER)
+        .count()
+    )
+    assert float(sender_wallet.balance) == 90.0
+    assert float(recipient_wallet.balance) == 10.0
+    assert sender_transfers == 1
+
+
+def test_p2p_transfer_charges_fee_only_above_daily_free_limit(client, db_session):
+    sender = _create_user_with_wallet(
+        db_session,
+        email="p2p_sender_over_limit@test.com",
+        phone_number="0242000031",
+        balance=200.0,
+    )
+    recipient = _create_user_with_wallet(
+        db_session,
+        email="p2p_recipient_over_limit@test.com",
+        phone_number="0242000032",
+        balance=0.0,
+    )
+
+    first = client.post(
+        "/wallet/transfer",
+        json={
+            "recipient_wallet_id": "0242000032",
+            "amount": 90.0,
+            "currency": "GHS",
+            "source_balance": "balance",
+            "recipient_must_be_agent": False,
+        },
+        headers=_auth_headers(sender.id),
+    )
+    assert first.status_code == 200
+    assert float(first.json()["transfer_fee"]) == 0.0
+
+    second = client.post(
+        "/wallet/transfer",
+        json={
+            "recipient_wallet_id": "0242000032",
+            "amount": 20.0,
+            "currency": "GHS",
+            "source_balance": "balance",
+            "recipient_must_be_agent": False,
+        },
+        headers=_auth_headers(sender.id),
+    )
+
+    assert second.status_code == 200
+    payload = second.json()
+    assert float(payload["transfer_fee"]) == 0.05
+    assert float(payload["transfer_fee_rate"]) == 0.005
+    assert float(payload["total_debited"]) == 20.05
+    assert float(payload["p2p_total_sent_today_before"]) == 90.0
+    assert float(payload["p2p_free_remaining_before"]) == 10.0
+    assert float(payload["p2p_fee_free_amount"]) == 10.0
+    assert float(payload["p2p_feeable_amount"]) == 10.0
+
+    sender_wallet = db_session.query(Wallet).filter(Wallet.user_id == sender.id).first()
+    recipient_wallet = db_session.query(Wallet).filter(Wallet.user_id == recipient.id).first()
+    assert float(sender_wallet.balance) == 89.95
+    assert float(recipient_wallet.balance) == 110.0

@@ -617,7 +617,8 @@ async def transfer_funds(
                     "source_balance": source_balance_key,
                     "transfer_kind": "withdraw_to_agent" if is_agent_withdraw else "wallet_transfer",
                     "transferred_amount": requested_amount,
-                    "transfer_fee": transfer_fee,
+                    # The receiver gets the requested amount; only the sender pays the fee.
+                    "transfer_fee": Decimal("0.00"),
                     "transfer_fee_rate": fee_rate,
                 },
                 default=str,
