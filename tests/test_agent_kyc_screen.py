@@ -169,12 +169,43 @@ def test_leaving_kyc_dismisses_photo_picker_without_leaking_overlay():
             self.dismissed = True
 
     popup = _Popup()
-    screen = SimpleNamespace(_screen_active=True, _file_popup=popup)
+    screen = SimpleNamespace(_screen_active=True, _request_generation=1, loading=True, _file_popup=popup)
     AgentKycScreen._on_leave(screen)
 
     assert screen._screen_active is False
     assert screen._file_popup is None
     assert popup.dismissed is True
+
+def test_leaving_kyc_invalidates_pending_refresh_response():
+    from types import SimpleNamespace
+
+    from features.agent.agent_kyc import AgentKycScreen
+
+    messages = []
+    screen = SimpleNamespace(
+        _screen_active=True,
+        _request_generation=8,
+        loading=True,
+        _file_popup=None,
+        kyc_status="loading",
+        can_submit=False,
+        status_text="Checking status...",
+        manager=None,
+        _show_message=lambda _self, title, message: messages.append((title, message)),
+    )
+    AgentKycScreen._on_leave(screen)
+
+    assert screen._request_generation == 9
+    assert screen.loading is False
+    AgentKycScreen._apply_status(
+        screen,
+        {"ok": True, "data": {"kyc_status": "approved"}},
+        generation=8,
+    )
+    assert screen.kyc_status == "loading"
+    assert screen.can_submit is False
+    assert messages == []
+
 
 
 def test_kyc_response_finishes_loading_without_showing_popup_on_another_screen():
