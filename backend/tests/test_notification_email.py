@@ -141,6 +141,45 @@ async def test_transfer_email_includes_both_party_names_and_numbers_safely(monke
     assert sends[0][3]["idempotency_key"] == "transaction:8:user:8:success"
 
 
+@pytest.mark.asyncio
+async def test_transfer_received_email_has_registered_parties_amount_reference_and_unique_key(monkeypatch):
+    sends = []
+
+    async def fake_send_email(subject, recipients, body, **kwargs):
+        sends.append((subject, recipients, body, kwargs))
+        return {"status": "queued", "provider": "email"}
+
+    monkeypatch.setattr(notification, "send_email", fake_send_email)
+    user = SimpleNamespace(id=9, email="receiver@example.com")
+
+    result = await notification.NotificationService().send_transaction_notification(
+        user,
+        "transfer",
+        "75.50",
+        direction="receive",
+        subject="Transfer received",
+        sender_name="Kwame Sender",
+        sender_number="0241112233",
+        receiver_name="Ama Receiver",
+        receiver_number="0204445566",
+        fee="0.38",
+        reference="TRX-98765",
+        idempotency_key="transaction:99:user:9:success",
+    )
+
+    assert result["status"] == "queued"
+    assert len(sends) == 1
+    subject, recipients, body, options = sends[0]
+    assert subject == "Transfer received"
+    assert recipients == ["receiver@example.com"]
+    assert "received GHS 75.50" in body
+    assert "Sender: Kwame Sender (0241112233)" in body
+    assert "Receiver: Ama Receiver (0204445566)" in body
+    assert "Fees: GHS 0.38" in body
+    assert "Reference: TRX-98765" in body
+    assert options["idempotency_key"] == "transaction:99:user:9:success"
+
+
 @pytest.mark.parametrize(
     ("transaction_type", "expected_label"),
     [

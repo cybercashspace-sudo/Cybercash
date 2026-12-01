@@ -4,11 +4,12 @@ from decimal import Decimal
 import json
 from typing import List
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Query, WebSocket, WebSocketDisconnect, status
+from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException, Query, WebSocket, WebSocketDisconnect, status
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import or_, select
 from backend.database import AsyncSessionLocal, get_db
 from backend.models import Agent, User, Wallet, Transaction, UserNotification
+from backend.models import TransferEmailOutbox
 from backend.dependencies.auth import get_current_user
 from backend.core.security import ALGORITHM, SECRET_KEY
 from jose import JWTError, jwt
@@ -24,7 +25,7 @@ from backend.schemas.fx import ExchangeRequest, ExchangeResponse # New Import
 from backend.services.ledger_service import LedgerService, get_ledger_service
 from backend.services.fx_service import FxService, get_fx_service # New Import
 from backend.services import loan_service
-from backend.services.notification import NotificationService
+from backend.services.transfer_email_outbox import process_transfer_email_outbox
 from backend.services.reconciliation_service import verify_wallet_balance, log_wallet_audit, get_audit_logs_for_user
 from backend.core.transaction_types import TransactionType
 
@@ -406,6 +407,7 @@ async def get_p2p_fee_status(
 @router.post("/transfer", response_model=TransferFundsResponse)
 async def transfer_funds(
     request: TransferFundsRequest,
+    background_tasks: BackgroundTasks,
     db: AsyncSession = Depends(get_db), # Changed type hint
     current_user: User = Depends(get_current_user),
     ledger_service: LedgerService = Depends(get_ledger_service),
@@ -657,6 +659,19 @@ async def transfer_funds(
                 ),
             ]
         )
+        sender_email_job = TransferEmailOutbox(
+            user_id=current_user.id,
+            transaction_id=sender_transaction.id,
+            direction="send",
+            idempotency_key=f"transaction:{sender_transaction.id}:user:{current_user.id}:success",
+        )
+        recipient_email_job = TransferEmailOutbox(
+            user_id=recipient_user.id,
+            transaction_id=recipient_transaction.id,
+            direction="receive",
+            idempotency_key=f"transaction:{recipient_transaction.id}:user:{recipient_user.id}:success",
+        )
+        db.add_all([sender_email_job, recipient_email_job])
 
         sender_identifier = current_user.momo_number or current_user.phone_number or f"user:{current_user.id}"
         recipient_identifier = recipient_user.momo_number or recipient_user.phone_number or f"user:{recipient_user.id}"
@@ -678,39 +693,12 @@ async def transfer_funds(
         )
 
         await db.commit()
-
-        # Email delivery is best-effort and must not delay or invalidate the
-        # committed transfer. The in-app notices above are already durable.
-        notification_service = NotificationService()
-        transfer_notification_details = {
-            "currency": request.currency,
-            "sender_name": str(current_user.full_name or "").strip(),
-            "sender_number": str(current_user.momo_number or current_user.phone_number or "").strip(),
-            "receiver_name": str(recipient_user.full_name or "").strip(),
-            "receiver_number": str(recipient_user.momo_number or recipient_user.phone_number or "").strip(),
-            "fee": transfer_fee,
-            "reference": transfer_reference,
-        }
-        await asyncio.gather(
-            notification_service.send_transaction_notification(
-                current_user,
-                "transfer",
-                requested_amount,
-                subject="Transfer sent",
-                direction="send",
-                idempotency_key=f"transaction:{sender_transaction.id}:user:{current_user.id}:success",
-                **transfer_notification_details,
-            ),
-            notification_service.send_transaction_notification(
-                recipient_user,
-                "transfer",
-                requested_amount,
-                subject="Transfer received",
-                direction="receive",
-                idempotency_key=f"transaction:{recipient_transaction.id}:user:{recipient_user.id}:success",
-                **transfer_notification_details,
-            ),
-            return_exceptions=True,
+        # The outbox rows were committed atomically with the transfer. A
+        # best-effort immediate send runs after the response; the poller retries
+        # failures without repeating the wallet transfer.
+        background_tasks.add_task(
+            process_transfer_email_outbox,
+            outbox_ids=[int(sender_email_job.id), int(recipient_email_job.id)],
         )
 
         await loan_service.run_loan_maintenance_for_user(

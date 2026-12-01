@@ -1,8 +1,10 @@
+import asyncio
+from datetime import datetime, timezone
 from decimal import Decimal
 
 from backend.core.security import create_access_token
 from backend.core.transaction_types import TransactionType
-from backend.models import Transaction, User, UserNotification, Wallet
+from backend.models import Transaction, TransferEmailOutbox, User, UserNotification, Wallet
 
 
 def _auth_headers(user_id: int) -> dict:
@@ -146,7 +148,7 @@ def test_p2p_transaction_history_shows_sender_and_receiver_names_without_leaking
         return {"status": "queued", "provider": "email"}
 
     monkeypatch.setattr(
-        "backend.routes.wallet.NotificationService.send_transaction_notification",
+        "backend.services.notification.NotificationService.send_transaction_notification",
         capture_transaction_email,
     )
     sender = _create_user_with_wallet(
@@ -237,6 +239,83 @@ def test_p2p_transaction_history_shows_sender_and_receiver_names_without_leaking
     assert email_by_user[recipient.id]["direction"] == "receive"
     assert email_by_user[recipient.id]["subject"] == "Transfer received"
     assert email_by_user[sender.id]["idempotency_key"] != email_by_user[recipient.id]["idempotency_key"]
+
+    email_jobs = (
+        db_session.query(TransferEmailOutbox)
+        .filter(TransferEmailOutbox.transaction_id.in_([sent["id"], received["id"]]))
+        .order_by(TransferEmailOutbox.direction)
+        .all()
+    )
+    assert len(email_jobs) == 2
+    assert {job.status for job in email_jobs} == {"sent"}
+    assert len({job.idempotency_key for job in email_jobs}) == 2
+
+
+def test_transfer_email_outbox_retries_without_repeating_the_transfer(client, db_session, monkeypatch):
+    from backend.services.notification import NotificationService
+    from backend.services.transfer_email_outbox import process_transfer_email_outbox
+
+    delivery_results = iter((
+        {"status": "error", "provider": "email", "detail": "temporary"},
+        {"status": "queued", "provider": "email"},
+        {"status": "queued", "provider": "email"},
+    ))
+    delivered_users = []
+
+    async def send_transaction_notification(self, user, transaction_type, amount, **kwargs):
+        delivered_users.append((user.id, kwargs["direction"], kwargs["idempotency_key"]))
+        return next(delivery_results)
+
+    monkeypatch.setattr(NotificationService, "send_transaction_notification", send_transaction_notification)
+    sender = _create_user_with_wallet(
+        db_session,
+        email="p2p_outbox_sender@test.com",
+        phone_number="0242000053",
+        balance=50.0,
+    )
+    sender.full_name = "Outbox Sender"
+    recipient = _create_user_with_wallet(
+        db_session,
+        email="p2p_outbox_receiver@test.com",
+        phone_number="0242000054",
+        balance=0.0,
+    )
+    recipient.full_name = "Outbox Receiver"
+    db_session.commit()
+    body = {
+        "recipient_wallet_id": recipient.phone_number,
+        "amount": 5.0,
+        "currency": "GHS",
+        "source_balance": "balance",
+        "recipient_must_be_agent": False,
+    }
+    headers = {**_auth_headers(sender.id), "Idempotency-Key": "transfer-outbox-retry-001"}
+
+    transfer = client.post("/wallet/transfer", json=body, headers=headers)
+    assert transfer.status_code == 200, transfer.text
+    jobs = (
+        db_session.query(TransferEmailOutbox)
+        .filter(TransferEmailOutbox.user_id.in_([sender.id, recipient.id]))
+        .order_by(TransferEmailOutbox.id)
+        .all()
+    )
+    assert len(jobs) == 2
+    failed_job = next(job for job in jobs if job.status == "pending")
+    assert failed_job.attempts == 1
+    assert failed_job.next_attempt_at > datetime.now(timezone.utc).replace(tzinfo=None)
+
+    failed_job.next_attempt_at = datetime.now(timezone.utc)
+    db_session.commit()
+    asyncio.run(process_transfer_email_outbox(outbox_ids=[failed_job.id]))
+    db_session.expire_all()
+    assert db_session.query(TransferEmailOutbox).filter(TransferEmailOutbox.status == "pending").count() == 0
+    assert db_session.query(TransferEmailOutbox).filter(TransferEmailOutbox.status == "sent").count() == 2
+    assert len(delivered_users) == 3
+
+    replay = client.post("/wallet/transfer", json=body, headers=headers)
+    assert replay.status_code == 200
+    assert replay.json()["transfer_reference"] == transfer.json()["transfer_reference"]
+    assert db_session.query(TransferEmailOutbox).count() == 2
 
 
 def test_p2p_transfer_idempotency_replays_success_without_duplicate_debit(client, db_session):

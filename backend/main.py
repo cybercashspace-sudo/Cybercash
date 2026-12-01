@@ -359,6 +359,9 @@ async def startup_background_tasks():
     """Start background tasks like daily reconciliation"""
     if os.environ.get("RUNNING_TESTS") != "true":
         asyncio.create_task(_run_daily_reconciliation())
+        from backend.services.transfer_email_outbox import run_transfer_email_outbox_worker
+
+        asyncio.create_task(run_transfer_email_outbox_worker())
 
 # ==========================================
 # CORS CONFIG
