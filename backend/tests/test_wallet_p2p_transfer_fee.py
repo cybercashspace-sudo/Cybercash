@@ -318,6 +318,52 @@ def test_transfer_email_outbox_retries_without_repeating_the_transfer(client, db
     assert db_session.query(TransferEmailOutbox).count() == 2
 
 
+def test_transfer_email_exception_releases_outbox_claim_for_fast_retry(client, db_session, monkeypatch):
+    from backend.services.notification import NotificationService
+
+    async def raise_delivery_error(self, user, transaction_type, amount, **kwargs):
+        raise RuntimeError("provider transport failure")
+
+    monkeypatch.setattr(NotificationService, "send_transaction_notification", raise_delivery_error)
+    sender = _create_user_with_wallet(
+        db_session,
+        email="p2p_exception_sender@test.com",
+        phone_number="0242000071",
+        balance=50.0,
+    )
+    recipient = _create_user_with_wallet(
+        db_session,
+        email="p2p_exception_receiver@test.com",
+        phone_number="0242000072",
+        balance=0.0,
+    )
+    db_session.commit()
+
+    response = client.post(
+        "/wallet/transfer",
+        json={
+            "recipient_wallet_id": recipient.phone_number,
+            "amount": 5.0,
+            "currency": "GHS",
+            "source_balance": "balance",
+            "recipient_must_be_agent": False,
+        },
+        headers=_auth_headers(sender.id),
+    )
+
+    assert response.status_code == 200, response.text
+    jobs = db_session.query(TransferEmailOutbox).filter(
+        TransferEmailOutbox.user_id.in_([sender.id, recipient.id])
+    ).all()
+    assert len(jobs) == 2
+    assert all(job.status == "pending" for job in jobs)
+    assert all(job.attempts == 1 and job.locked_until is None for job in jobs)
+    assert all(job.last_error == "email_provider_unavailable" for job in jobs)
+    assert db_session.query(Transaction).filter(
+        Transaction.user_id == sender.id,
+        Transaction.type == TransactionType.TRANSFER,
+    ).count() == 1
+
 def test_p2p_transfer_idempotency_replays_success_without_duplicate_debit(client, db_session):
     sender = _create_user_with_wallet(
         db_session,
