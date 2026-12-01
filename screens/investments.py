@@ -1,4 +1,5 @@
 import json
+import math
 import uuid
 from datetime import datetime
 from threading import Thread
@@ -357,7 +358,8 @@ class InvestmentScreen(ActionScreen):
     @staticmethod
     def _parse_float(raw: str) -> float:
         try:
-            return float(str(raw or "").strip())
+            value = float(str(raw or "").strip())
+            return value if math.isfinite(value) else 0.0
         except Exception:
             return 0.0
 

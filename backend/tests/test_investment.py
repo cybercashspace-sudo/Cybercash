@@ -1,5 +1,6 @@
 import json
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal
 
 from backend.core.security import create_access_token
 from backend.core.transaction_types import TransactionType
@@ -161,6 +162,65 @@ def test_user_create_investment_stores_fixed_risk_free_projection(client, db_ses
         assert str(metadata.get("investment_status", "")).lower() == "active"
     finally:
         verify_db.close()
+
+
+def test_user_can_invest_their_full_available_wallet_balance(client, db_session):
+    user_id = _create_user_and_wallet(db_session, "invest_exact_balance@test.com", balance=100.0)
+    db_session.close()
+
+    response = client.post(
+        "/transactions/investment/create",
+        json=_build_create_payload(amount=100.0, duration_days=30),
+        headers=_auth_headers(user_id),
+    )
+
+    assert response.status_code == 201, response.text
+    verify_db = SessionLocal()
+    try:
+        wallet = verify_db.query(Wallet).filter(Wallet.user_id == user_id).one()
+        assert wallet.balance == 0.0
+        assert wallet.investment_balance == 100.0
+    finally:
+        verify_db.close()
+
+
+def test_investment_over_available_balance_is_rejected_without_moving_funds(client, db_session):
+    user_id = _create_user_and_wallet(db_session, "invest_insufficient@test.com", balance=99.99)
+    db_session.close()
+
+    response = client.post(
+        "/transactions/investment/create",
+        json=_build_create_payload(amount=100.0, duration_days=30),
+        headers=_auth_headers(user_id),
+    )
+
+    assert response.status_code == 400
+    assert "insufficient available balance" in response.json()["detail"].lower()
+    verify_db = SessionLocal()
+    try:
+        wallet = verify_db.query(Wallet).filter(Wallet.user_id == user_id).one()
+        assert wallet.balance == Decimal("99.99")
+        assert wallet.investment_balance == 0.0
+        assert verify_db.query(Transaction).filter(
+            Transaction.user_id == user_id,
+            Transaction.type == TransactionType.INVESTMENT_CREATE,
+            Transaction.status == "completed",
+        ).count() == 0
+    finally:
+        verify_db.close()
+
+
+def test_investment_rejects_non_finite_amounts(client, db_session):
+    user_id = _create_user_and_wallet(db_session, "invest_non_finite@test.com", balance=100.0)
+    db_session.close()
+
+    response = client.post(
+        "/transactions/investment/create",
+        json=_build_create_payload(amount=float("inf"), duration_days=30),
+        headers=_auth_headers(user_id),
+    )
+
+    assert response.status_code == 422
 
 
 def test_high_value_investment_uses_server_verified_pin_without_biometrics(client, db_session):

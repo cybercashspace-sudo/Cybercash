@@ -1,5 +1,6 @@
+import math
 from typing import Optional, Dict, Any
-from pydantic import BaseModel, Field, SecretStr
+from pydantic import BaseModel, Field, SecretStr, model_validator
 
 
 class TransactionSecurityContext(BaseModel):
@@ -53,6 +54,22 @@ class InvestmentCreateRequest(TransactionSecurityContext):
     # Verified server-side and excluded from persisted transaction metadata.
     pin: Optional[SecretStr] = None
     request_id: Optional[str] = Field(default=None, min_length=16, max_length=64)
+
+    @model_validator(mode="before")
+    @classmethod
+    def normalize_non_finite_amount(cls, values):
+        # Keep malformed JSON numbers (Infinity/NaN) out of monetary math. Setting
+        # the value below the minimum lets normal schema validation return a clean
+        # 422 response instead of trying to serialize Infinity in an error body.
+        if isinstance(values, dict):
+            try:
+                amount = float(values.get("amount"))
+                if not math.isfinite(amount):
+                    values = dict(values)
+                    values["amount"] = 0.0
+            except (TypeError, ValueError, OverflowError):
+                pass
+        return values
 
 
 class InvestmentPayoutRequest(TransactionSecurityContext):
