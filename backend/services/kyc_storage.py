@@ -76,11 +76,11 @@ def normalize_image(raw: bytes) -> tuple[bytes, str]:
                     raise ValueError("The photo dimensions are too large. Choose a smaller image.")
                 source.verify()
             with Image.open(io.BytesIO(raw)) as source:
-            image = ImageOps.exif_transpose(source).convert("RGB")
-            image.thumbnail((MAX_IMAGE_EDGE, MAX_IMAGE_EDGE), Image.Resampling.LANCZOS)
-            output = io.BytesIO()
-            image.save(output, format="JPEG", quality=82, optimize=True)
-            return output.getvalue(), "image/jpeg"
+                image = ImageOps.exif_transpose(source).convert("RGB")
+                image.thumbnail((MAX_IMAGE_EDGE, MAX_IMAGE_EDGE), Image.Resampling.LANCZOS)
+                output = io.BytesIO()
+                image.save(output, format="JPEG", quality=82, optimize=True)
+                return output.getvalue(), "image/jpeg"
     except (Image.DecompressionBombError, Image.DecompressionBombWarning) as exc:
         raise ValueError("The photo dimensions are too large. Choose a smaller image.") from exc
     except (OSError, SyntaxError) as exc:
@@ -100,3 +100,4 @@ def decrypt_image(value: str) -> bytes:
 
 def image_data_url(raw: bytes) -> str:
     return "data:image/jpeg;base64," + base64.b64encode(raw).decode("ascii")
+
