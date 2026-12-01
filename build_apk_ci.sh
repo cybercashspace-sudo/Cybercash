@@ -238,7 +238,26 @@ seed_private_app_dir() {
 
 seed_private_app_dir
 
-if ! buildozer android debug; then
+build_log="${GITHUB_WORKSPACE:-$(pwd)}/buildozer.log"
+if ! buildozer -v android debug >"$build_log" 2>&1; then
+  # Buildozer prints the full runner environment on failure. Redact values before
+  # the log is uploaded or printed so CI diagnostics cannot expose credentials.
+  python3 - "$build_log" <<'PY'
+from pathlib import Path
+import re
+import sys
+
+path = Path(sys.argv[1])
+text = path.read_text(encoding="utf-8", errors="replace")
+text = re.sub(
+    r"(?m)^([^\\n]*#\\s{4}[A-Z][A-Z0-9_]*\\s*=\\s*).*$",
+    r"\\1'[REDACTED]'",
+    text,
+)
+path.write_text(text, encoding="utf-8")
+PY
+  echo "Buildozer failed; sanitized build log follows:" >&2
+  tail -n 240 "$build_log" >&2
   echo "Buildozer failed; private app dir contents:" >&2
   find "$private_app_dir" -maxdepth 2 -type f | sort | head -n 120 >&2 || true
   exit 1
