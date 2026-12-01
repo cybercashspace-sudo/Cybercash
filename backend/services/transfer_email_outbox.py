@@ -115,22 +115,33 @@ async def _deliver_one(outbox_id: int) -> None:
             return
 
         subject = "Transfer sent" if row.direction == "send" else "Transfer received"
-        delivery = await NotificationService().send_transaction_notification(
-            user,
-            "transfer",
-            amount,
-            currency=str(transaction.currency or "GHS"),
-            subject=subject,
-            direction=row.direction,
-            sender_name=str(sender.full_name or "").strip(),
-            sender_number=str(sender.momo_number or sender.phone_number or "").strip(),
-            receiver_name=str(receiver.full_name or "").strip(),
-            receiver_number=str(receiver.momo_number or receiver.phone_number or "").strip(),
-            fee=fee,
-            reference=reference,
-            idempotency_key=row.idempotency_key,
-        )
-        if delivery.get("status") == "queued":
+        try:
+            delivery = await NotificationService().send_transaction_notification(
+                user,
+                "transfer",
+                amount,
+                currency=str(transaction.currency or "GHS"),
+                subject=subject,
+                direction=row.direction,
+                sender_name=str(sender.full_name or "").strip(),
+                sender_number=str(sender.momo_number or sender.phone_number or "").strip(),
+                receiver_name=str(receiver.full_name or "").strip(),
+                receiver_number=str(receiver.momo_number or receiver.phone_number or "").strip(),
+                fee=fee,
+                reference=reference,
+                idempotency_key=row.idempotency_key,
+            )
+        except Exception as exc:
+            # Release the claim on unexpected transport errors instead of waiting for the lock to expire.
+            logger.warning(
+                "Transfer email attempt failed (outbox_id=%s, error_type=%s)",
+                outbox_id,
+                type(exc).__name__,
+            )
+            _schedule_retry(row)
+            await db.commit()
+            return
+        if isinstance(delivery, dict) and delivery.get("status") == "queued":
             row.status = "sent"
             row.sent_at = datetime.now(timezone.utc)
             row.locked_until = None
