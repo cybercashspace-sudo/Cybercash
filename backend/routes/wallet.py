@@ -642,7 +642,8 @@ async def transfer_funds(
                     title="Transfer sent",
                     message=(
                         f"Transfer sent: {request.currency.upper()} {requested_amount:.2f} "
-                        f"to {recipient_party}. Reference: {transfer_reference}."
+                        f"to {recipient_party}. Fee: {request.currency.upper()} {transfer_fee:.2f}. " +
+                        f"Reference: {transfer_reference}."
                     ),
                     transaction_id=sender_transaction.id,
                     dedupe_key=f"transaction:{sender_transaction.id}:user:{current_user.id}:success",
@@ -653,7 +654,8 @@ async def transfer_funds(
                     title="Transfer received",
                     message=(
                         f"Transfer received: {request.currency.upper()} {requested_amount:.2f} "
-                        f"from {sender_party}. Reference: {transfer_reference}."
+                        f"from {sender_party}. Fee: {request.currency.upper()} 0.00. " +
+                        f"Reference: {transfer_reference}."
                     ),
                     transaction_id=recipient_transaction.id,
                     dedupe_key=f"transaction:{recipient_transaction.id}:user:{recipient_user.id}:success",
