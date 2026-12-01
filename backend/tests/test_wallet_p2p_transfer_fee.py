@@ -467,6 +467,20 @@ def test_transfer_emails_report_fee_only_to_sender_and_same_reference_to_both(
     assert sender_kwargs["fee"] == Decimal("0.10")
     assert recipient_kwargs["fee"] == Decimal("0.00")
     assert sender_kwargs["reference"] == recipient_kwargs["reference"] == transfer.json()["transfer_reference"]
+    sender_notice = (
+        db_session.query(UserNotification)
+        .filter(UserNotification.user_id == sender.id, UserNotification.notification_type == "transfer_sent")
+        .one()
+    )
+    recipient_notice = (
+        db_session.query(UserNotification)
+        .filter(UserNotification.user_id == recipient.id, UserNotification.notification_type == "transfer_received")
+        .one()
+    )
+    assert "Fee: GHS 0.10" in sender_notice.message
+    assert "Fee: GHS 0.00" in recipient_notice.message
+    assert f"Reference: {transfer.json()['transfer_reference']}" in sender_notice.message
+    assert f"Reference: {transfer.json()['transfer_reference']}" in recipient_notice.message
 
 
 def test_transfer_email_outbox_retries_without_repeating_the_transfer(client, db_session, monkeypatch):
