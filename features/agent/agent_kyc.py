@@ -66,7 +66,7 @@ class AgentKycScreen(ResponsiveScreen):
         self.loading = True
         self._request_generation += 1
         generation = self._request_generation
-        self.status_text = "Checking agent registration status…"
+        self.status_text = "Checking agent registration statusâ€¦"
         try:
             threading.Thread(target=self._status_worker, args=(generation,), daemon=True).start()
         except Exception:
@@ -366,3 +366,4 @@ class AgentKycScreen(ResponsiveScreen):
                 popup.dismiss()
             except Exception:
                 pass
+
