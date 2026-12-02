@@ -218,6 +218,28 @@ PY
 
 patch_sdl2_image_recipe
 
+patch_freetype_recipe() {
+  python3 - "$p4a_dir" <<'PY'
+from pathlib import Path
+import sys
+
+recipe = Path(sys.argv[1]) / "pythonforandroid" / "recipes" / "freetype" / "__init__.py"
+source = recipe.read_text(encoding="utf-8")
+savannah_url = "https://download.savannah.gnu.org/releases/freetype/freetype-{version}.tar.gz"
+mirror_url = "https://downloads.sourceforge.net/project/freetype/freetype2/{version}/freetype-{version}.tar.gz"
+
+if mirror_url in source:
+    print("FreeType recipe already uses the SourceForge mirror.")
+elif savannah_url in source:
+    recipe.write_text(source.replace(savannah_url, mirror_url, 1), encoding="utf-8")
+    print("Patched FreeType recipe to use the SourceForge mirror.")
+else:
+    raise SystemExit("Could not safely patch the pinned FreeType recipe URL.")
+PY
+}
+
+patch_freetype_recipe
+
 seed_private_app_dir() {
   rm -rf "$private_app_dir"
   mkdir -p "$private_app_dir"
