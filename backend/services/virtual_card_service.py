@@ -74,21 +74,27 @@ class VirtualCardService:
         user_id: int,
         card_request: VirtualCardCreate
     ) -> models.VirtualCard:
-        # Idempotent issuance: if the user already has a live card, reuse it
-        # instead of charging another issuance fee or creating a duplicate row.
-        existing_card = await self.get_primary_virtual_card(user_id)
-        if existing_card:
-            return existing_card
-
         result = await self.db.execute(select(models.User).filter(models.User.id == user_id))
         user = result.scalars().first()
         if not user:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
 
-        result = await self.db.execute(select(models.Wallet).filter(models.Wallet.user_id == user_id))
+        # Serialize issuance against this user's wallet so concurrent taps or
+        # retried requests cannot charge twice or create multiple live cards.
+        result = await self.db.execute(
+            select(models.Wallet)
+            .filter(models.Wallet.user_id == user_id)
+            .with_for_update()
+        )
         user_wallet = result.scalars().first()
         if not user_wallet:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User does not have a primary wallet")
+
+        # Recheck after taking the lock: an earlier request may have completed
+        # while this request waited for the wallet row.
+        existing_card = await self.get_primary_virtual_card(user_id)
+        if existing_card:
+            return existing_card
 
         issuance_fee = Decimal(str(settings.VIRTUAL_CARD_CREATION_FEE_GHS))
         wallet_balance = Decimal(str(user_wallet.balance or 0.0))

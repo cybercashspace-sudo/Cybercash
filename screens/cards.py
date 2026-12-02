@@ -31,7 +31,9 @@ KV = """
 #:set BG (0.04, 0.05, 0.07, 1)
 #:set SURFACE (0.09, 0.11, 0.15, 0.96)
 #:set SURFACE_SOFT (0.12, 0.14, 0.19, 0.96)
-#:set CARD_BLUE (0.09, 0.21, 0.43, 1)
+# Deep green and gold follow the supplied Cyber Cash card artwork without using
+# its printed placeholder PAN or payment-network mark as card data.
+#:set CARD_BLUE (0.025, 0.20, 0.12, 1)
 #:set GOLD (0.94, 0.79, 0.46, 1)
 #:set GOLD_SOFT (0.92, 0.74, 0.35, 1)
 #:set TEXT_MAIN (0.96, 0.96, 0.98, 1)
@@ -92,12 +94,12 @@ KV = """
                                 font_size: sp(14 * root.text_scale)
 
                             MDLabel:
-                                text: "VIRTUAL"
+                                text: "VIRTUAL CARD"
                                 theme_text_color: "Custom"
                                 text_color: TEXT_MAIN
                                 bold: True
                                 halign: "right"
-                                font_size: sp(22 * root.text_scale)
+                                font_size: sp(14 * root.text_scale)
 
                         MDLabel:
                             text: root.card_number_display
@@ -163,7 +165,7 @@ KV = """
                                 halign: "right"
 
                 MDRaisedButton:
-                    text: "Request a Virtual Card"
+                    text: "Create In-App Card"
                     opacity: 1 if not root.card_id else 0
                     disabled: bool(root.card_id) or root.card_request_busy
                     size_hint_y: None
@@ -173,7 +175,7 @@ KV = """
                     on_release: root.request_card()
 
                 MDLabel:
-                    text: "For CyberCash card flows. External merchant use requires an issuer connection."
+                    text: "Use this card for in-app Cyber Cash activity. External purchases require a licensed card issuer."
                     theme_text_color: "Custom"
                     text_color: TEXT_SUB
                     font_size: sp(11 * root.text_scale)
