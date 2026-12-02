@@ -183,12 +183,6 @@ async def purchase_airtime(
             transaction.status = "completed"
             await db.commit()
             await db.refresh(transaction)
-            normalized_phone = normalize_ghana_number(request.phone)
-            await notification_service.send_sms(
-                normalized_phone or request.phone,
-                f"CyberCash: Airtime purchase successful. {transaction.currency} {request.amount:.2f} on {network}.",
-                idempotency_key=f"airtime-success:{transaction.id}",
-            )
             return transaction
 
         # Provider failed: refund wallet and mark failed.

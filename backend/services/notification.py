@@ -3,7 +3,7 @@ import html
 import logging
 import re
 from collections.abc import Iterable
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from typing import Sequence
 
 from sqlalchemy import or_, select
@@ -65,7 +65,16 @@ class NotificationService:
         result = await send_email(
             subject,
             [email],
-            f"<p>{html.escape(str(message))}</p>",
+            (
+                '<div style="margin:0 auto;max-width:560px;padding:24px 18px;'
+                'font-family:Arial,sans-serif;color:#172033;line-height:1.55">'
+                '<p style="margin:0 0 18px;color:#0b7a63;font-weight:700">CyberCash</p>'
+                f'<h1 style="margin:0 0 12px;font-size:20px">{html.escape(str(subject))}</h1>'
+                f'<p style="margin:0 0 22px">{html.escape(str(message))}</p>'
+                '<hr style="border:0;border-top:1px solid #e5eaf0">'
+                '<p style="margin:14px 0 0;color:#657080;font-size:12px">'
+                'Please keep your account details private. Cyber Cash Technologies Ltd.</p></div>'
+            ),
             idempotency_key=idempotency_key,
         )
         if result.get("status") != "queued":
@@ -85,27 +94,68 @@ class NotificationService:
         currency: str = "GHS",
         subject: str = "Transaction update",
         direction: str | None = None,
+        sender_name: str | None = None,
+        sender_number: str | None = None,
+        receiver_name: str | None = None,
+        receiver_number: str | None = None,
+        fee: Decimal | float | int | str | None = None,
         idempotency_key: str | None = None,
         reference: str | None = None,
     ) -> dict:
-        amount_value = Decimal(str(amount or 0)).quantize(Decimal("0.01"))
+        try:
+            amount_value = Decimal(str(amount or 0)).quantize(Decimal("0.01"))
+            if not amount_value.is_finite():
+                raise InvalidOperation
+        except (InvalidOperation, TypeError, ValueError):
+            logger.warning("Transaction notification skipped for user_id=%s: invalid amount", user.id)
+            return {"status": "error", "provider": "email", "detail": "Invalid transaction amount."}
         label = _humanize_transaction_type(transaction_type, direction=direction)
-        amount_text = f"{currency.upper()} {abs(amount_value):.2f}"
-        action = "received" if direction == "receive" else "sent" if direction == "send" else "completed"
+        currency_text = str(currency or "GHS").strip().upper()[:8]
+        amount_text = f"{currency_text} {abs(amount_value):.2f}"
         if label == "deposit":
-            message = f"CyberCash: Your {label} of {amount_text} was completed successfully."
+            message = f"Your {label} of {amount_text} was completed successfully."
         elif label == "transfer received":
-            message = f"CyberCash: You received {amount_text} via transfer."
+            message = f"You received {amount_text} via transfer."
         elif label == "transfer sent":
-            message = f"CyberCash: Your transfer of {amount_text} was sent successfully."
+            message = f"Your transfer of {amount_text} was sent successfully."
         elif label == "withdrawal":
-            message = f"CyberCash: Your withdrawal of {amount_text} was processed successfully."
+            message = f"Your withdrawal of {amount_text} was processed successfully."
         else:
-            message = f"CyberCash: Your {label} of {amount_text} was completed successfully."
+            message = f"Your {label} of {amount_text} was completed successfully."
         if label in {"deposit", "withdrawal", "wallet top up"}:
-            message = f"CyberCash: Your {label} of {amount_text} was completed successfully."
-        if reference and label == "deposit":
-            message = f"{message} Reference: {reference}."
+            message = f"Your {label} of {amount_text} was completed successfully."
+
+        def _safe_field(value: str | None) -> str:
+            return " ".join(str(value or "").split())[:100]
+
+        sender = _safe_field(sender_name)
+        sender_phone = _safe_field(sender_number)
+        receiver = _safe_field(receiver_name)
+        receiver_phone = _safe_field(receiver_number)
+        if label in {"transfer sent", "transfer received"}:
+            party_details = []
+            for party_label, party_name, party_number in (
+                ("Sender", sender, sender_phone),
+                ("Receiver", receiver, receiver_phone),
+            ):
+                if party_name or party_number:
+                    party = party_name or "CyberCash user"
+                    if party_number:
+                        party = f"{party} ({party_number})"
+                    party_details.append(f"{party_label}: {party}.")
+            if party_details:
+                message += " " + " ".join(party_details)
+        if fee is not None:
+            try:
+                fee_value = Decimal(str(fee)).quantize(Decimal("0.01"))
+                if not fee_value.is_finite() or fee_value < 0:
+                    raise InvalidOperation
+                message += f" Fee: {currency_text} {fee_value:.2f}."
+            except (InvalidOperation, TypeError, ValueError):
+                logger.warning("Transaction notification fee omitted for user_id=%s: invalid fee", user.id)
+        clean_reference = " ".join(str(reference or "").split())[:100]
+        if clean_reference:
+            message += f" Reference: {clean_reference}."
         return await self.send_to_user(
             user,
             message,

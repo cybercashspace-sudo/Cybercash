@@ -322,6 +322,10 @@ async def transfer_funds(
                 {
                     "direction": "send",
                     "recipient_wallet_id": recipient_user.momo_number or recipient_user.phone_number,
+                    "recipient_name": str(recipient_user.full_name or "").strip(),
+                    "recipient_number": recipient_user.momo_number or recipient_user.phone_number or "",
+                    "sender_name": str(current_user.full_name or "").strip(),
+                    "sender_number": current_user.momo_number or current_user.phone_number or "",
                     "source_balance": source_balance_key,
                     "recipient_must_be_agent": is_agent_withdraw,
                     "transfer_kind": "withdraw_to_agent" if is_agent_withdraw else "wallet_transfer",
@@ -357,6 +361,10 @@ async def transfer_funds(
                 {
                     "direction": "receive",
                     "sender_wallet_id": current_user.momo_number or current_user.phone_number,
+                    "sender_name": str(current_user.full_name or "").strip(),
+                    "sender_number": current_user.momo_number or current_user.phone_number or "",
+                    "recipient_name": str(recipient_user.full_name or "").strip(),
+                    "recipient_number": recipient_user.momo_number or recipient_user.phone_number or "",
                     "source_balance": source_balance_key,
                     "transfer_kind": "withdraw_to_agent" if is_agent_withdraw else "wallet_transfer",
                     "transferred_amount": requested_amount,
@@ -367,6 +375,12 @@ async def transfer_funds(
         )
         db.add(recipient_transaction)
         await db.flush()
+
+        transfer_reference = f"TRX-{int(sender_transaction.id)}"
+        for transfer_transaction in (sender_transaction, recipient_transaction):
+            transfer_metadata = _safe_load_metadata(transfer_transaction.metadata_json)
+            transfer_metadata["reference"] = transfer_reference
+            transfer_transaction.metadata_json = json.dumps(transfer_metadata, default=str)
 
         sender_identifier = current_user.momo_number or current_user.phone_number or f"user:{current_user.id}"
         recipient_identifier = recipient_user.momo_number or recipient_user.phone_number or f"user:{recipient_user.id}"
@@ -394,7 +408,6 @@ async def transfer_funds(
             allow_auto_deduction=True,
         )
         await db.refresh(sender_wallet) # Refresh sender wallet to return updated balance
-        transfer_reference = f"TRX-{int(sender_transaction.id)}"
         resolved_recipient_number = recipient_user.momo_number or recipient_user.phone_number or recipient_wallet_id
         return {
             "id": sender_wallet.id,

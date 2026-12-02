@@ -1,5 +1,7 @@
+import json
+
 from backend.core.security import create_access_token
-from backend.models import User, Wallet
+from backend.models import Transaction, TransactionEmailOutbox, User, Wallet
 
 
 def _auth_headers(user_id: int) -> dict:
@@ -16,6 +18,7 @@ def _create_user_with_wallet(
 ) -> User:
     user = User(
         email=email,
+        full_name=email.split("@", 1)[0],
         phone_number=phone_number,
         password_hash="hash",
         is_active=True,
@@ -131,6 +134,24 @@ def test_p2p_transfer_is_free_under_daily_limit(client, db_session):
     assert recipient_wallet is not None
     assert float(sender_wallet.balance) == 190.0
     assert float(recipient_wallet.balance) == 10.0
+
+    sender_tx = db_session.query(Transaction).filter_by(user_id=sender.id, type="TRANSFER").one()
+    receiver_tx = db_session.query(Transaction).filter_by(user_id=recipient.id, type="TRANSFER").one()
+    sender_email = db_session.query(TransactionEmailOutbox).filter_by(
+        transaction_id=sender_tx.id, user_id=sender.id
+    ).one()
+    receiver_email = db_session.query(TransactionEmailOutbox).filter_by(
+        transaction_id=receiver_tx.id, user_id=recipient.id
+    ).one()
+    sender_metadata = json.loads(sender_tx.metadata_json)
+    receiver_metadata = json.loads(receiver_tx.metadata_json)
+    assert sender_metadata["reference"] == receiver_metadata["reference"]
+    assert sender_metadata["reference"].startswith("TRX-")
+    assert sender_metadata["recipient_name"] == recipient.full_name
+    assert sender_metadata["recipient_number"] == recipient.phone_number
+    assert receiver_metadata["sender_name"] == sender.full_name
+    assert receiver_metadata["sender_number"] == sender.phone_number
+    assert sender_email.idempotency_key != receiver_email.idempotency_key
 
 
 def test_p2p_transfer_charges_fee_only_above_daily_free_limit(client, db_session):

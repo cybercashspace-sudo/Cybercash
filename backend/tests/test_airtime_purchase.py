@@ -1,6 +1,6 @@
 from unittest.mock import AsyncMock, patch
 
-from backend.models import Transaction, User, Wallet
+from backend.models import Transaction, TransactionEmailOutbox, User, Wallet
 
 
 def test_airtime_purchase_success(client, db_session):
@@ -27,10 +27,7 @@ def test_airtime_purchase_success(client, db_session):
                 "processor_transaction_id": "MOMO_AIRTIME_OK",
             }
         ),
-    ), patch(
-        "backend.routes.airtime.notification_service.send_sms",
-        new=AsyncMock(return_value=True),
-    ) as sms_mock:
+    ):
         response = client.post(
             "/api/airtime/purchase",
             json={"network": "MTN", "phone": "0240000000", "amount": 20.0},
@@ -49,7 +46,7 @@ def test_airtime_purchase_success(client, db_session):
     assert tx is not None
     assert tx.status == "completed"
     assert tx.provider == "momo"
-    sms_mock.assert_awaited()
+    assert db_session.query(TransactionEmailOutbox).filter_by(transaction_id=tx.id, user_id=user.id).count() == 1
 
 
 def test_airtime_purchase_provider_failure_refunds_wallet(client, db_session):

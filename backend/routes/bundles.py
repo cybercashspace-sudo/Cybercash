@@ -294,21 +294,6 @@ async def purchase_data_bundle(
             transaction.status = "completed"
             await db.commit()
             await db.refresh(transaction)
-
-            if provider == "idata":
-                if bool(getattr(settings, "IDATA_SEND_SMS", False)):
-                    await notification_service.send_sms(
-                        phone,
-                        "CyberCash: Your data bundle has been delivered successfully.",
-                        idempotency_key=f"bundle-success:{transaction.id}",
-                    )
-            else:
-                await notification_service.send_sms(
-                    phone,
-                    f"CyberCash: Data bundle purchase successful. {transaction.currency} {amount:.2f} on {bundle.network}.",
-                    idempotency_key=f"bundle-success:{transaction.id}",
-                )
-
             return transaction
 
         # Provider failure -> refund wallet and persist failed transaction.

@@ -10,6 +10,7 @@ from sqlalchemy import inspect, text, select, or_
 from backend.core.config import settings
 from backend.database import async_engine, async_session, Base
 from backend.models import User, Agent, Wallet
+from backend.services import transaction_email_outbox as _transaction_email_outbox
 from utils.security import hash_pin
 from utils.network import detect_network
 from backend.routes import (
@@ -237,7 +238,7 @@ async def _ensure_default_access_user() -> None:
 
 async def _run_database_startup() -> None:
     global _database_startup_ready, _database_startup_error
-    if os.environ.get("RUNNING_TESTS") != "true":
+    if os.environ.get("RUNNING_TESTS", "").strip().lower() not in {"true", "1", "yes"} and not os.getenv("PYTEST_CURRENT_TEST"):
         async with async_engine.begin() as conn:
             await conn.run_sync(Base.metadata.create_all)
             await conn.run_sync(_apply_schema_patches)
@@ -314,6 +315,11 @@ async def startup_db_events():
     except Exception as exc:
         _database_startup_error = f"{type(exc).__name__}: {exc}"
         logger.exception("Database initialization failed during startup; continuing so health checks can respond")
+
+    if os.environ.get("RUNNING_TESTS", "").strip().lower() not in {"true", "1", "yes"} and not os.getenv("PYTEST_CURRENT_TEST"):
+        from backend.services.transaction_email_outbox import run_transaction_email_outbox_worker
+
+        asyncio.create_task(run_transaction_email_outbox_worker())
 
 # ==========================================
 # CORS CONFIG
