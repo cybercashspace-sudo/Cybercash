@@ -25,6 +25,7 @@ logger = logging.getLogger(__name__)
 _POLL_SECONDS = 5
 _LOCK_SECONDS = 120
 _MAX_RETRY_SECONDS = 6 * 60 * 60
+_DELIVERY_CONCURRENCY = 5
 _COMPLETED_STATUSES = {"completed", "success", "successful"}
 _TRANSFER_TYPES = {"transfer", "transfer_send", "transfer_receive", "transfer_sent", "transfer_received"}
 
@@ -180,7 +181,23 @@ async def process_transaction_email_outbox(*, outbox_ids: list[int] | None = Non
         if rows:
             await db.commit()
 
-    await asyncio.gather(*(_deliver_one(outbox_id) for outbox_id in claimed))
+    semaphore = asyncio.Semaphore(_DELIVERY_CONCURRENCY)
+
+    async def deliver_safely(outbox_id: int) -> None:
+        async with semaphore:
+            try:
+                await _deliver_one(outbox_id)
+            except Exception as exc:
+                # Keep one bad row from aborting the batch and leaving every
+                # claimed message locked until the full lease expires.
+                logger.warning(
+                    "Transaction email outbox delivery failed (outbox_id=%s, error_type=%s)",
+                    outbox_id,
+                    type(exc).__name__,
+                )
+                await _release_for_retry(TransactionEmailOutbox, outbox_id)
+
+    await asyncio.gather(*(deliver_safely(outbox_id) for outbox_id in claimed))
     return len(claimed)
 
 
@@ -211,8 +228,43 @@ async def process_crypto_transaction_email_outbox(*, outbox_ids: list[int] | Non
         if rows:
             await db.commit()
 
-    await asyncio.gather(*(_deliver_crypto_one(outbox_id) for outbox_id in claimed))
+    semaphore = asyncio.Semaphore(_DELIVERY_CONCURRENCY)
+
+    async def deliver_safely(outbox_id: int) -> None:
+        async with semaphore:
+            try:
+                await _deliver_crypto_one(outbox_id)
+            except Exception as exc:
+                logger.warning(
+                    "Crypto transaction email outbox delivery failed (outbox_id=%s, error_type=%s)",
+                    outbox_id,
+                    type(exc).__name__,
+                )
+                await _release_for_retry(CryptoTransactionEmailOutbox, outbox_id)
+
+    await asyncio.gather(*(deliver_safely(outbox_id) for outbox_id in claimed))
     return len(claimed)
+
+
+async def _release_for_retry(outbox_model, outbox_id: int) -> None:
+    """Release a failed delivery claim so the worker can retry promptly."""
+    try:
+        async with async_session() as db:
+            row = await db.get(outbox_model, outbox_id)
+            # A provider may have accepted the message before a later database
+            # error. Never replace a successfully persisted sent state.
+            if row is None or row.status != "sending":
+                return
+            _schedule_retry(row)
+            await db.commit()
+    except Exception as exc:
+        # If the database itself is unavailable, the claim lease remains the
+        # recovery mechanism. Keep this log free of provider and user data.
+        logger.warning(
+            "Could not release email outbox claim (outbox_id=%s, error_type=%s)",
+            outbox_id,
+            type(exc).__name__,
+        )
 
 
 async def _deliver_crypto_one(outbox_id: int) -> None:

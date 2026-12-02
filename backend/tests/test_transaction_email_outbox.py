@@ -75,6 +75,48 @@ def test_completed_transaction_is_queued_and_email_retries_once(db_session, monk
     assert kwargs["idempotency_key"] == f"transaction:{transaction.id}:user:{user.id}:success"
 
 
+def test_unexpected_delivery_error_releases_claim_for_retry(db_session, monkeypatch):
+    user = User(
+        email="transaction-recovery@example.com",
+        full_name="Recovery Customer",
+        password_hash="test-hash",
+        is_active=True,
+        is_verified=True,
+    )
+    db_session.add(user)
+    db_session.commit()
+    wallet = Wallet(user_id=user.id, balance=0, currency="GHS")
+    db_session.add(wallet)
+    db_session.commit()
+    transaction = Transaction(
+        user_id=user.id,
+        wallet_id=wallet.id,
+        type="deposit",
+        entry_type="credit",
+        amount=10,
+        currency="GHS",
+        status="completed",
+    )
+    db_session.add(transaction)
+    db_session.commit()
+    job = db_session.query(TransactionEmailOutbox).filter_by(transaction_id=transaction.id).one()
+
+    async def fail_before_delivery(_outbox_id):
+        raise RuntimeError("temporary processing error")
+
+    monkeypatch.setattr("backend.services.transaction_email_outbox._deliver_one", fail_before_delivery)
+
+    assert asyncio.run(process_transaction_email_outbox(outbox_ids=[job.id])) == 1
+    db_session.refresh(job)
+    assert job.status == "pending"
+    assert job.locked_until is None
+    assert job.attempts == 1
+    retry_at = job.next_attempt_at
+    if retry_at.tzinfo is None:
+        retry_at = retry_at.replace(tzinfo=timezone.utc)
+    assert retry_at > datetime.now(timezone.utc)
+
+
 def test_wallet_p2p_transaction_uses_only_dedicated_transfer_outbox(db_session):
     user = User(
         email="p2p-outbox@example.com",
