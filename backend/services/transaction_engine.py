@@ -252,37 +252,6 @@ class TransactionEngine:
                     type(hook_error).__name__,
                 )
 
-            # A notification failure must never make a committed transaction
-            # look unsuccessful to the user or create a false failed record.
-            if not manual_airtime:
-                await self._send_notification(
-                    user_id,
-                    f"Transaction {normalized_type} of {amount} completed.",
-                    transaction_type=normalized_type,
-                    amount=amount,
-                    currency=wallet.currency or "GHS",
-                    direction="send" if normalized_type == TransactionType.TRANSFER else None,
-                    fee=(metadata or {}).get("transfer_fee", (metadata or {}).get("fee", (metadata or {}).get("transaction_fee"))),
-                    reference=str(
-                        (metadata or {}).get("reference")
-                        or (metadata or {}).get("provider_reference")
-                        or f"TRX-{transaction.id}"
-                    ),
-                    sender_name=(metadata or {}).get("sender_name"),
-                    sender_number=(metadata or {}).get("sender_number") or (metadata or {}).get("sender_wallet_id"),
-                    receiver_name=(metadata or {}).get("receiver_name") or (metadata or {}).get("recipient_name"),
-                    receiver_number=(metadata or {}).get("receiver_number") or (metadata or {}).get("recipient_number") or (metadata or {}).get("recipient_wallet_id"),
-                    notification_key=f"transaction:{transaction.id}:user:{user_id}:success",
-                )
-                await self._notify_transaction_recipient(
-                    normalized_type,
-                    metadata or {},
-                    amount,
-                    currency=wallet.currency or "GHS",
-                    sender_user_id=user_id,
-                    transaction_id=transaction.id,
-                )
-
             return transaction
 
         except Exception as e:
@@ -379,31 +348,6 @@ class TransactionEngine:
                     transaction.id,
                     type(hook_error).__name__,
                 )
-
-            # Notification delivery is isolated from committed transaction state.
-            await self._send_notification(
-                transaction.user_id,
-                f"Transaction {transaction.type} of {transaction.amount} confirmed.",
-                transaction_type=transaction.type,
-                amount=transaction.amount,
-                currency=transaction.currency or "GHS",
-                direction="send" if normalize_transaction_type(transaction.type) == TransactionType.TRANSFER else None,
-                fee=metadata.get("transfer_fee", metadata.get("fee", metadata.get("transaction_fee"))),
-                reference=str(metadata.get("reference") or metadata.get("provider_reference") or f"TRX-{transaction.id}"),
-                sender_name=metadata.get("sender_name"),
-                sender_number=metadata.get("sender_number") or metadata.get("sender_wallet_id"),
-                receiver_name=metadata.get("receiver_name") or metadata.get("recipient_name"),
-                receiver_number=metadata.get("receiver_number") or metadata.get("recipient_number") or metadata.get("recipient_wallet_id"),
-                notification_key=f"transaction:{transaction.id}:user:{transaction.user_id}:success",
-            )
-            await self._notify_transaction_recipient(
-                normalize_transaction_type(transaction.type),
-                metadata,
-                Decimal(str(transaction.amount or 0)),
-                currency=transaction.currency or "GHS",
-                sender_user_id=int(transaction.user_id),
-                transaction_id=transaction.id,
-            )
 
             return transaction
         except Exception as e:

@@ -701,18 +701,6 @@ async def purchase_data_bundle(
             await db.commit()
             await db.refresh(transaction)
 
-            notice = (
-                "CyberCash: Your data bundle has been delivered successfully."
-                if provider == "idata"
-                else f"CyberCash: Data bundle purchase successful. {transaction.currency} {amount:.2f} on {bundle.network}."
-            )
-            await notification_service.send_to_user(
-                current_user,
-                notice,
-                subject="Data bundle purchase update",
-                idempotency_key=f"transaction:{transaction.id}:user:{current_user.id}:success",
-            )
-
             return _user_transaction_response(transaction)
 
         if provider == "idata" and provider_status in {"pending", "processing", "queued", "ordered", "submitted", "received"}:

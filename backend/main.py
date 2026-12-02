@@ -34,6 +34,7 @@ from backend.routes import (
     otp,
     notifications,
 )
+from backend.services import transaction_email_outbox as _transaction_email_outbox
 
 # ==========================================
 # FASTAPI INIT
@@ -365,6 +366,9 @@ async def startup_background_tasks():
         from backend.services.airtime_order_email_outbox import run_airtime_order_email_outbox_worker
 
         asyncio.create_task(run_airtime_order_email_outbox_worker())
+        from backend.services.transaction_email_outbox import run_transaction_email_outbox_worker
+
+        asyncio.create_task(run_transaction_email_outbox_worker())
         from backend.services.airtime_cash_review_outbox import run_airtime_cash_review_email_worker
 
         asyncio.create_task(run_airtime_cash_review_email_worker())

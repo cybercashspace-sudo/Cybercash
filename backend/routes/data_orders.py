@@ -415,20 +415,13 @@ async def purchase_data_as_agent(
 
         await db.commit()
 
-        await notification_service.send_to_user(
-            current_user,
-            (
-                "CyberCash: Your data bundle was delivered successfully."
-                if order_status == "completed"
-                else "CyberCash: Your data bundle order is processing. Check the app for its latest status."
-            ),
-            subject="Data bundle purchase update",
-            idempotency_key=(
-                f"data-order:{data_order.id}:user:{current_user.id}:success"
-                if order_status == "completed"
-                else f"data-order:{data_order.id}:user:{current_user.id}:processing"
-            ),
-        )
+        if order_status != "completed":
+            await notification_service.send_to_user(
+                current_user,
+                "CyberCash: Your data bundle order is processing. Check the app for its latest status.",
+                subject="Data bundle purchase update",
+                idempotency_key=f"data-order:{data_order.id}:user:{current_user.id}:processing",
+            )
 
         # Refresh response models.
         result = await db.execute(select(DataOrder).filter(DataOrder.id == data_order.id))

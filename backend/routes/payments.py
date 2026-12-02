@@ -173,17 +173,6 @@ async def initiate_momo_bill_payment(
         await db.refresh(db_payment)
         await db.refresh(db_transaction)
 
-        from backend.services.notification import NotificationService
-
-        await NotificationService().send_transaction_notification(
-            current_user,
-            "bill payment",
-            bill_payment_request.amount,
-            currency=bill_payment_request.currency,
-            subject="Bill payment successful",
-            reference=db_payment.processor_transaction_id or f"TRX-{db_transaction.id}",
-            idempotency_key=f"transaction:{db_transaction.id}:user:{current_user.id}:success",
-        )
         return db_payment
     finally:
         await db.close()
