@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile, status
+from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Request, UploadFile, status
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 from sqlalchemy.orm import selectinload
@@ -11,6 +11,7 @@ from backend.models import User, Agent, Wallet, Transaction, Payment, AgentProfi
 from backend.schemas.agent import AgentCreate, AgentUpdate, AgentResponse, AgentAirtimeSaleRequest, AgentDataBundleSaleRequest, AgentRegistrationRequest, AgentRegistrationResponse # Corrected import
 from backend.schemas.transaction import TransactionCreate # Corrected import
 from backend.dependencies.auth import get_current_user
+from backend.core.transaction_types import TransactionType
 from backend.core.config import settings # Import settings
 from backend.services.ledger_service import LedgerService, get_ledger_service # Import LedgerService
 from backend.services.momo import MomoService # Import MomoService
@@ -25,6 +26,7 @@ from backend.services.kyc_storage import (
 )
 from backend.core.mailer import send_email
 from backend.services.commission_service import record_commission
+from backend.services.manual_airtime import create_manual_airtime_order, schedule_manual_airtime_email
 from backend.services.paystack_fulfillment import (
     AGENT_REGISTRATION_TX_TYPE,
     PAYSTACK_PENDING_STATUSES,
@@ -457,6 +459,7 @@ async def agent_deposit_cash(
 @router.post("/me/sell-airtime", response_model=AgentResponse)
 async def agent_sell_airtime(
     airtime_request: AgentAirtimeSaleRequest,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
     ledger_service: LedgerService = Depends(get_ledger_service)
@@ -464,14 +467,14 @@ async def agent_sell_airtime(
     if airtime_request.amount <= 0:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Airtime amount must be positive.")
 
-    result = await db.execute(select(Agent).filter(Agent.user_id == current_user.id))
+    result = await db.execute(select(Agent).filter(Agent.user_id == current_user.id).with_for_update())
     agent = result.scalars().first()
     if not agent:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Agent profile not found for current user.")
     if str(agent.status or "").strip().lower() != "active":
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Agent services are available after identity approval.")
 
-    result = await db.execute(select(Wallet).filter(Wallet.user_id == current_user.id))
+    result = await db.execute(select(Wallet).filter(Wallet.user_id == current_user.id).with_for_update())
     user_wallet = result.scalars().first()
     if not user_wallet:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Wallet not found for current user.")
@@ -484,119 +487,66 @@ async def agent_sell_airtime(
     if not network_provider or network_provider.upper() == "UNKNOWN":
         network_provider = detect_network(phone_number)
     network_provider = network_provider.upper()
+    if network_provider == "TELECEL":
+        network_provider = "VODAFONE"
+    if network_provider not in {"MTN", "VODAFONE", "AIRTELTIGO"}:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Choose MTN, Telecel, or AirtelTigo.")
 
-    commission_rate = Decimal(str(agent.commission_rate or 0))
-    sale_amount = Decimal(str(airtime_request.amount)).quantize(Decimal("0.01"))
-    commission_earned = (sale_amount * commission_rate).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
-    amount_to_deduct = sale_amount
-    funding_source = "agent_float"
-    if agent.float_balance >= amount_to_deduct:
-        agent.float_balance -= amount_to_deduct
-    elif user_wallet.balance >= amount_to_deduct:
-        funding_source = "wallet"
-        user_wallet.balance -= amount_to_deduct
-    else:
+    sale_amount = Decimal(str(airtime_request.amount)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    funding_source = "agent_float" if Decimal(str(agent.float_balance or 0)) >= sale_amount else "wallet"
+    if funding_source == "wallet" and Decimal(str(user_wallet.balance or 0)) < sale_amount:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Insufficient balance. Top up agent float or wallet to continue.",
         )
-    await db.flush()
-
-    momo_response = await momo_service.initiate_airtime_payment(
-        phone_number=phone_number,
-        amount=float(sale_amount),
-        currency=airtime_request.currency,
-        network_provider=network_provider,
-        user_id=current_user.id
-    )
-    if momo_response["status"] == "failed":
-        if funding_source == "agent_float":
-            agent.float_balance += amount_to_deduct
-        else:
-            user_wallet.balance += amount_to_deduct
+    try:
+        db_transaction, outbox_id = await create_manual_airtime_order(
+            db,
+            user=current_user,
+            wallet=user_wallet,
+            agent=agent,
+            amount=sale_amount,
+            phone=phone_number,
+            network=network_provider,
+            idempotency_key=idempotency_key,
+            transaction_type=TransactionType.AIRTIME,
+            funding_source=funding_source,
+        )
+        payment_ref = f"AG_AIR_{db_transaction.id}"
+        existing_payment = (await db.execute(
+            select(Payment).where(Payment.our_transaction_id == payment_ref)
+        )).scalars().first()
+        if existing_payment is None:
+            db.add(Payment(
+                user_id=current_user.id,
+                agent_id=agent.id,
+                processor="manual",
+                type="agent_airtime_sale",
+                amount=sale_amount,
+                currency=airtime_request.currency,
+                status="pending",
+                our_transaction_id=payment_ref,
+                metadata_json=json.dumps({
+                    "phone_number": phone_number,
+                    "network_provider": network_provider,
+                    "funding_source": funding_source,
+                    "fulfillment": "manual",
+                }),
+            ))
+            await db.flush()
         await db.commit()
-        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=momo_response["message"])
+        schedule_manual_airtime_email(outbox_id)
+    except Exception as exc:
+        await db.rollback()
+        if isinstance(exc, HTTPException):
+            raise
+        if isinstance(exc, ValueError):
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="We could not submit the airtime order. Please try again.",
+        ) from exc
 
-    our_ref = f"AG_AIR_{uuid.uuid4().hex}"
-    db_payment = Payment(
-        user_id=current_user.id,
-        agent_id=agent.id,
-        processor="momo",
-        type="agent_airtime_sale",
-        amount=airtime_request.amount,
-        currency=airtime_request.currency,
-        status="successful",
-        our_transaction_id=our_ref,
-        processor_transaction_id=momo_response.get("processor_transaction_id"),
-        metadata_json=json.dumps({
-            "phone_number": phone_number,
-            "network_provider": network_provider,
-            "commission_earned": float(commission_earned),
-            "funding_source": funding_source,
-        })
-    )
-    db.add(db_payment)
-    await db.flush()
-
-    db_transaction = Transaction(
-        user_id=current_user.id,
-        wallet_id=user_wallet.id,
-        agent_id=agent.id,
-        type="agent_airtime_sale",
-        entry_type="debit",
-        amount=sale_amount,
-        currency=airtime_request.currency,
-        commission_earned=commission_earned,
-        status="completed",
-        metadata_json=json.dumps({"payment_id": db_payment.id, "funding_source": funding_source})
-    )
-    db.add(db_transaction)
-    await db.flush()
-
-    agent.commission_balance = Decimal(str(agent.commission_balance or 0)) + commission_earned
-    db.add(agent)
-    await record_commission(
-        db,
-        agent_id=agent.id,
-        user_id=current_user.id,
-        amount=commission_earned,
-        currency=airtime_request.currency,
-        commission_type="AGENT_AIRTIME_SALE_COMMISSION",
-        status="accrued",
-        transaction=db_transaction,
-        metadata={
-            "network_provider": network_provider,
-            "phone_number": phone_number,
-        },
-    )
-
-    sale_ledger_entries = (
-        [
-            {"account_name": "Cash (External Bank)", "debit": sale_amount, "credit": 0.0},
-            {"account_name": "Cash (Agent Float)", "debit": 0.0, "credit": sale_amount},
-            {"account_name": "Revenue - Airtime Sales", "debit": 0.0, "credit": sale_amount},
-            {"account_name": "Agent Airtime Cost of Sales", "debit": sale_amount, "credit": 0.0},
-        ]
-        if funding_source == "agent_float"
-        else [
-            {"account_name": "Customer Wallets (Liability)", "debit": sale_amount, "credit": 0.0},
-            {"account_name": "Revenue - Airtime Sales", "debit": 0.0, "credit": sale_amount},
-        ]
-    )
-    sale_ledger_entries.extend(
-        [
-            {"account_name": "Commission Expense (Agent)", "debit": commission_earned, "credit": 0.0},
-            {"account_name": "Accounts Payable (Agent Commission)", "debit": 0.0, "credit": commission_earned},
-        ]
-    )
-    await ledger_service.create_journal_entry(
-        description=f"Agent {agent.id} airtime sale to {airtime_request.phone_number}",
-        ledger_entries_data=sale_ledger_entries,
-        payment=db_payment,
-        transaction=db_transaction
-    )
-
-    await db.commit()
     result = await db.execute(select(Agent).options(selectinload(Agent.user)).filter(Agent.id == agent.id))
     return result.scalars().first()
 

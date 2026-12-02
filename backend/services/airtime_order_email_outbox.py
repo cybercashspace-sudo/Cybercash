@@ -84,7 +84,7 @@ async def _deliver_one(outbox_id: int) -> None:
                 raise ValueError("missing recipient")
             amount = Decimal(str(transaction.amount)).quantize(Decimal("0.01"))
             network = html.escape(str(metadata.get("network") or "Unknown"))
-            phone = html.escape(str(metadata.get("phone") or "Unavailable"))
+            phone = html.escape(str(metadata.get("phone") or metadata.get("phone_number") or metadata.get("beneficiary") or "Unavailable"))
             name = html.escape(str(user.full_name or "CyberCash user"))
             user_email = html.escape(str(user.email or "Unavailable"))
             reference = html.escape(str(metadata.get("reference") or f"AIR-{transaction.id}"))
@@ -93,7 +93,7 @@ async def _deliver_one(outbox_id: int) -> None:
             subject = f"Manual airtime order {reference}"
             body = (
                 "<h2>Manual airtime order</h2>"
-                "<p>A customer wallet-funded airtime order is waiting for manual completion.</p>"
+                "<p>An airtime order is waiting for manual completion.</p>"
                 f"<p><strong>Customer:</strong> {name}<br>"
                 f"<strong>Account email:</strong> {user_email}<br>"
                 f"<strong>Network:</strong> {network}<br>"
@@ -101,6 +101,7 @@ async def _deliver_one(outbox_id: int) -> None:
                 f"<strong>Amount:</strong> {html.escape(str(transaction.currency or 'GHS'))} {amount:.2f}<br>"
                 f"<strong>Reference:</strong> {reference}<br>"
                 f"<strong>Order status:</strong> Pending manual completion<br>"
+                f"<strong>Funding source:</strong> {html.escape(str(metadata.get('funding_source') or 'wallet'))}<br>"
                 f"<strong>Submitted:</strong> {html.escape(created_text)}</p>"
                 "<p>Complete the airtime order, then update its transaction status through the authorized operations process.</p>"
             )

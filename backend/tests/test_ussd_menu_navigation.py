@@ -1,4 +1,4 @@
-from backend.models import Agent, CryptoWallet, User
+from backend.models import Agent, AirtimeOrderEmailOutbox, CryptoWallet, Transaction, User, Wallet
 
 
 def _ussd_request(client, *, phone_number: str, text: str = "", session_id: str = "S1"):
@@ -148,3 +148,31 @@ def test_ussd_agent_shortcut_toggles_loan_sweep(client, db_session):
     refreshed_agent = db_session.query(Agent).filter(Agent.user_id == user.id).first()
     assert refreshed_agent is not None
     assert refreshed_agent.loan_auto_deduction_enabled is False
+
+
+def test_ussd_airtime_order_is_queued_for_manual_completion(client, db_session, monkeypatch):
+    user = _create_user(db_session, phone_number="0241001004")
+    wallet = Wallet(user_id=user.id, balance=80.0, currency="GHS")
+    db_session.add(wallet)
+    db_session.commit()
+    monkeypatch.setattr("backend.routes.ussd._verify_access_pin", lambda *_args: True)
+
+    from unittest.mock import patch
+    with patch("backend.services.airtime_order_email_outbox.schedule_airtime_order_email") as schedule, \
+         patch("backend.routes.ussd.momo_service.initiate_airtime_payment") as provider:
+        response = _ussd_request(
+            client,
+            phone_number="0241001004",
+            text="4*0242222222*12*1234",
+            session_id="AIRTIME-USSD-1",
+        )
+
+    assert response.status_code == 200
+    assert "Pending manual completion" in response.text
+    provider.assert_not_called()
+    db_session.refresh(wallet)
+    assert float(wallet.balance) == 68.0
+    transaction = db_session.query(Transaction).filter_by(user_id=user.id).one()
+    assert transaction.status == "pending"
+    job = db_session.query(AirtimeOrderEmailOutbox).filter_by(transaction_id=transaction.id).one()
+    schedule.assert_called_once_with(job.id)

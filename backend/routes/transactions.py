@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, Header, HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 from datetime import datetime, timedelta, timezone
@@ -19,6 +19,7 @@ from backend.schemas.transaction_operations import (
     CardSpendRequest,
 )
 from backend.services.transaction_engine import TransactionEngine, get_transaction_engine
+from backend.services.manual_airtime import create_manual_airtime_order, schedule_manual_airtime_email
 from backend.core.transaction_types import TransactionType
 from backend.core.config import settings
 from utils.network import normalize_ghana_number
@@ -131,26 +132,38 @@ async def _verify_investment_pin(db: AsyncSession, user_id: int, pin: str) -> No
 @router.post("/airtime", response_model=TransactionResponse, status_code=status.HTTP_201_CREATED)
 async def purchase_airtime(
     request: AirtimePurchaseRequest,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
     transaction_engine: TransactionEngine = Depends(get_transaction_engine),
 ):
     try:
-        metadata = _security_metadata(request)
-        metadata.update(
-            {
-                "network": request.network,
-                "phone_number": request.phone_number,
-                "provider": request.provider,
-                "cost_price": request.cost_price,
-            }
-        )
-        return await transaction_engine.process_transaction(
-            user_id=current_user.id,
-            transaction_type=TransactionType.AIRTIME,
+        phone = normalize_ghana_number(request.phone_number)
+        if not phone or len(phone) != 10 or not phone.isdigit():
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Enter a valid 10-digit phone number.")
+        network = str(request.network or "").strip().upper()
+        if network == "TELECEL":
+            network = "VODAFONE"
+        if network not in {"MTN", "VODAFONE", "AIRTELTIGO"}:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Choose MTN, Telecel, or AirtelTigo.")
+        wallet = (await db.execute(
+            select(Wallet).where(Wallet.user_id == current_user.id).with_for_update()
+        )).scalars().first()
+        if wallet is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Wallet not found.")
+        transaction, outbox_id = await create_manual_airtime_order(
+            db,
+            user=current_user,
+            wallet=wallet,
             amount=request.amount,
-            metadata=metadata,
+            phone=phone,
+            network=network,
+            idempotency_key=idempotency_key,
         )
+        await db.commit()
+        await db.refresh(transaction)
+        schedule_manual_airtime_email(outbox_id)
+        return transaction
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
     finally:

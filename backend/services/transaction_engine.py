@@ -6,7 +6,7 @@ import json
 from datetime import datetime
 from decimal import Decimal, ROUND_HALF_UP
 from backend.database import get_db
-from backend.models import Transaction, Wallet, User, Agent, Account, CryptoWallet, VirtualCard, Loan, RiskEvent, UserNotification
+from backend.models import Transaction, Wallet, User, Agent, Account, CryptoWallet, VirtualCard, Loan, RiskEvent, UserNotification, AirtimeOrderEmailOutbox
 from backend.core.transaction_types import TransactionType, normalize_transaction_type
 from backend.services.ledger_service import LedgerService, get_ledger_service
 from backend.services.commission_service import record_commission
@@ -201,7 +201,7 @@ class TransactionEngine:
             await self._update_wallet_balances(transaction, wallet, agent_id, metadata)
 
             commission_amount = _money((metadata or {}).get("commission", 0.0))
-            if agent_id and commission_amount:
+            if agent_id and commission_amount and normalized_type != TransactionType.AIRTIME:
                 await record_commission(
                     self.db,
                     agent_id=agent_id,
@@ -214,11 +214,35 @@ class TransactionEngine:
                     metadata={"source": "transaction_engine"},
                 )
 
-            # 6. Status Update
-            transaction.status = "completed"
-            _add_success_notification(self.db, transaction)
+            # Airtime has no live fulfilment API: keep it pending and notify
+            # operations after the funds are reserved in the same commit.
+            manual_airtime = normalized_type == TransactionType.AIRTIME
+            transaction.status = "pending" if manual_airtime else "completed"
+            airtime_outbox_id = None
+            if manual_airtime:
+                outbox = AirtimeOrderEmailOutbox(
+                    transaction_id=transaction.id,
+                    idempotency_key=f"airtime-order:{transaction.id}:operations",
+                )
+                self.db.add(outbox)
+                await self.db.flush()
+                airtime_outbox_id = int(outbox.id)
+                self.db.add(UserNotification(
+                    user_id=user_id,
+                    transaction_id=transaction.id,
+                    notification_type="airtime",
+                    title="Airtime order submitted",
+                    message=f"Your airtime order is pending manual completion. Reference: AIR-{transaction.id}.",
+                    dedupe_key=f"transaction:{transaction.id}:airtime:submitted",
+                ))
+            else:
+                _add_success_notification(self.db, transaction)
             await self.db.commit()
             await self.db.refresh(transaction)
+            if airtime_outbox_id:
+                from backend.services.manual_airtime import schedule_manual_airtime_email
+
+                schedule_manual_airtime_email(airtime_outbox_id)
             try:
                 await self._run_post_commit_hooks(transaction, metadata)
             except Exception as hook_error:
@@ -230,33 +254,34 @@ class TransactionEngine:
 
             # A notification failure must never make a committed transaction
             # look unsuccessful to the user or create a false failed record.
-            await self._send_notification(
-                user_id,
-                f"Transaction {normalized_type} of {amount} completed.",
-                transaction_type=normalized_type,
-                amount=amount,
-                currency=wallet.currency or "GHS",
-                direction="send" if normalized_type == TransactionType.TRANSFER else None,
-                fee=(metadata or {}).get("transfer_fee", (metadata or {}).get("fee", (metadata or {}).get("transaction_fee"))),
-                reference=str(
-                    (metadata or {}).get("reference")
-                    or (metadata or {}).get("provider_reference")
-                    or f"TRX-{transaction.id}"
-                ),
-                sender_name=(metadata or {}).get("sender_name"),
-                sender_number=(metadata or {}).get("sender_number") or (metadata or {}).get("sender_wallet_id"),
-                receiver_name=(metadata or {}).get("receiver_name") or (metadata or {}).get("recipient_name"),
-                receiver_number=(metadata or {}).get("receiver_number") or (metadata or {}).get("recipient_number") or (metadata or {}).get("recipient_wallet_id"),
-                notification_key=f"transaction:{transaction.id}:user:{user_id}:success",
-            )
-            await self._notify_transaction_recipient(
-                normalized_type,
-                metadata or {},
-                amount,
-                currency=wallet.currency or "GHS",
-                sender_user_id=user_id,
-                transaction_id=transaction.id,
-            )
+            if not manual_airtime:
+                await self._send_notification(
+                    user_id,
+                    f"Transaction {normalized_type} of {amount} completed.",
+                    transaction_type=normalized_type,
+                    amount=amount,
+                    currency=wallet.currency or "GHS",
+                    direction="send" if normalized_type == TransactionType.TRANSFER else None,
+                    fee=(metadata or {}).get("transfer_fee", (metadata or {}).get("fee", (metadata or {}).get("transaction_fee"))),
+                    reference=str(
+                        (metadata or {}).get("reference")
+                        or (metadata or {}).get("provider_reference")
+                        or f"TRX-{transaction.id}"
+                    ),
+                    sender_name=(metadata or {}).get("sender_name"),
+                    sender_number=(metadata or {}).get("sender_number") or (metadata or {}).get("sender_wallet_id"),
+                    receiver_name=(metadata or {}).get("receiver_name") or (metadata or {}).get("recipient_name"),
+                    receiver_number=(metadata or {}).get("receiver_number") or (metadata or {}).get("recipient_number") or (metadata or {}).get("recipient_wallet_id"),
+                    notification_key=f"transaction:{transaction.id}:user:{user_id}:success",
+                )
+                await self._notify_transaction_recipient(
+                    normalized_type,
+                    metadata or {},
+                    amount,
+                    currency=wallet.currency or "GHS",
+                    sender_user_id=user_id,
+                    transaction_id=transaction.id,
+                )
 
             return transaction
 
@@ -789,6 +814,10 @@ class TransactionEngine:
         elif tx_type == TransactionType.FUNDING:
             entries.append({"account_name": "Cash (External Bank)", "debit": amount})
             entries.append({"account_name": "Customer Wallets (Liability)", "credit": amount})
+
+        elif tx_type == TransactionType.AIRTIME and str(metadata.get("fulfillment") or "").lower() == "manual":
+            entries.append({"account_name": "Customer Wallets (Liability)", "debit": amount})
+            entries.append({"account_name": "Airtime Orders Payable (Liability)", "credit": amount})
 
         elif tx_type in [TransactionType.AIRTIME, TransactionType.DATA]:
             cost = _money(metadata.get("cost_price", amount * Decimal("0.95"))) # Assume 5% margin if not specified

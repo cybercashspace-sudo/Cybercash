@@ -196,80 +196,27 @@ def test_agent_deposit_cash_agent_profile_not_found(client: TestClient, db_sessi
     assert "disabled" in response.json()["detail"].lower()
 
 
-def test_agent_sell_airtime_success(client: TestClient, db_session: Session, active_agent_user_with_float: User, active_agent_user_with_float_headers: dict):
-    from backend.models import Payment, Transaction # Import here if not already at top
+def test_agent_sell_airtime_creates_pending_manual_order(client: TestClient, db_session: Session, active_agent_user_with_float: User, active_agent_user_with_float_headers: dict):
+    from backend.models import AirtimeOrderEmailOutbox, Payment, Transaction
     initial_float = active_agent_user_with_float.agent.float_balance
-    airtime_amount = 50.0
-    commission_rate = active_agent_user_with_float.agent.commission_rate
-    commission_earned = airtime_amount * float(commission_rate)
-    amount_to_deduct = airtime_amount # Assuming agent pays full cost for now, commission settled separately
-
-    # Mock MomoService to return successful for this specific call
     from unittest.mock import patch
-    with patch("backend.services.momo.MomoService.initiate_airtime_payment") as mock_momo:
-        mock_momo.return_value = {"status": "successful", "message": "Airtime bought", "processor_transaction_id": "MOMO_AIR_TEST_ID"}
-
+    with patch("backend.routes.agents.schedule_manual_airtime_email"):
         response = client.post(
             "/agents/me/sell-airtime",
-            json={
-                "phone_number": "233241234567",
-                "amount": airtime_amount,
-                "currency": "GHS",
-                "network_provider": "MTN"
-            },
-            headers=active_agent_user_with_float_headers
+            json={"phone_number": "233241234567", "amount": 50.0, "currency": "GHS", "network_provider": "MTN"},
+            headers=active_agent_user_with_float_headers,
         )
-    
     assert response.status_code == 200
-    assert response.json()["float_balance"] == float(initial_float) - amount_to_deduct
+    assert response.json()["float_balance"] == float(initial_float) - 50.0
 
-    # Verify Payment record
-    payment = db_session.query(Payment).filter_by(agent_id=active_agent_user_with_float.agent.id, type="agent_airtime_sale").first()
-    assert payment is not None
-    assert payment.amount == airtime_amount
-    assert payment.status == "successful"
-    assert json.loads(payment.metadata_json)["commission_earned"] == commission_earned
-
-    # Verify Transaction record
-    transaction = db_session.query(Transaction).filter_by(agent_id=active_agent_user_with_float.agent.id, type="agent_airtime_sale").first()
-    assert transaction is not None
-    assert transaction.amount == airtime_amount
-    assert transaction.status == "completed"
-    assert transaction.commission_earned == commission_earned
-
-    # Verify ledger entries
-    journal_entry = db_session.query(JournalEntry).filter(
-        JournalEntry.description.like(f"Agent {active_agent_user_with_float.agent.id} airtime sale to 233241234567")
-    ).first()
-    assert journal_entry is not None
-
-    ledger_entries = db_session.query(LedgerEntry).filter(LedgerEntry.journal_entry_id == journal_entry.id).all()
-    assert len(ledger_entries) == 6 # Cash collected, float consumed, cost of sales, revenue, and commission.
-    assert sum((entry.debit for entry in ledger_entries), 0) == sum((entry.credit for entry in ledger_entries), 0)
-
-    # Debit to Cash (Agent Float)
-    cash_float_debit = next((e for e in ledger_entries if "Cash (Agent Float)" in e.account.name), None)
-    assert cash_float_debit is not None
-    assert cash_float_debit.debit == 0.0 # It's a credit to float
-    assert cash_float_debit.credit == amount_to_deduct
-
-    # Credit to Revenue - Airtime Sales
-    revenue_credit = next((e for e in ledger_entries if "Revenue - Airtime Sales" in e.account.name), None)
-    assert revenue_credit is not None
-    assert revenue_credit.debit == 0.0
-    assert revenue_credit.credit == airtime_amount
-
-    # Debit to Commission Expense (Agent)
-    commission_expense_debit = next((e for e in ledger_entries if "Commission Expense (Agent)" in e.account.name), None)
-    assert commission_expense_debit is not None
-    assert commission_expense_debit.debit == commission_earned
-    assert commission_expense_debit.credit == 0.0
-
-    # Credit to Accounts Payable (Agent Commission)
-    accounts_payable_credit = next((e for e in ledger_entries if "Accounts Payable (Agent Commission)" in e.account.name), None)
-    assert accounts_payable_credit is not None
-    assert accounts_payable_credit.debit == 0.0
-    assert accounts_payable_credit.credit == commission_earned
+    payment = db_session.query(Payment).filter_by(agent_id=active_agent_user_with_float.agent.id, type="agent_airtime_sale").one()
+    assert payment.status == "pending"
+    assert payment.processor == "manual"
+    transaction = db_session.query(Transaction).filter_by(agent_id=active_agent_user_with_float.agent.id, type="AIRTIME").one()
+    assert transaction.status == "pending"
+    assert transaction.commission_earned in (None, 0, 0.0)
+    job = db_session.query(AirtimeOrderEmailOutbox).filter_by(transaction_id=transaction.id).one()
+    assert job.status == "pending"
 
 
 def test_agent_sell_airtime_insufficient_float(client: TestClient, active_agent_user_with_float: User, active_agent_user_with_float_headers: dict):
@@ -320,15 +267,13 @@ def test_agent_sell_airtime_agent_profile_not_found(client: TestClient, db_sessi
     assert "Agent profile not found for current user" in response.json()["detail"]
 
 
-def test_agent_sell_airtime_momo_service_failure_reverts_float(client: TestClient, db_session: Session, active_agent_user_with_float: User, active_agent_user_with_float_headers: dict):
+def test_agent_sell_airtime_does_not_call_momo_provider(client: TestClient, db_session: Session, active_agent_user_with_float: User, active_agent_user_with_float_headers: dict):
     initial_float = active_agent_user_with_float.agent.float_balance
     airtime_amount = 50.0
 
-    # Mock MomoService to return failed status
     from unittest.mock import patch
-    with patch("backend.services.momo.MomoService.initiate_airtime_payment") as mock_momo:
-        mock_momo.return_value = {"status": "failed", "message": "Momo service error"}
-
+    with patch("backend.services.momo.MomoService.initiate_airtime_payment") as mock_momo, \
+         patch("backend.routes.agents.schedule_manual_airtime_email"):
         response = client.post(
             "/agents/me/sell-airtime",
             json={
@@ -340,12 +285,30 @@ def test_agent_sell_airtime_momo_service_failure_reverts_float(client: TestClien
             headers=active_agent_user_with_float_headers
         )
     
-    assert response.status_code == 500
-    assert "Momo service error" in response.json()["detail"]
-
-    # Verify that agent's float balance was reverted
+    assert response.status_code == 200
+    mock_momo.assert_not_called()
     db_session.refresh(active_agent_user_with_float.agent)
-    assert active_agent_user_with_float.agent.float_balance == initial_float
+    from decimal import Decimal
+    assert active_agent_user_with_float.agent.float_balance == initial_float - Decimal(str(airtime_amount))
+
+
+def test_agent_airtime_retry_with_same_idempotency_key_does_not_double_reserve(client: TestClient, db_session: Session, active_agent_user_with_float: User, active_agent_user_with_float_headers: dict):
+    from backend.models import AirtimeOrderEmailOutbox, Payment, Transaction
+    from unittest.mock import patch
+
+    initial_float = active_agent_user_with_float.agent.float_balance
+    headers = {**active_agent_user_with_float_headers, "Idempotency-Key": "agent-airtime-retry-1"}
+    payload = {"phone_number": "233241234567", "amount": 20.0, "currency": "GHS", "network_provider": "MTN"}
+    with patch("backend.routes.agents.schedule_manual_airtime_email"):
+        first = client.post("/agents/me/sell-airtime", json=payload, headers=headers)
+        second = client.post("/agents/me/sell-airtime", json=payload, headers=headers)
+
+    assert first.status_code == second.status_code == 200
+    db_session.refresh(active_agent_user_with_float.agent)
+    assert float(active_agent_user_with_float.agent.float_balance) == float(initial_float) - 20.0
+    assert db_session.query(Transaction).filter_by(agent_id=active_agent_user_with_float.agent.id, type="AIRTIME").count() == 1
+    assert db_session.query(Payment).filter_by(agent_id=active_agent_user_with_float.agent.id, type="agent_airtime_sale").count() == 1
+    assert db_session.query(AirtimeOrderEmailOutbox).count() == 1
 
 
 def test_agent_sell_data_bundle_success(client: TestClient, db_session: Session, active_agent_user_with_float: User, active_agent_user_with_float_headers: dict):

@@ -1,6 +1,7 @@
 import json
 import os
 import threading
+import uuid
 from datetime import datetime, timezone
 
 import requests
@@ -737,6 +738,7 @@ class AgentScreen(ResponsiveScreen):
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
         self.avatar_source = self._resolve_avatar_source()
+        self._airtime_order_request_key = None
 
     @staticmethod
     def _resolve_avatar_source() -> str:
@@ -800,6 +802,7 @@ class AgentScreen(ResponsiveScreen):
             "agent_deposit": "Fund User",
             "agent_withdrawal": "Cash Withdrawal",
             "agent_airtime_sale": "Airtime Sale",
+            "airtime": "Airtime Sale",
             "agent_data_bundle_sale": "Data Bundle Sale",
             "funding": "Paystack Deposit",
         }
@@ -862,7 +865,7 @@ class AgentScreen(ResponsiveScreen):
                 pass
         self._action_popup = None
 
-    def _post_agent_action(self, endpoint: str, payload: dict, success_message: str) -> None:
+    def _post_agent_action(self, endpoint: str, payload: dict, success_message: str, request_key: str | None = None) -> None:
         app = MDApp.get_running_app()
         token = str(getattr(app, "access_token", "") or "").strip()
         if not token:
@@ -873,7 +876,10 @@ class AgentScreen(ResponsiveScreen):
 
         def _worker():
             try:
-                resp = requests.post(f"{API_URL}{endpoint}", headers={"Authorization": f"Bearer {token}"}, json=payload, timeout=12)
+                headers = {"Authorization": f"Bearer {token}"}
+                if request_key:
+                    headers["Idempotency-Key"] = request_key
+                resp = requests.post(f"{API_URL}{endpoint}", headers=headers, json=payload, timeout=12)
                 data = resp.json() if resp.content else {}
                 ok = resp.status_code < 400
                 message = success_message if ok else (self._extract_detail(data) or "Request failed.")
@@ -894,6 +900,8 @@ class AgentScreen(ResponsiveScreen):
             close_label="Close",
         )
         if ok:
+            if message.startswith("Airtime order submitted."):
+                self._airtime_order_request_key = None
             self.load_transactions()
 
     def _extract_counterparty(self, tx: dict) -> str:
@@ -1456,7 +1464,7 @@ class AgentScreen(ResponsiveScreen):
                 if fee_rate > 0:
                     self.funding_note = f"Note: {fee_rate * 100:.0f}% top-up fee applied on recent user funding."
                     break
-            if tx_type in {"agent_airtime_sale", "agent_data_bundle_sale"} and metadata.get("funding_source") == "wallet":
+            if tx_type in {"airtime", "agent_airtime_sale", "agent_data_bundle_sale"} and metadata.get("funding_source") == "wallet":
                 self.funding_note = "Note: Wallet balance used for recent agent sale."
                 break
 
@@ -1716,6 +1724,8 @@ class AgentScreen(ResponsiveScreen):
                 return
 
             self._close_action_dialog()
+            request_key = self._airtime_order_request_key or uuid.uuid4().hex
+            self._airtime_order_request_key = request_key
             self._post_agent_action(
                 "/agent-transactions/cash-deposit",
                 payload={
@@ -2002,7 +2012,6 @@ class AgentScreen(ResponsiveScreen):
                 show_message_dialog(self, title="Network Needed", message="Choose a valid network.")
                 return
 
-            commission = round(amount * commission_rate, 2)
             self._close_action_dialog()
             self._post_agent_action(
                 "/agents/me/sell-airtime",
@@ -2012,7 +2021,8 @@ class AgentScreen(ResponsiveScreen):
                     "currency": "GHS",
                     "network_provider": network,
                 },
-                success_message=f"Airtime sale submitted. Commission: GHS {commission:.2f}.",
+                success_message="Airtime order submitted. Funds are reserved while our team completes it manually.",
+                request_key=request_key,
             )
 
         amount_field.bind(text=_refresh_summary)

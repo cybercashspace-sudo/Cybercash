@@ -146,3 +146,22 @@ def test_airtime_purchase_rejects_amount_below_one_ghs(client, db_session):
         headers=headers,
     )
     assert response.status_code == 422
+
+
+def test_legacy_transaction_airtime_route_queues_manual_order(client, db_session):
+    user, wallet, headers = _airtime_user(db_session, email="legacy_airtime@test.com")
+    headers["Idempotency-Key"] = "legacy-airtime-001"
+    with patch("backend.services.airtime_order_email_outbox.schedule_airtime_order_email") as schedule:
+        response = client.post(
+            "/transactions/airtime",
+            json={"network": "MTN", "phone_number": "0240000000", "amount": 15.0},
+            headers=headers,
+        )
+    assert response.status_code == 201
+    assert response.json()["status"] == "pending"
+    db_session.refresh(wallet)
+    assert float(wallet.balance) == 85.0
+    transaction = db_session.query(Transaction).filter_by(user_id=user.id).one()
+    job = db_session.query(AirtimeOrderEmailOutbox).filter_by(transaction_id=transaction.id).one()
+    assert "manual" in transaction.metadata_json
+    schedule.assert_called_once_with(job.id)

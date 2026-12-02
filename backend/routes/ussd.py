@@ -18,6 +18,7 @@ from backend.schemas.loan_application import LoanApplicationCreate
 from backend.services import loan_service
 from backend.services.momo import MomoService
 from backend.services.transaction_engine import TransactionEngine, get_transaction_engine
+from backend.services.manual_airtime import create_manual_airtime_order, schedule_manual_airtime_email
 from utils.network import detect_network, normalize_ghana_number
 from utils.security import verify_pin
 
@@ -489,7 +490,7 @@ async def _handle_transfer(
     return _submenu(
         "Transfer OK",
         f"To: {recipient_phone}",
-        f"Ref: TRX-{tx.id}",
+        f"Ref: AIR-{tx.id}",
         f"Bal: {_money(getattr(sender_wallet, 'balance', 0.0))}",
     )
 
@@ -594,39 +595,38 @@ async def _handle_recharge(
     if network == "UNKNOWN":
         raise ValueError("Enter a valid Ghana mobile number.")
 
-    provider_response = await momo_service.initiate_airtime_payment(
-        phone_number=target_phone,
-        amount=amount,
-        currency="GHS",
-        network_provider=network,
-        user_id=user.id,
+    from sqlalchemy import select
+    wallet_result = await db.execute(
+        select(models.Wallet).where(models.Wallet.user_id == user.id).with_for_update()
     )
-    provider_status = str(provider_response.get("status", "") or "").strip().lower()
-    if provider_status not in {"successful", "success", "completed", "pending"}:
-        raise ValueError(str(provider_response.get("message") or "Recharge failed."))
-
-    tx = await transaction_engine.process_transaction(
-        user_id=user.id,
-        transaction_type=TransactionType.AIRTIME,
-        amount=amount,
-        metadata={
-            **_security_context(user, session_id, phone_number),
-            "network": network,
-            "phone_number": target_phone,
-            "provider": "momo",
-            "provider_reference": provider_response.get("processor_transaction_id"),
-            "cost_price": round(amount * 0.95, 2),
-        },
-    )
+    wallet = wallet_result.scalars().first()
+    if wallet is None:
+        raise ValueError("Wallet not found.")
+    try:
+        tx, outbox_id = await create_manual_airtime_order(
+            db,
+            user=user,
+            wallet=wallet,
+            amount=amount,
+            phone=target_phone,
+            network=network,
+            idempotency_key=f"ussd-airtime:{session_id}" if session_id else None,
+        )
+        await db.commit()
+        await db.refresh(tx)
+        schedule_manual_airtime_email(outbox_id)
+    except Exception:
+        await db.rollback()
+        raise
 
     result = await db.execute(select(models.Wallet).filter(models.Wallet.user_id == user.id))
     sender_wallet = result.scalars().first()
 
     return _submenu(
-        "Recharge OK",
+        "Order received",
         f"Net: {network}",
         f"Ref: TRX-{tx.id}",
-        f"Bal: {_money(getattr(sender_wallet, 'balance', 0.0))}",
+        "Pending manual completion",
     )
 
 
