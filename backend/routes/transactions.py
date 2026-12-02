@@ -1,8 +1,9 @@
-from fastapi import APIRouter, Depends, Header, HTTPException, status
+from fastapi import APIRouter, Depends, Header, HTTPException, Request, status
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 from datetime import datetime, timedelta, timezone
 import json
+import hashlib
 from typing import List
 
 from backend.database import get_db
@@ -15,11 +16,14 @@ from backend.schemas.transaction_operations import (
     EscrowCreateRequest,
     EscrowReleaseRequest,
     InvestmentCreateRequest,
+    InvestmentOTPRequest,
     InvestmentPayoutRequest,
     CardSpendRequest,
 )
 from backend.services.transaction_engine import TransactionEngine, get_transaction_engine
 from backend.services.manual_airtime import create_manual_airtime_order, schedule_manual_airtime_email
+from backend.services.otp_service import OTPService, get_otp_service
+from backend.routes.otp import _enforce_rate_limit
 from backend.core.transaction_types import TransactionType
 from backend.core.config import settings
 from utils.network import normalize_ghana_number
@@ -75,6 +79,12 @@ def _compute_investment_profit(amount: float, duration_days: int, annual_rate_pc
     profit_fee = round(max(gross_profit, 0.0) * INVESTMENT_PROFIT_FEE_RATE, 2)
     net_profit = round(max(gross_profit - profit_fee, 0.0), 2)
     return gross_profit, profit_fee, net_profit
+
+
+def _investment_otp_context(user_id: int, request_id: str, amount: float, duration_days: int) -> tuple[str, str]:
+    identity = f"investment:{int(user_id)}:{request_id}"
+    canonical = f"{int(user_id)}:{request_id}:{int(round(float(amount) * 100))}:{int(duration_days)}"
+    return identity, hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
 def _as_aware_utc(dt: datetime | None) -> datetime | None:
@@ -488,17 +498,81 @@ async def dispute_escrow_deal(
         await db.close()
 
 
+@router.post("/investment/otp")
+async def send_investment_otp(
+    request: InvestmentOTPRequest,
+    http_request: Request,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+    otp_service: OTPService = Depends(get_otp_service),
+):
+    try:
+        _enforce_rate_limit(
+            "investment_otp",
+            str(current_user.id),
+            http_request.client.host if http_request.client else None,
+        )
+        request_id = str(request.request_id or "").strip()
+        if not request_id.isalnum():
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid investment request reference.")
+        duration_days = _normalize_investment_duration_days(request.duration_days)
+        if duration_days not in INVESTMENT_ALLOWED_DURATIONS_DAYS:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Choose an available investment period: {_allowed_investment_periods_text()} days.",
+            )
+        if request.amount < INVESTMENT_MIN_AMOUNT_GHS:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Minimum investment amount is GHS {INVESTMENT_MIN_AMOUNT_GHS:.2f}.",
+            )
+        pin = request.pin.get_secret_value().strip()
+        await _verify_investment_pin(db, current_user.id, pin)
+
+        wallet = (await db.execute(
+            select(Wallet).where(Wallet.user_id == current_user.id).with_for_update()
+        )).scalars().first()
+        if wallet is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Wallet not found.")
+        if float(wallet.balance or 0) < float(request.amount):
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Insufficient available balance for this investment.")
+        if not str(current_user.email or "").strip():
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Add a verified email to your account before investing.")
+
+        # Release the wallet row lock before contacting the email provider. The
+        # create endpoint locks and rechecks the balance immediately before debit.
+        await db.commit()
+        identity, binding = _investment_otp_context(
+            current_user.id, request_id, request.amount, duration_days
+        )
+        _, send_result = await otp_service.issue_otp(
+            identity,
+            purpose="investment",
+            recipient_email=current_user.email,
+            allow_refresh=False,
+            binding=binding,
+        )
+        dispatch_status = str((send_result or {}).get("status", "") or "").strip().lower()
+        if dispatch_status not in {"queued", "already_sent"}:
+            detail = str((send_result or {}).get("detail", "") or "").strip()
+            raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=detail or "We could not send your investment code. Please try again.")
+        return {
+            "message": "A 6-digit investment code was sent to your registered email. It expires in 2 minutes.",
+            "already_sent": dispatch_status == "already_sent",
+        }
+    finally:
+        await db.close()
+
+
 @router.post("/investment/create", response_model=TransactionResponse, status_code=status.HTTP_201_CREATED)
 async def create_investment(
     request: InvestmentCreateRequest,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
     transaction_engine: TransactionEngine = Depends(get_transaction_engine),
+    otp_service: OTPService = Depends(get_otp_service),
 ):
     try:
-        pin = request.pin.get_secret_value().strip() if request.pin else ""
-        await _verify_investment_pin(db, current_user.id, pin)
-
         request_id = str(request.request_id or "").strip()
         if request_id:
             if not request_id.isalnum():
@@ -538,6 +612,32 @@ async def create_investment(
                     "Unsupported investment period selected. "
                     f"Choose one of: {_allowed_investment_periods_text()} days."
                 ),
+            )
+
+        pin = request.pin.get_secret_value().strip() if request.pin else ""
+        await _verify_investment_pin(db, current_user.id, pin)
+        wallet = (await db.execute(
+            select(Wallet).where(Wallet.user_id == current_user.id).with_for_update()
+        )).scalars().first()
+        if wallet is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Wallet not found.")
+        if float(wallet.balance or 0) < float(request.amount):
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Insufficient available balance for this investment.")
+        if not request_id:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Refresh the investment request and try again.")
+        identity, binding = _investment_otp_context(
+            current_user.id, request_id, request.amount, duration_days
+        )
+        if not await otp_service.verify_otp(
+            identity,
+            request.otp,
+            purpose="investment",
+            recipient_email=current_user.email,
+            binding=binding,
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="That investment code is invalid, expired, or belongs to different investment details. Request a new code.",
             )
 
         annual_rate_pct = INVESTMENT_RISK_FREE_ANNUAL_RATE

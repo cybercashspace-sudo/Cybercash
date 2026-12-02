@@ -76,6 +76,7 @@ def isolate_test_data():
 @pytest.fixture(autouse=True)
 def isolate_otp_sessions():
     from backend.services import otp_service
+    from backend.routes import otp as otp_routes
 
     class OfflineRedis:
         async def get(self, key):
@@ -88,11 +89,13 @@ def isolate_otp_sessions():
             raise otp_service.RedisConnectionError("Redis unavailable in isolated tests")
 
     otp_service._otp_service = otp_service.OTPService()
+    otp_routes._RATE_LIMIT_STATE.clear()
     service = otp_service.get_otp_service()
     service.redis = OfflineRedis()
     yield
     service._memory_store.clear()
     service.redis = None
+    otp_routes._RATE_LIMIT_STATE.clear()
 
 
 @pytest.fixture(autouse=True)

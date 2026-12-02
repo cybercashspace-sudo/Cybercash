@@ -144,6 +144,34 @@ KV = """
                             max_text_length: 4
 
                         MDLabel:
+                            text: "After you review the terms, we’ll email you a one-time code."
+                            theme_text_color: "Custom"
+                            text_color: TEXT_SUB
+                            font_size: sp(11 * root.text_scale)
+                            adaptive_height: True
+
+                        MDTextField:
+                            id: investment_otp
+                            hint_text: "6-digit email code"
+                            mode: "rectangle"
+                            input_filter: "int"
+                            max_text_length: 6
+                            size_hint_y: None
+                            opacity: 1 if root.investment_otp_required else 0
+                            height: dp(56 * root.layout_scale) if root.investment_otp_required else 0
+                            disabled: not root.investment_otp_required
+
+                        MDTextButton:
+                            text: "Resend email code"
+                            size_hint_y: None
+                            theme_text_color: "Custom"
+                            text_color: GOLD
+                            opacity: 1 if root.investment_otp_required else 0
+                            height: dp(36 * root.layout_scale) if root.investment_otp_required else 0
+                            disabled: not root.investment_otp_required or root.investment_busy
+                            on_release: root.resend_investment_otp()
+
+                        MDLabel:
                             text: "Choose Investment Period"
                             theme_text_color: "Custom"
                             text_color: TEXT_MAIN
@@ -315,6 +343,7 @@ class InvestmentScreen(ActionScreen):
     investment_summary = StringProperty("No active investment loaded.")
     main_balance_display = StringProperty("Loading balance...")
     investment_busy = BooleanProperty(False)
+    investment_otp_required = BooleanProperty(False)
     payout_busy = BooleanProperty(False)
     active_load_busy = BooleanProperty(False)
     investment_button_text = StringProperty("Invest Now")
@@ -330,6 +359,7 @@ class InvestmentScreen(ActionScreen):
     _active_investment_amount = 0.0
     _pending_investment_request_id = ""
     _pending_investment_terms = None
+    _pending_investment_pin = ""
 
     def on_pre_enter(self):
         if self.selected_duration_text not in {str(item) for item in ALLOWED_INVESTMENT_PERIODS}:
@@ -347,10 +377,12 @@ class InvestmentScreen(ActionScreen):
         self._investment_history_load_in_progress = False
 
     def on_pre_leave(self, *_args):
-        for field_name in ("investment_pin", "payout_pin"):
+        for field_name in ("investment_pin", "investment_otp", "payout_pin"):
             field = self.ids.get(field_name)
             if field is not None:
                 field.text = ""
+        self._pending_investment_pin = ""
+        self.investment_otp_required = False
         parent_handler = getattr(super(), "on_pre_leave", None)
         if callable(parent_handler):
             parent_handler(*_args)
@@ -474,7 +506,7 @@ class InvestmentScreen(ActionScreen):
     def create_investment(self):
         amount = self._parse_float(self.ids.invest_amount.text)
         duration = self._selected_duration_days()
-        pin = str(self.ids.investment_pin.text or "").strip()
+        pin = self._pending_investment_pin if self.investment_otp_required else str(self.ids.investment_pin.text or "").strip()
 
         if amount < INVESTMENT_MIN_AMOUNT_GHS:
             self._set_feedback("Minimum investment is GHS 10.00.", "error")
@@ -492,6 +524,20 @@ class InvestmentScreen(ActionScreen):
         if self._investment_busy:
             return
 
+        terms = (round(float(amount), 2), int(duration))
+        if self.investment_otp_required:
+            if self._pending_investment_terms != terms or not self._pending_investment_request_id:
+                self._set_feedback("Investment details changed after the code was sent.", "warning")
+                self._show_popup("Review Investment", "Please review the amount and period, then confirm again to request a fresh code.")
+                return
+            otp = str(self.ids.investment_otp.text or "").strip()
+            if len(otp) != 6 or not otp.isdigit():
+                self._set_feedback("Enter the 6-digit code sent to your registered email.", "error")
+                self._show_popup("Email Code Required", "Enter the 6-digit investment code from your email to continue.")
+                return
+            self._submit_investment(amount, duration, self._pending_investment_pin, otp)
+            return
+
         gross_profit = round(amount * (STANDARD_ANNUAL_RATE_PCT / 100.0) * (duration / 365.0), 2)
         profit_fee = round(gross_profit * STANDARD_PROFIT_FEE_RATE, 2)
         net_profit = round(gross_profit - profit_fee, 2)
@@ -504,8 +550,7 @@ class InvestmentScreen(ActionScreen):
 
         def _confirm():
             confirmed_pin = str(self.ids.investment_pin.text or "").strip()
-            self.ids.investment_pin.text = ""
-            self._submit_investment(amount, duration, confirmed_pin)
+            self._request_investment_otp(amount, duration, confirmed_pin)
 
         def _cancel():
             self.ids.investment_pin.text = ""
@@ -520,7 +565,7 @@ class InvestmentScreen(ActionScreen):
             on_cancel=_cancel,
         )
 
-    def _submit_investment(self, amount, duration, pin):
+    def _request_investment_otp(self, amount, duration, pin):
         if self._investment_busy:
             return
         terms = (round(float(amount), 2), int(duration))
@@ -532,21 +577,95 @@ class InvestmentScreen(ActionScreen):
                 "Refresh your investments and transaction history before changing the amount or period. This avoids creating a duplicate.",
             )
             return
+        if not self._pending_investment_request_id:
+            self._pending_investment_request_id = uuid.uuid4().hex
+            self._pending_investment_terms = terms
+        self._pending_investment_pin = str(pin)
+        self._investment_busy = True
+        self.investment_busy = True
+        self.investment_button_text = "Sending code..."
+        self._set_feedback("Sending a secure code to your registered email...", "info")
+        try:
+            Thread(
+                target=self._investment_otp_worker,
+                args=(float(amount), int(duration), str(pin), self._pending_investment_request_id),
+                daemon=True,
+            ).start()
+        except Exception:
+            self._investment_busy = False
+            self.investment_busy = False
+            self.investment_button_text = "Invest Now"
+            message = "We could not start email verification. Please try again."
+            self._set_feedback(message, "error")
+            self._show_popup("Code Not Sent", message)
+
+    def _investment_otp_worker(self, amount, duration, pin, request_id):
+        try:
+            result = self._request(
+                "POST",
+                "/transactions/investment/otp",
+                payload={"amount": amount, "duration_days": duration, "pin": pin, "request_id": request_id},
+            )
+        except Exception as exc:
+            result = (False, {"detail": str(exc) or "Unable to send the investment code."})
+        Clock.schedule_once(lambda _dt, response=result: self._finish_investment_otp(response), 0)
+
+    def _finish_investment_otp(self, result):
+        self._investment_busy = False
+        self.investment_busy = False
+        ok, payload = result
+        if ok:
+            self.investment_otp_required = True
+            self.investment_button_text = "Confirm & Invest"
+            already_sent = bool(payload.get("already_sent")) if isinstance(payload, dict) else False
+            if not already_sent and "investment_pin" in self.ids:
+                self.ids.investment_pin.text = ""
+            if not already_sent and "investment_otp" in self.ids:
+                self.ids.investment_otp.text = ""
+            message = (
+                "A code is already active. Check your inbox or use Resend email code after it expires."
+                if already_sent
+                else "We sent a 6-digit code to your registered email. It expires in 2 minutes."
+            )
+            self._set_feedback(message, "success")
+            self._show_popup("Check Your Email", message + " Enter the code here to complete your investment.")
+            return
+        self.investment_button_text = "Invest Now"
+        self._pending_investment_pin = ""
+        detail = self._extract_detail(payload) or "Unable to send the investment code. Please try again."
+        self._set_feedback(detail, "error")
+        self._show_popup("Code Not Sent", detail)
+
+    def resend_investment_otp(self):
+        if self._investment_busy or not self.investment_otp_required:
+            return
+        amount = self._parse_float(self.ids.invest_amount.text)
+        duration = self._selected_duration_days()
+        if self._pending_investment_terms != (round(float(amount), 2), int(duration)):
+            self._show_popup("Review Investment", "The amount or period changed. Return to the confirmed details or start a new investment request.")
+            return
+        self._request_investment_otp(amount, duration, self._pending_investment_pin)
+
+    def _submit_investment(self, amount, duration, pin, otp):
+        if self._investment_busy:
+            return
+        terms = (round(float(amount), 2), int(duration))
+        if self._pending_investment_terms != terms or not self._pending_investment_request_id:
+            self._set_feedback("Investment details changed after the code was sent.", "warning")
+            self._show_popup("Review Investment", "Please review the amount and period, then confirm again to request a fresh code.")
+            return
         self._investment_busy = True
         self.investment_busy = True
         self.investment_button_text = "Please wait..."
         button = self.ids.get("invest_button")
         if button is not None:
             button.disabled = True
-        if not self._pending_investment_request_id:
-            self._pending_investment_request_id = uuid.uuid4().hex
-            self._pending_investment_terms = terms
-        self._set_feedback("Confirming PIN and creating your investment...", "info")
+        self._set_feedback("Verifying your code and creating the investment...", "info")
         request_id = self._pending_investment_request_id
         try:
             Thread(
                 target=self._create_investment_worker,
-                args=(float(amount), int(duration), str(pin), request_id),
+                args=(float(amount), int(duration), str(pin), str(otp), request_id),
                 daemon=True,
             ).start()
         except Exception:
@@ -561,7 +680,7 @@ class InvestmentScreen(ActionScreen):
             self._set_feedback(message, "error")
             self._show_popup("Investment not started", message)
 
-    def _create_investment_worker(self, amount, duration, pin, request_id):
+    def _create_investment_worker(self, amount, duration, pin, otp, request_id):
         try:
             result = self._request(
                 "POST",
@@ -570,6 +689,7 @@ class InvestmentScreen(ActionScreen):
                     "amount": amount,
                     "duration_days": duration,
                     "pin": pin,
+                    "otp": otp,
                     "request_id": request_id,
                 },
             )
@@ -593,6 +713,9 @@ class InvestmentScreen(ActionScreen):
         if ok and isinstance(payload, dict):
             self._pending_investment_request_id = ""
             self._pending_investment_terms = None
+            self._pending_investment_pin = ""
+            self.investment_otp_required = False
+            self.ids.investment_otp.text = ""
             tx_id = int(payload.get("id", 0) or 0)
             metadata = self._parse_metadata(payload.get("metadata_json"))
             projected_fee = float(metadata.get("projected_profit_fee", 0.0) or 0.0)
@@ -626,9 +749,14 @@ class InvestmentScreen(ActionScreen):
         # Keep the idempotency key when delivery is uncertain (timeouts and server
         # errors may happen after the transaction commits). Only definitive client
         # rejections are safe to retry with a fresh key.
-        if 400 <= status_code < 500 and status_code not in {408, 409, 425, 429}:
+        if 400 <= status_code < 500 and status_code not in {400, 408, 409, 425, 429}:
             self._pending_investment_request_id = ""
             self._pending_investment_terms = None
+            self._pending_investment_pin = ""
+            self.investment_otp_required = False
+            self.ids.investment_otp.text = ""
+        elif self.investment_otp_required:
+            self.investment_button_text = "Confirm & Invest"
         if "locked" in detail.lower():
             detail = "PIN verification is temporarily locked. Please wait a few minutes before trying again."
         elif "pin" in detail.lower():

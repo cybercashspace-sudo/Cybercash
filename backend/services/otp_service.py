@@ -1,4 +1,5 @@
 import json
+import hmac
 import logging
 import os
 import re
@@ -26,6 +27,7 @@ def _purpose_label(purpose: str) -> str:
         "change_email": "email change",
         "register": "account registration",
         "reset_pin": "PIN reset",
+        "investment": "investment confirmation",
     }
     normalized = str(purpose or "").strip().lower()
     return labels.get(normalized, "verification")
@@ -106,9 +108,10 @@ class OTPService:
 
     async def _save_session(self, key: str, session: dict) -> None:
         serialized = self._serialize_session(session)
+        remaining = max(1, int(float(session.get("expires_at", time.time() + self.ttl_seconds)) - time.time()))
         try:
             redis = await self._get_redis()
-            await redis.set(key, serialized, ex=self.ttl_seconds)
+            await redis.set(key, serialized, ex=remaining)
             return
         except RedisConnectionError:
             log_fn = logger.warning if self.is_production else logger.info
@@ -116,7 +119,7 @@ class OTPService:
         except Exception as exc:
             log_fn = logger.warning if self.is_production else logger.info
             log_fn("OTP session save fallback after Redis error (error_type=%s).", type(exc).__name__)
-        self._memory_store[key] = (serialized, time.time() + self.ttl_seconds)
+        self._memory_store[key] = (serialized, time.time() + remaining)
 
     async def _load_session(self, key: str) -> Optional[dict]:
         raw_value: Optional[str] = None
@@ -147,6 +150,7 @@ class OTPService:
         purpose: str = "register",
         recipient_email: str | None = None,
         allow_refresh: bool = False,
+        binding: str | None = None,
     ) -> tuple[str | None, dict]:
         key = self._otp_key(identity, purpose=purpose)
         email = str(recipient_email or "").strip().lower()
@@ -161,11 +165,14 @@ class OTPService:
         if existing_session and not allow_refresh:
             existing_email = str(existing_session.get("recipient_email", "") or "").strip().lower()
             if existing_email == email:
-                return None, {
-                    "status": "already_sent",
-                    "provider": "email",
-                    "detail": "A verification code is already active for this email. Please check your inbox or wait for it to expire before requesting another one.",
-                }
+                if binding and not hmac.compare_digest(str(existing_session.get("binding", "")), str(binding)):
+                    await self._delete_session(key)
+                else:
+                    return None, {
+                        "status": "already_sent",
+                        "provider": "email",
+                        "detail": "A verification code is already active for this email. Please check your inbox or wait for it to expire before requesting another one.",
+                    }
 
         otp_code = generate_otp()
         otp_hash = hash_password(otp_code)
@@ -176,6 +183,9 @@ class OTPService:
             "recipient_email": email,
             "purpose": str(purpose or "register").strip() or "register",
             "created_at": time.time(),
+            "expires_at": time.time() + self.ttl_seconds,
+            "failed_attempts": 0,
+            "binding": str(binding or ""),
         }
         await self._save_session(key, session)
 
@@ -197,8 +207,9 @@ class OTPService:
         identity: str,
         purpose: str = "register",
         recipient_email: str | None = None,
+        binding: str | None = None,
     ) -> tuple[str | None, dict]:
-        return await self.issue_otp(identity, purpose=purpose, recipient_email=recipient_email, allow_refresh=True)
+        return await self.issue_otp(identity, purpose=purpose, recipient_email=recipient_email, allow_refresh=True, binding=binding)
 
     async def verify_otp(
         self,
@@ -206,10 +217,14 @@ class OTPService:
         otp_code: str,
         purpose: str = "register",
         recipient_email: str | None = None,
+        binding: str | None = None,
     ) -> bool:
         key = self._otp_key(identity, purpose=purpose)
         session = await self._load_session(key)
         if not session:
+            return False
+
+        if binding is not None and not hmac.compare_digest(str(session.get("binding", "")), str(binding)):
             return False
 
         if recipient_email:
@@ -236,6 +251,13 @@ class OTPService:
         valid = verify_password(otp_code, stored_hash)
         if valid:
             await self._delete_session(key)
+        elif str(purpose or "").strip().lower() == "investment":
+            attempts = int(session.get("failed_attempts", 0) or 0) + 1
+            if attempts >= 5:
+                await self._delete_session(key)
+            else:
+                session["failed_attempts"] = attempts
+                await self._save_session(key, session)
         return valid
 
 _otp_service = OTPService()

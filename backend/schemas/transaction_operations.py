@@ -1,6 +1,7 @@
 import math
+from decimal import Decimal, ROUND_HALF_UP
 from typing import Optional, Dict, Any
-from pydantic import BaseModel, Field, SecretStr, model_validator
+from pydantic import BaseModel, Field, SecretStr, field_validator, model_validator
 
 
 class TransactionSecurityContext(BaseModel):
@@ -53,7 +54,20 @@ class InvestmentCreateRequest(TransactionSecurityContext):
     expected_rate: Optional[float] = Field(default=None, ge=0)
     # Verified server-side and excluded from persisted transaction metadata.
     pin: Optional[SecretStr] = None
+    otp: str = Field(..., min_length=6, max_length=6)
     request_id: Optional[str] = Field(default=None, min_length=16, max_length=64)
+
+    @field_validator("amount")
+    @classmethod
+    def normalize_amount_to_cents(cls, value: float) -> float:
+        return float(Decimal(str(value)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
+
+    @field_validator("otp")
+    @classmethod
+    def investment_otp_must_be_six_digits(cls, value: str) -> str:
+        if not value.isdigit():
+            raise ValueError("Enter the 6-digit email code.")
+        return value
 
     @model_validator(mode="before")
     @classmethod
@@ -70,6 +84,25 @@ class InvestmentCreateRequest(TransactionSecurityContext):
             except (TypeError, ValueError, OverflowError):
                 pass
         return values
+
+
+class InvestmentOTPRequest(TransactionSecurityContext):
+    amount: float = Field(..., ge=10)
+    duration_days: int = Field(..., ge=7, le=365)
+    pin: SecretStr
+    request_id: str = Field(..., min_length=16, max_length=64)
+
+    @field_validator("amount")
+    @classmethod
+    def normalize_amount_to_cents(cls, value: float) -> float:
+        return float(Decimal(str(value)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
+
+    @field_validator("request_id")
+    @classmethod
+    def investment_request_id_must_be_alphanumeric(cls, value: str) -> str:
+        if not value.isalnum():
+            raise ValueError("Invalid investment request reference.")
+        return value
 
 
 class InvestmentPayoutRequest(TransactionSecurityContext):

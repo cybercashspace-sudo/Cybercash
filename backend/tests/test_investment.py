@@ -1,12 +1,19 @@
 import json
+import uuid
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
+import pytest
 
 from backend.core.security import create_access_token
 from backend.core.transaction_types import TransactionType
 from backend.database import SessionLocal
 from backend.models import Transaction, User, Wallet
 from utils.security import hash_pin
+
+
+@pytest.fixture(autouse=True)
+def deterministic_investment_otp(monkeypatch):
+    monkeypatch.setattr("backend.services.otp_service.generate_otp", lambda: "123456", raising=True)
 
 
 def _auth_headers(user_id: int) -> dict:
@@ -27,13 +34,31 @@ def _build_create_payload(
         "plan_name": plan_name,
         "expected_rate": 99.0,
         "pin": pin,
-        "request_id": request_id,
+        "request_id": request_id or uuid.uuid4().hex,
         "biometric_verified": False,
         "channel": "APP",
         "daily_limit": 1000000.0,
         "biometric_threshold": 2500.0,
         "risk_override": False,
     }
+
+
+def _post_investment(client, *, json: dict, headers: dict):
+    payload = dict(json)
+    client.post(
+        "/transactions/investment/otp",
+        json={
+            "amount": payload["amount"],
+            "duration_days": payload["duration_days"],
+            "pin": payload["pin"],
+            "request_id": payload["request_id"],
+        },
+        headers=headers,
+    )
+    # Invalid amounts, periods, or PINs are also checked by the create endpoint.
+    # The deterministic test mailer uses this fixed code when the challenge is valid.
+    payload["otp"] = "123456"
+    return client.post("/transactions/investment/create", json=payload, headers=headers)
 
 
 def _build_payout_payload(investment_id: int | None, amount: float = 0.0, pin: str = "1234") -> dict:
@@ -90,8 +115,8 @@ def test_investment_create_rejects_amount_below_minimum(client, db_session):
     user_id = _create_user_and_wallet(db_session, "invest_min@test.com", balance=100.0)
     db_session.close()
 
-    response = client.post(
-        "/transactions/investment/create",
+    response = _post_investment(
+        client,
         json=_build_create_payload(amount=9.99, duration_days=30),
         headers=_auth_headers(user_id),
     )
@@ -104,8 +129,8 @@ def test_investment_create_rejects_duration_below_7_days(client, db_session):
     user_id = _create_user_and_wallet(db_session, "invest_duration@test.com", balance=100.0)
     db_session.close()
 
-    response = client.post(
-        "/transactions/investment/create",
+    response = _post_investment(
+        client,
         json=_build_create_payload(amount=10.0, duration_days=6),
         headers=_auth_headers(user_id),
     )
@@ -118,8 +143,8 @@ def test_investment_create_rejects_non_standard_duration_period(client, db_sessi
     user_id = _create_user_and_wallet(db_session, "invest_duration_standard@test.com", balance=100.0)
     db_session.close()
 
-    response = client.post(
-        "/transactions/investment/create",
+    response = _post_investment(
+        client,
         json=_build_create_payload(amount=10.0, duration_days=8),
         headers=_auth_headers(user_id),
     )
@@ -133,9 +158,7 @@ def test_user_create_investment_stores_fixed_risk_free_projection(client, db_ses
     user_id = _create_user_and_wallet(db_session, "invest_user_success@test.com", balance=200.0)
     db_session.close()
 
-    response = client.post(
-        "/transactions/investment/create",
-        json=_build_create_payload(amount=100.0, duration_days=365, plan_name="User Plan"),
+    response = _post_investment(client, json=_build_create_payload(amount=100.0, duration_days=365, plan_name="User Plan"),
         headers=_auth_headers(user_id),
     )
 
@@ -168,9 +191,7 @@ def test_user_can_invest_their_full_available_wallet_balance(client, db_session)
     user_id = _create_user_and_wallet(db_session, "invest_exact_balance@test.com", balance=100.0)
     db_session.close()
 
-    response = client.post(
-        "/transactions/investment/create",
-        json=_build_create_payload(amount=100.0, duration_days=30),
+    response = _post_investment(client, json=_build_create_payload(amount=100.0, duration_days=30),
         headers=_auth_headers(user_id),
     )
 
@@ -188,9 +209,7 @@ def test_investment_over_available_balance_is_rejected_without_moving_funds(clie
     user_id = _create_user_and_wallet(db_session, "invest_insufficient@test.com", balance=99.99)
     db_session.close()
 
-    response = client.post(
-        "/transactions/investment/create",
-        json=_build_create_payload(amount=100.0, duration_days=30),
+    response = _post_investment(client, json=_build_create_payload(amount=100.0, duration_days=30),
         headers=_auth_headers(user_id),
     )
 
@@ -227,9 +246,7 @@ def test_high_value_investment_uses_server_verified_pin_without_biometrics(clien
     user_id = _create_user_and_wallet(db_session, "invest_high_value_pin@test.com", balance=3500.0)
     db_session.close()
 
-    response = client.post(
-        "/transactions/investment/create",
-        json=_build_create_payload(amount=3000.0, duration_days=30),
+    response = _post_investment(client, json=_build_create_payload(amount=3000.0, duration_days=30),
         headers=_auth_headers(user_id),
     )
 
@@ -250,9 +267,7 @@ def test_investment_requires_correct_pin_even_if_client_claims_verified(client, 
     payload = _build_create_payload(amount=50.0, duration_days=30, pin="9999")
     payload["pin_verified"] = True
 
-    response = client.post(
-        "/transactions/investment/create",
-        json=payload,
+    response = _post_investment(client, json=payload,
         headers=_auth_headers(user_id),
     )
 
@@ -274,8 +289,8 @@ def test_investment_retries_with_same_request_id_do_not_debit_twice(client, db_s
     payload = _build_create_payload(amount=40.0, duration_days=30, request_id="a" * 32)
     headers = _auth_headers(user_id)
 
-    first = client.post("/transactions/investment/create", json=payload, headers=headers)
-    retry = client.post("/transactions/investment/create", json=payload, headers=headers)
+    first = _post_investment(client, json=payload, headers=headers)
+    retry = _post_investment(client, json=payload, headers=headers)
 
     assert first.status_code == 201
     assert retry.status_code == 201
@@ -295,6 +310,36 @@ def test_investment_retries_with_same_request_id_do_not_debit_twice(client, db_s
         verify_db.close()
 
 
+def test_investment_otp_is_bound_to_terms_and_consumed_once(client, db_session):
+    user_id = _create_user_and_wallet(db_session, "invest_otp@test.com", balance=100.0)
+    db_session.close()
+    headers = _auth_headers(user_id)
+    payload = _build_create_payload(amount=40.0, duration_days=30, request_id="b" * 32)
+    code_response = client.post(
+        "/transactions/investment/otp",
+        json={
+            "amount": payload["amount"],
+            "duration_days": payload["duration_days"],
+            "pin": payload["pin"],
+            "request_id": payload["request_id"],
+        },
+        headers=headers,
+    )
+    assert code_response.status_code == 200
+
+    tampered = {**payload, "amount": 41.0, "otp": "123456"}
+    tampered_response = client.post("/transactions/investment/create", json=tampered, headers=headers)
+    assert tampered_response.status_code == 400
+    assert "different investment details" in tampered_response.json()["detail"].lower()
+
+    payload["otp"] = "123456"
+    first = client.post("/transactions/investment/create", json=payload, headers=headers)
+    retry = client.post("/transactions/investment/create", json=payload, headers=headers)
+    assert first.status_code == 201
+    assert retry.status_code == 201
+    assert retry.json()["id"] == first.json()["id"]
+
+
 def test_agent_can_create_investment_from_main_balance(client, db_session):
     agent_user_id = _create_user_and_wallet(
         db_session,
@@ -304,9 +349,7 @@ def test_agent_can_create_investment_from_main_balance(client, db_session):
     )
     db_session.close()
 
-    response = client.post(
-        "/transactions/investment/create",
-        json=_build_create_payload(amount=10.0, duration_days=30, plan_name="Agent Plan"),
+    response = _post_investment(client, json=_build_create_payload(amount=10.0, duration_days=30, plan_name="Agent Plan"),
         headers=_auth_headers(agent_user_id),
     )
 
@@ -334,9 +377,7 @@ def test_investment_payout_rejects_before_maturity(client, db_session):
     user_id = _create_user_and_wallet(db_session, "invest_not_mature@test.com", balance=120.0)
     db_session.close()
 
-    create_response = client.post(
-        "/transactions/investment/create",
-        json=_build_create_payload(amount=100.0, duration_days=30, plan_name="Not Mature Yet"),
+    create_response = _post_investment(client, json=_build_create_payload(amount=100.0, duration_days=30, plan_name="Not Mature Yet"),
         headers=_auth_headers(user_id),
     )
     assert create_response.status_code == 201
@@ -355,9 +396,7 @@ def test_investment_payout_charges_ten_percent_of_gross_profit(client, db_sessio
     user_id = _create_user_and_wallet(db_session, "invest_mature_payout@test.com", balance=150.0)
     db_session.close()
 
-    create_response = client.post(
-        "/transactions/investment/create",
-        json=_build_create_payload(amount=100.0, duration_days=365, plan_name="Mature Plan"),
+    create_response = _post_investment(client, json=_build_create_payload(amount=100.0, duration_days=365, plan_name="Mature Plan"),
         headers=_auth_headers(user_id),
     )
     assert create_response.status_code == 201
