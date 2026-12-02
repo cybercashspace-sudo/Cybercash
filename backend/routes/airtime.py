@@ -13,7 +13,15 @@ from backend.core.config import settings
 from backend.core.transaction_types import TransactionType
 from backend.database import get_db
 from backend.dependencies.auth import get_current_user
-from backend.models import AirtimeCashSale, AirtimeCashSmsLog, AirtimeOrderEmailOutbox, Transaction, User, Wallet
+from backend.models import (
+    AirtimeCashReviewOutbox,
+    AirtimeCashSale,
+    AirtimeCashSmsLog,
+    AirtimeOrderEmailOutbox,
+    Transaction,
+    User,
+    Wallet,
+)
 from backend.schemas.airtime import (
     AirtimeCashConfirmRequest,
     AirtimeCashQuoteRequest,
@@ -23,13 +31,11 @@ from backend.schemas.airtime import (
     AirtimePurchaseRequest,
 )
 from backend.schemas.transaction import TransactionResponse
-from backend.services.momo import MomoService
 from backend.services.notification import NotificationService
 from utils.network import normalize_ghana_number
 
 
 router = APIRouter(prefix="/api/airtime", tags=["Airtime"])
-momo_service = MomoService()
 notification_service = NotificationService()
 
 SUPPORTED_NETWORKS = {"MTN", "VODAFONE", "AIRTELTIGO"}
@@ -37,15 +43,12 @@ AIRTIME_CASH_NETWORKS = {"MTN", "TELECEL", "AIRTELTIGO"}
 AIRTIME_CASH_PAYOUT_RATE = float(getattr(settings, "AIRTIME_CASH_PAYOUT_RATE", 0.80))
 AIRTIME_CASH_MIN_AMOUNT = float(getattr(settings, "AIRTIME_CASH_MIN_AMOUNT", 1.0))
 AIRTIME_CASH_MAX_AMOUNT = float(getattr(settings, "AIRTIME_CASH_MAX_AMOUNT", 1000.0))
-AIRTIME_CASH_MANUAL_REVIEW_THRESHOLD = float(
-    getattr(settings, "AIRTIME_CASH_MANUAL_REVIEW_THRESHOLD", 200.0)
-)
 AIRTIME_CASH_MERCHANT_NUMBERS = {
-    "MTN": getattr(settings, "AIRTIME_CASH_MERCHANT_MTN", "0559000000"),
-    "TELECEL": getattr(settings, "AIRTIME_CASH_MERCHANT_TELECEL", "0209000000"),
+    "MTN": getattr(settings, "AIRTIME_CASH_MERCHANT_MTN", "0247689184"),
+    "TELECEL": getattr(settings, "AIRTIME_CASH_MERCHANT_TELECEL", "0500560074"),
     "AIRTELTIGO": getattr(settings, "AIRTIME_CASH_MERCHANT_AIRTELTIGO", "0279000000"),
 }
-AIRTIME_CASH_MERCHANT_DEFAULT = getattr(settings, "AIRTIME_CASH_MERCHANT_DEFAULT", "0559000000")
+AIRTIME_CASH_MERCHANT_DEFAULT = getattr(settings, "AIRTIME_CASH_MERCHANT_DEFAULT", "0247689184")
 
 
 def _normalize_cash_network(network: str) -> str:
@@ -85,39 +88,6 @@ def _parse_metadata_json(raw_metadata: str | None) -> dict:
         return parsed if isinstance(parsed, dict) else {}
     except Exception:
         return {}
-
-
-async def _trigger_airtime_cash_payout(
-    sale: AirtimeCashSale,
-    metadata: dict,
-    db: AsyncSession,
-) -> AirtimeCashSale:
-    callback_url = str(getattr(settings, "AIRTIME_CASH_MOMO_CALLBACK_URL", "") or "")
-    momo_response = await momo_service.initiate_withdrawal(
-        phone_number=sale.phone,
-        amount=float(sale.payout_amount),
-        currency=sale.currency or "GHS",
-        user_id=sale.user_id,
-        callback_url=callback_url,
-    )
-    metadata["payout_response"] = momo_response
-    sale.payout_provider = "momo"
-    sale.provider_reference = momo_response.get("processor_transaction_id")
-    status_value = str(momo_response.get("status", "") or "").strip().lower()
-
-    now = datetime.now(timezone.utc)
-    if status_value in {"successful", "success", "completed"}:
-        sale.status = "paid"
-        sale.paid_at = now
-    elif status_value in {"failed", "error"}:
-        sale.status = "failed"
-    else:
-        sale.status = "payout_pending"
-
-    sale.metadata_json = json.dumps(metadata)
-    db.add(sale)
-    await db.flush()
-    return sale
 
 
 @router.post("/purchase", response_model=TransactionResponse, status_code=status.HTTP_201_CREATED)
@@ -237,6 +207,7 @@ async def purchase_airtime(
 @router.post("/cash/quote", response_model=AirtimeCashQuoteResponse, status_code=status.HTTP_201_CREATED)
 async def create_airtime_cash_quote(
     request: AirtimeCashQuoteRequest,
+    http_request: Request,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
@@ -246,6 +217,11 @@ async def create_airtime_cash_quote(
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Enter a valid 10-digit phone number.")
 
         network = _normalize_cash_network(request.network)
+        if network == "AIRTELTIGO" and not bool(getattr(settings, "AIRTIME_CASH_AIRTELTIGO_ENABLED", False)):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="AirtelTigo Airtime2Cash is temporarily unavailable. Please choose MTN or Telecel.",
+            )
         if network not in AIRTIME_CASH_NETWORKS:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
@@ -264,13 +240,46 @@ async def create_airtime_cash_quote(
                 detail=f"Maximum airtime amount is GHS {AIRTIME_CASH_MAX_AMOUNT:.2f}.",
             )
 
+        client_key = str(http_request.headers.get("Idempotency-Key") or "").strip()
+        if len(client_key) > 200:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid order request key.")
+        if client_key:
+            existing_result = await db.execute(
+                select(AirtimeCashSale).where(AirtimeCashSale.idempotency_key == client_key)
+            )
+            existing_sale = existing_result.scalars().first()
+            if existing_sale is not None:
+                if existing_sale.user_id != current_user.id:
+                    raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="This request key was already used.")
+                if (
+                    existing_sale.phone != phone
+                    or existing_sale.network != network
+                    or round(float(existing_sale.amount), 2) != round(amount, 2)
+                ):
+                    raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="This request key was already used for a different order.")
+                existing_payout = float(existing_sale.payout_amount)
+                existing_rate = float(existing_sale.payout_rate)
+                return AirtimeCashQuoteResponse(
+                    sale_id=existing_sale.id,
+                    merchant_number=existing_sale.merchant_number,
+                    payout_rate=existing_rate,
+                    payout_amount=existing_payout,
+                    fee_amount=round(float(existing_sale.amount) - existing_payout, 2),
+                    status=existing_sale.status,
+                    instructions=(
+                        f"Send GHS {float(existing_sale.amount):,.2f} airtime from {phone} to {existing_sale.merchant_number}. "
+                        f"Our team will manually verify receipt and complete the estimated GHS {existing_payout:,.2f} MoMo payout."
+                    ),
+                )
+
         payout_rate = max(0.5, min(float(AIRTIME_CASH_PAYOUT_RATE), 0.95))
         payout_amount = round(amount * payout_rate, 2)
         fee_amount = round(amount - payout_amount, 2)
         merchant_number = _resolve_cash_merchant(network)
 
-        requires_review = amount >= AIRTIME_CASH_MANUAL_REVIEW_THRESHOLD
-        status_value = "manual_review" if requires_review else "pending"
+        # Airtime2Cash payouts are always handled by operations; no provider API is configured.
+        requires_review = True
+        status_value = "pending"
         metadata = {
             "requires_manual_review": requires_review,
             "fee_amount": fee_amount,
@@ -281,6 +290,7 @@ async def create_airtime_cash_quote(
             user_id=current_user.id,
             phone=phone,
             network=network,
+            idempotency_key=client_key or None,
             amount=amount,
             payout_amount=payout_amount,
             payout_rate=payout_rate,
@@ -290,15 +300,25 @@ async def create_airtime_cash_quote(
             metadata_json=json.dumps(metadata),
         )
         db.add(sale)
+        await db.flush()
+        review_email = AirtimeCashReviewOutbox(
+            sale_id=sale.id,
+            idempotency_key=f"airtime-cash:{sale.id}:operations-review",
+        )
+        db.add(review_email)
+        await db.flush()
+        review_email_id = int(review_email.id)
         await db.commit()
         await db.refresh(sale)
 
+        from backend.services.airtime_cash_review_outbox import schedule_airtime_cash_review_email
+
+        schedule_airtime_cash_review_email(review_email_id)
+
         instructions = (
             f"Send GHS {amount:,.2f} airtime from {phone} to {merchant_number}. "
-            f"We will verify receipt and pay out about GHS {payout_amount:,.2f} to your MoMo."
+            f"Our team will manually verify receipt and complete the estimated GHS {payout_amount:,.2f} MoMo payout."
         )
-        if requires_review:
-            instructions = f"{instructions} Large amounts require manual review before payout."
 
         return AirtimeCashQuoteResponse(
             sale_id=sale.id,
@@ -335,22 +355,15 @@ async def confirm_airtime_cash_transfer(
 
         metadata = _parse_metadata_json(sale.metadata_json)
         metadata["confirmed_at"] = datetime.now(timezone.utc).isoformat()
-        requires_review = bool(metadata.get("requires_manual_review")) or sale.amount >= AIRTIME_CASH_MANUAL_REVIEW_THRESHOLD
-
-        sale.status = "manual_review" if requires_review else "submitted"
+        sale.status = "manual_review"
         sale.metadata_json = json.dumps(metadata)
         db.add(sale)
         await db.commit()
         await db.refresh(sale)
         note = (
-            f"CyberCash: Airtime transfer noted for {sale.currency} {sale.amount:.2f}. "
-            "Verification is in progress."
+            f"CyberCash: Your GHS {sale.amount:.2f} airtime transfer was submitted. "
+            "Our team will verify it and complete your MoMo payout manually."
         )
-        if requires_review:
-            note = (
-                f"CyberCash: Airtime transfer noted for {sale.currency} {sale.amount:.2f}. "
-                "Manual review is required before payout."
-            )
         await notification_service.send_to_user(
             current_user,
             note,
@@ -420,40 +433,17 @@ async def receive_airtime_cash_sms(
                 else datetime.now(timezone.utc).isoformat()
             )
 
-            requires_review = bool(metadata.get("requires_manual_review")) or (
-                matched_sale.amount >= AIRTIME_CASH_MANUAL_REVIEW_THRESHOLD
-            )
-
-            if requires_review:
-                matched_sale.status = "manual_review"
-                matched_sale.verified_at = datetime.now(timezone.utc)
-                matched_sale.metadata_json = json.dumps(metadata)
-                db.add(matched_sale)
-                if previous_sale_status != "manual_review":
-                    notification_message = (
-                        f"CyberCash: Airtime received for {matched_sale.currency} {matched_sale.amount:.2f}. "
-                        "Manual review is required before payout."
-                    )
-                    notification_subject = "Airtime payment under review"
-            else:
-                matched_sale.status = "verified"
-                matched_sale.verified_at = datetime.now(timezone.utc)
-                await _trigger_airtime_cash_payout(matched_sale, metadata, db)
-                payout_text = (
-                    f"CyberCash: Airtime verified. Payout processing for {matched_sale.currency} "
-                    f"{matched_sale.payout_amount:.2f}."
+            matched_sale.status = "manual_review"
+            matched_sale.verified_at = datetime.now(timezone.utc)
+            metadata["payout_fulfillment"] = "manual"
+            matched_sale.metadata_json = json.dumps(metadata)
+            db.add(matched_sale)
+            if previous_sale_status != "manual_review":
+                notification_message = (
+                    f"CyberCash: We received your GHS {matched_sale.amount:.2f} airtime transfer. "
+                    "Our team is verifying it and will complete your MoMo payout manually."
                 )
-                if matched_sale.status == "paid":
-                    payout_text = (
-                        f"CyberCash: {matched_sale.currency} {matched_sale.payout_amount:.2f} "
-                        "has been sent to your MoMo wallet."
-                    )
-                elif matched_sale.status == "failed":
-                    payout_text = (
-                        "CyberCash: Payout failed. Please contact support or try again."
-                    )
-                notification_message = payout_text
-                notification_subject = "Airtime sale payout update"
+                notification_subject = "Airtime received for verification"
 
         await db.commit()
         if matched_sale and notification_message:

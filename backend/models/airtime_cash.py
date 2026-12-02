@@ -14,6 +14,7 @@ class AirtimeCashSale(Base):
 
     phone = Column(String(20), nullable=False)
     network = Column(String(20), nullable=False)
+    idempotency_key = Column(String(200), nullable=True, unique=True, index=True)
     amount = Column(Float, nullable=False)
     payout_amount = Column(Float, nullable=False)
     payout_rate = Column(Float, nullable=False, default=0.8)

@@ -19,6 +19,7 @@ from .bundle_catalog import BundleCatalog
 from .commission import Commission
 from .agent_profile import AgentProfile
 from .airtime_cash import AirtimeCashSale, AirtimeCashSmsLog
+from .airtime_cash_review_outbox import AirtimeCashReviewOutbox
 from .data_order import DataOrder
 from .settings import UserSettings, PlatformSettings
 from .audit_log import AuditLog

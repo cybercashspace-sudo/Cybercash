@@ -31,6 +31,16 @@ services:
         value: resend
       - key: RESEND_API_KEY
         sync: false
+      - key: AIRTIME_ORDER_EMAIL
+        value: Cybercashspace@gmail.com
+      - key: AIRTIME_CASH_MERCHANT_MTN
+        value: "0247689184"
+      - key: AIRTIME_CASH_MERCHANT_TELECEL
+        value: "0500560074"
+      - key: AIRTIME_CASH_MERCHANT_DEFAULT
+        value: "0247689184"
+      - key: AIRTIME_CASH_AIRTELTIGO_ENABLED
+        value: "false"
       - key: MNOTIFY_API_KEY
         sync: false
       - key: HUBTEL_AUTH

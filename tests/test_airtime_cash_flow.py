@@ -41,7 +41,8 @@ def test_airtime_cash_generate_number_submits_validated_quote(monkeypatch):
 
     assert captured and captured[0][0] == "Requesting merchant number..."
     assert captured[0][1].__name__ == "_generate_merchant_number_worker"
-    assert captured[0][2:] == ("0241234567", "MTN", 20.0)
+    assert captured[0][2:5] == ("0241234567", "MTN", 20.0)
+    assert captured[0][5]
 
 
 def test_airtime_cash_shows_backend_generated_number_in_one_popup():
@@ -141,11 +142,12 @@ def test_airtime_cash_quote_request_disables_backend_failover(monkeypatch):
     callbacks = []
     monkeypatch.setattr(airtime_cash.Clock, "schedule_once", lambda callback, *_args: callbacks.append(callback))
     airtime_cash.AirtimeCashScreen._generate_merchant_number_worker(
-        _Harness(), 1, "0241234567", "MTN", 20.0
+        _Harness(), 1, "0241234567", "MTN", 20.0, "quote-key"
     )
 
     assert calls[0][0:2] == ("POST", "/api/airtime/cash/quote")
     assert calls[0][2]["failover"] is False
+    assert calls[0][2]["extra_headers"] == {"Idempotency-Key": "quote-key"}
 
 
 def test_airtime_cash_request_thread_start_failure_recovers_loading_state(monkeypatch):

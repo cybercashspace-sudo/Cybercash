@@ -1,3 +1,4 @@
+import uuid
 from threading import Thread
 
 from kivy.clock import Clock
@@ -143,20 +144,18 @@ KV = """
 
                             MDCard:
                                 radius: [dp(14 * root.layout_scale)]
-                                md_bg_color: GOLD_SOFT if root.is_network_selected("AIRTELTIGO") else SURFACE_SOFT
-                                line_color: [0.48, 0.66, 0.86, 0.45] if root.is_network_selected("AIRTELTIGO") else [0.24, 0.28, 0.32, 0.5]
+                                md_bg_color: SURFACE
+                                line_color: [0.24, 0.28, 0.32, 0.35]
                                 elevation: 0
                                 padding: [dp(10 * root.layout_scale), 0, dp(10 * root.layout_scale), 0]
-                                on_release: root.select_network("AIRTELTIGO")
 
                                 MDLabel:
-                                    text: "AirtelTigo"
+                                    text: "AirtelTigo paused"
                                     halign: "center"
                                     valign: "center"
                                     theme_text_color: "Custom"
-                                    text_color: BG if root.is_network_selected("AIRTELTIGO") else TEXT_MAIN
-                                    font_size: sp(13 * root.text_scale)
-                                    bold: True
+                                    text_color: TEXT_SUB
+                                    font_size: sp(11 * root.text_scale)
 
                         MDLabel:
                             text: "Airtime amount"
@@ -314,6 +313,8 @@ class AirtimeCashScreen(RequestGuardMixin, ActionScreen):
 
     def __init__(self, **kwargs):
         self._active_quote_details = None
+        self._quote_idempotency_details = None
+        self._quote_idempotency_key = ""
         super().__init__(**kwargs)
 
     def _set_loading(self, value: bool) -> None:
@@ -330,6 +331,8 @@ class AirtimeCashScreen(RequestGuardMixin, ActionScreen):
     def _reset_submission_state(self) -> None:
         self.sale_id = ""
         self._active_quote_details = None
+        self._quote_idempotency_details = None
+        self._quote_idempotency_key = ""
         self._set_sale_status(None)
         self.merchant_number = "Generate a number to begin."
         self._set_feedback("", "info")
@@ -394,6 +397,9 @@ class AirtimeCashScreen(RequestGuardMixin, ActionScreen):
     def on_phone_change(self, value: str) -> None:
         normalized = normalize_ghana_number(value)
         detected = detect_network(normalized)
+        if detected == "AIRTELTIGO":
+            self._set_selected_network("", "AirtelTigo is temporarily paused. Choose MTN or Telecel.")
+            return
         if detected and detected != "UNKNOWN":
             self._set_selected_network(detected, f"Detected {detected} from {normalized}.")
         else:
@@ -403,6 +409,9 @@ class AirtimeCashScreen(RequestGuardMixin, ActionScreen):
         return self.selected_network == network
 
     def select_network(self, network: str) -> None:
+        if str(network or "").strip().upper() == "AIRTELTIGO":
+            self._set_feedback("AirtelTigo is temporarily paused. Please choose MTN or Telecel.", "warning")
+            return
         self._set_selected_network(network)
 
     def generate_merchant_number(self) -> None:
@@ -421,6 +430,9 @@ class AirtimeCashScreen(RequestGuardMixin, ActionScreen):
         if not network or network == "UNKNOWN":
             self._set_feedback("Select a valid network to continue.", "error")
             return
+        if network == "AIRTELTIGO":
+            self._set_feedback("AirtelTigo is temporarily paused. Please choose MTN or Telecel.", "warning")
+            return
 
         self._set_selected_network(network)
         self._update_estimate(str(amount))
@@ -434,15 +446,19 @@ class AirtimeCashScreen(RequestGuardMixin, ActionScreen):
             self._show_popup(
                 "Merchant number ready",
                 f"Send GHS {amount:,.2f} airtime to {self.merchant_number}.\n"
-                f"Estimated MoMo payout: {self.payout_estimate}",
+                f"Estimated MoMo payout: {self.payout_estimate}. Our team will verify and complete payout manually.",
             )
             return
+        if quote_details != getattr(self, "_quote_idempotency_details", None) or not getattr(self, "_quote_idempotency_key", ""):
+            self._quote_idempotency_details = quote_details
+            self._quote_idempotency_key = str(uuid.uuid4())
         self._start_request(
             "Requesting merchant number...",
             self._generate_merchant_number_worker,
             phone,
             network,
             amount,
+            self._quote_idempotency_key,
         )
 
     def confirm_transfer(self) -> None:
@@ -468,13 +484,18 @@ class AirtimeCashScreen(RequestGuardMixin, ActionScreen):
             self._set_loading(False)
             self._set_feedback("Couldn't start the request. Please try again.", "error")
 
-    def _generate_merchant_number_worker(self, request_id, phone, network, amount) -> None:
+    def _generate_merchant_number_worker(self, request_id, phone, network, amount, idempotency_key="") -> None:
         try:
+            request_options = {
+                "payload": {"phone": phone, "network": network, "amount": amount, "currency": "GHS"},
+                "failover": False,
+            }
+            if idempotency_key:
+                request_options["extra_headers"] = {"Idempotency-Key": idempotency_key}
             ok, payload = self._request(
                 "POST",
                 "/api/airtime/cash/quote",
-                payload={"phone": phone, "network": network, "amount": amount, "currency": "GHS"},
-                failover=False,
+                **request_options,
             )
         except Exception as exc:
             Clock.schedule_once(
@@ -543,7 +564,7 @@ class AirtimeCashScreen(RequestGuardMixin, ActionScreen):
                 self._set_feedback("Merchant number generated.", "success")
                 message = (
                     f"Send GHS {amount:,.2f} airtime to {self.merchant_number}.\n"
-                    f"Estimated MoMo payout: {self.payout_estimate}"
+                    f"Estimated MoMo payout: {self.payout_estimate}. Our team will verify and complete payout manually."
                 )
                 self._show_popup("Merchant number ready", message)
                 return
