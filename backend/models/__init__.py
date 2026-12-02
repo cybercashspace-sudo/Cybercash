@@ -27,3 +27,4 @@ from .notification import UserNotification
 from .transfer_email_outbox import TransferEmailOutbox
 from .airtime_order_email_outbox import AirtimeOrderEmailOutbox
 from .transaction_email_outbox import TransactionEmailOutbox
+from .crypto_transaction_email_outbox import CryptoTransactionEmailOutbox

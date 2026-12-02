@@ -2,8 +2,18 @@ import asyncio
 from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock
 
-from backend.models import Transaction, TransactionEmailOutbox, User, Wallet
-from backend.services.transaction_email_outbox import process_transaction_email_outbox
+from backend.models import (
+    CryptoTransaction,
+    CryptoTransactionEmailOutbox,
+    Transaction,
+    TransactionEmailOutbox,
+    User,
+    Wallet,
+)
+from backend.services.transaction_email_outbox import (
+    process_crypto_transaction_email_outbox,
+    process_transaction_email_outbox,
+)
 
 
 def test_completed_transaction_is_queued_and_email_retries_once(db_session, monkeypatch):
@@ -92,3 +102,42 @@ def test_wallet_p2p_transaction_uses_only_dedicated_transfer_outbox(db_session):
     db_session.commit()
 
     assert db_session.query(TransactionEmailOutbox).filter_by(transaction_id=transaction.id).count() == 0
+
+
+def test_confirmed_crypto_deposit_uses_durable_email_outbox(db_session, monkeypatch):
+    user = User(
+        email="crypto-outbox@example.com",
+        full_name="Crypto Customer",
+        password_hash="test-hash",
+        is_active=True,
+        is_verified=True,
+    )
+    db_session.add(user)
+    db_session.commit()
+    transaction = CryptoTransaction(
+        user_id=user.id,
+        coin_type="BTC",
+        type="deposit",
+        amount=0.002,
+        transaction_hash="crypto-outbox-reference",
+        status="pending",
+    )
+    db_session.add(transaction)
+    db_session.commit()
+    assert db_session.query(CryptoTransactionEmailOutbox).filter_by(crypto_transaction_id=transaction.id).count() == 0
+
+    transaction.status = "confirmed"
+    db_session.commit()
+    job = db_session.query(CryptoTransactionEmailOutbox).filter_by(crypto_transaction_id=transaction.id).one()
+    send_mock = AsyncMock(return_value={"status": "queued", "provider": "resend"})
+    monkeypatch.setattr(
+        "backend.services.transaction_email_outbox.NotificationService.send_transaction_notification",
+        send_mock,
+    )
+
+    assert asyncio.run(process_crypto_transaction_email_outbox(outbox_ids=[job.id])) == 1
+    db_session.refresh(job)
+    assert job.status == "sent"
+    _, kwargs = send_mock.await_args
+    assert kwargs["reference"] == "crypto-outbox-reference"
+    assert kwargs["idempotency_key"] == f"crypto-deposit:{transaction.id}:user:{user.id}:success"

@@ -12,7 +12,13 @@ from sqlalchemy.orm import Session
 
 from backend.core.transaction_types import normalize_transaction_type
 from backend.database import async_session
-from backend.models import Transaction, TransactionEmailOutbox, User
+from backend.models import (
+    CryptoTransaction,
+    CryptoTransactionEmailOutbox,
+    Transaction,
+    TransactionEmailOutbox,
+    User,
+)
 from backend.services.notification import NotificationService
 
 logger = logging.getLogger(__name__)
@@ -59,6 +65,23 @@ def _queue_row(session: Session, transaction: Transaction, user_id: int, event_k
     )
 
 
+def _queue_crypto_row(session: Session, transaction: CryptoTransaction) -> None:
+    if not transaction.id or not transaction.user_id:
+        return
+    marker = ("crypto", int(transaction.id), int(transaction.user_id))
+    queued = session.info.setdefault("transaction_email_events_queued", set())
+    if marker in queued:
+        return
+    queued.add(marker)
+    session.add(
+        CryptoTransactionEmailOutbox(
+            crypto_transaction_id=int(transaction.id),
+            user_id=int(transaction.user_id),
+            idempotency_key=f"crypto-deposit:{transaction.id}:user:{transaction.user_id}:success",
+        )
+    )
+
+
 @event.listens_for(Session, "after_flush")
 def _enqueue_completed_transaction_emails(session: Session, _flush_context) -> None:
     for transaction in tuple(session.new) + tuple(session.dirty):
@@ -87,6 +110,20 @@ def _enqueue_completed_transaction_emails(session: Session, _flush_context) -> N
             _queue_row(session, transaction, recipient_id, event_kind)
         session.info["transaction_email_outbox_pending"] = True
 
+    for transaction in tuple(session.new) + tuple(session.dirty):
+        if not isinstance(transaction, CryptoTransaction) or str(transaction.status or "").strip().lower() != "confirmed":
+            continue
+        if transaction in session.new:
+            is_confirmation = True
+        else:
+            history = inspect(transaction).attrs.status.history
+            is_confirmation = history.has_changes() and any(
+                str(value).lower() == "confirmed" for value in history.added
+            )
+        if str(transaction.type or "").strip().lower() == "deposit" and is_confirmation:
+            _queue_crypto_row(session, transaction)
+            session.info["transaction_email_outbox_pending"] = True
+
 
 @event.listens_for(Session, "after_commit")
 def _dispatch_transaction_email_outbox(session: Session) -> None:
@@ -102,7 +139,7 @@ def _dispatch_transaction_email_outbox(session: Session) -> None:
         loop = asyncio.get_running_loop()
     except RuntimeError:
         return
-    task = loop.create_task(process_transaction_email_outbox())
+    task = loop.create_task(_process_all_transaction_email_outboxes())
 
     def report_result(result: asyncio.Task) -> None:
         try:
@@ -145,6 +182,82 @@ async def process_transaction_email_outbox(*, outbox_ids: list[int] | None = Non
 
     await asyncio.gather(*(_deliver_one(outbox_id) for outbox_id in claimed))
     return len(claimed)
+
+
+async def _process_all_transaction_email_outboxes() -> None:
+    await process_transaction_email_outbox()
+    await process_crypto_transaction_email_outbox()
+
+
+async def process_crypto_transaction_email_outbox(*, outbox_ids: list[int] | None = None) -> int:
+    now = datetime.now(timezone.utc)
+    due = or_(
+        and_(CryptoTransactionEmailOutbox.status == "pending", CryptoTransactionEmailOutbox.next_attempt_at <= now),
+        and_(CryptoTransactionEmailOutbox.status == "sending", CryptoTransactionEmailOutbox.locked_until <= now),
+    )
+    async with async_session() as db:
+        query = select(CryptoTransactionEmailOutbox).where(due).order_by(CryptoTransactionEmailOutbox.id).limit(40)
+        if outbox_ids is not None:
+            if not outbox_ids:
+                return 0
+            query = query.where(CryptoTransactionEmailOutbox.id.in_(outbox_ids))
+        rows = (await db.execute(query.with_for_update(skip_locked=True))).scalars().all()
+        claimed = [int(row.id) for row in rows]
+        for row in rows:
+            row.status = "sending"
+            row.attempts = int(row.attempts or 0) + 1
+            row.locked_until = now + timedelta(seconds=_LOCK_SECONDS)
+            row.last_error = None
+        if rows:
+            await db.commit()
+
+    await asyncio.gather(*(_deliver_crypto_one(outbox_id) for outbox_id in claimed))
+    return len(claimed)
+
+
+async def _deliver_crypto_one(outbox_id: int) -> None:
+    async with async_session() as db:
+        row = await db.get(CryptoTransactionEmailOutbox, outbox_id)
+        if row is None or row.status != "sending":
+            return
+        transaction = await db.get(CryptoTransaction, row.crypto_transaction_id)
+        user = await db.get(User, row.user_id)
+        if (
+            transaction is None
+            or user is None
+            or str(transaction.status or "").lower() != "confirmed"
+            or str(transaction.type or "").lower() != "deposit"
+        ):
+            row.status = "failed"
+            row.last_error = "transaction_record_unavailable"
+            row.locked_until = None
+            await db.commit()
+            return
+        try:
+            result = await NotificationService().send_transaction_notification(
+                user,
+                f"{transaction.coin_type} deposit",
+                transaction.amount,
+                currency=str(transaction.coin_type or "BTC"),
+                subject=f"{transaction.coin_type} deposit successful",
+                reference=transaction.transaction_hash or f"CRYPTO-{transaction.id}",
+                fee=transaction.fee,
+                idempotency_key=row.idempotency_key,
+            )
+        except Exception as exc:
+            logger.warning("Crypto transaction email attempt failed (outbox_id=%s, error_type=%s)", outbox_id, type(exc).__name__)
+            _schedule_retry(row)
+            await db.commit()
+            return
+
+        if isinstance(result, dict) and result.get("status") == "queued":
+            row.status = "sent"
+            row.sent_at = datetime.now(timezone.utc)
+            row.locked_until = None
+            row.last_error = None
+        else:
+            _schedule_retry(row)
+        await db.commit()
 
 
 async def _deliver_one(outbox_id: int) -> None:
@@ -228,7 +341,7 @@ async def run_transaction_email_outbox_worker() -> None:
     logger.info("Transaction email outbox worker started")
     while True:
         try:
-            await process_transaction_email_outbox()
+            await _process_all_transaction_email_outboxes()
         except asyncio.CancelledError:
             raise
         except Exception as exc:

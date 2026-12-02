@@ -415,27 +415,6 @@ async def crypto_deposit_webhook(
         )
         await db.commit()
 
-        try:
-            notification_result = await db.execute(select(User).filter(User.id == crypto_wallet.user_id))
-            notification_user = notification_result.scalars().first()
-            if notification_user is not None:
-                from backend.services.notification import NotificationService
-
-                await NotificationService().send_transaction_notification(
-                    notification_user,
-                    f"{coin_type} deposit",
-                    amount,
-                    currency=coin_type,
-                    subject=f"{coin_type} deposit successful",
-                    reference=db_crypto_transaction.transaction_hash or f"CRYPTO-{db_crypto_transaction.id}",
-                    idempotency_key=f"crypto-deposit:{db_crypto_transaction.id}:user:{crypto_wallet.user_id}:success",
-                )
-        except Exception as exc:
-            logger.warning(
-                "Crypto deposit notification could not be queued for user_id=%s (error_type=%s)",
-                crypto_wallet.user_id,
-                type(exc).__name__,
-            )
         return {"message": "Crypto deposit processed successfully."}
     finally:
         await db.close()
