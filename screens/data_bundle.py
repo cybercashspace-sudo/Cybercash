@@ -1,4 +1,5 @@
 import time
+import uuid
 
 from kivy.lang import Builder
 from kivy.metrics import dp, sp
@@ -318,16 +319,31 @@ class DataBundleScreen(ActionScreen):
         self._suspend_network_sync = False
         self._purchase_in_flight = False
         self._purchase_blocked_until = 0.0
+        self._purchase_idempotency_key = ""
+        self._purchase_idempotency_fingerprint: tuple[str, str, str] | None = None
 
     def _submit_purchase_request(self, payload: dict) -> tuple[bool, object]:
         if self._purchase_in_flight or time.monotonic() < self._purchase_blocked_until:
             return False, {"detail": "This order was just submitted. Check its status before trying again."}
         self._purchase_in_flight = True
         try:
-            return self._request("POST", self.purchase_path, payload=payload)
+            options = {}
+            if not self.show_agent_pricing and self._purchase_idempotency_key:
+                options["extra_headers"] = {"Idempotency-Key": self._purchase_idempotency_key}
+            return self._request("POST", self.purchase_path, payload=payload, **options)
         finally:
             self._purchase_in_flight = False
             self._purchase_blocked_until = time.monotonic() + 1.25
+
+    def _ensure_purchase_idempotency_key(self, network: str, phone: str, bundle_code: str) -> None:
+        fingerprint = (str(network).upper(), str(phone), str(bundle_code).upper())
+        if fingerprint != self._purchase_idempotency_fingerprint or not self._purchase_idempotency_key:
+            self._purchase_idempotency_key = uuid.uuid4().hex
+            self._purchase_idempotency_fingerprint = fingerprint
+
+    def _clear_purchase_idempotency_key(self) -> None:
+        self._purchase_idempotency_key = ""
+        self._purchase_idempotency_fingerprint = None
 
     def _reset_selection_state(self) -> None:
         self.selected_network = ""
@@ -336,6 +352,7 @@ class DataBundleScreen(ActionScreen):
         self._selected_bundle_id = None
         self._selected_bundle_price = 0.0
         self._suspend_network_sync = False
+        self._clear_purchase_idempotency_key()
         self.catalog_provider = ""
         self.purchase_path = "/api/bundles/purchase"
         self.catalog_hint = "Catalog auto-loads when a network is selected."
@@ -959,6 +976,7 @@ class DataBundleScreen(ActionScreen):
 
         self._set_feedback("Submitting bundle purchase...", "info")
         self._set_order_status("ordered")
+        self._ensure_purchase_idempotency_key(network, phone, bundle_code)
         ok, payload = self._submit_purchase_request(
             {"network": network, "bundle_code": bundle_code, "phone": phone}
         )
@@ -977,12 +995,20 @@ class DataBundleScreen(ActionScreen):
             self._set_order_status(status_label or order_status_raw, fallback="Complete")
             if status_label in {"Pending", "Ordered"}:
                 msg = "Your data bundle order is processing. Check its status before trying again."
+            elif status_label == "Cancelled":
+                msg = "The provider could not complete this order. Your wallet has been refunded."
+                self._set_feedback(msg, "error")
+                self._show_popup("Order Not Completed", msg)
+                self._clear_purchase_idempotency_key()
+                return
             else:
                 msg = "Data bundle purchased successfully."
                 if tx_id:
                     msg = f"{status_label}. Data bundle purchased successfully. Transaction #{tx_id}."
             self._set_feedback(msg, "warning" if status_label in {"Pending", "Ordered"} else "success")
             self._show_popup("Order Processing" if status_label in {"Pending", "Ordered"} else "Purchase Successful", msg)
+            if status_label not in {"Pending", "Ordered"}:
+                self._clear_purchase_idempotency_key()
             return
 
         detail = self._extract_detail(payload) or "Unable to complete bundle purchase."
@@ -999,6 +1025,9 @@ class DataBundleScreen(ActionScreen):
         self._set_order_status("cancelled")
         self._set_feedback(detail, "error")
         self._show_popup("Purchase Failed", detail)
+        status_code = int(payload.get("_status_code", 0) or 0) if isinstance(payload, dict) else 0
+        if (400 <= status_code < 500 and status_code != 409) or status_code == 502:
+            self._clear_purchase_idempotency_key()
 
 
 Builder.load_string(KV)

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from typing import Any
+from urllib.parse import quote
 
 import httpx
 
@@ -148,7 +149,11 @@ class IDataService:
         return data
 
     async def order_status(self, *, order_id: int | str) -> dict[str, Any]:
-        data = await self._get("order-status", params={"order_id": str(order_id).strip()})
+        value = str(order_id or "").strip()
+        if not value:
+            raise IDataApiError("A provider order reference is required to check status.")
+        # iData documents this as /order-status/{order_id}, not a query string.
+        data = await self._get(f"order-status/{quote(value, safe='')}")
         if not isinstance(data, dict):
             raise IDataApiError("Unexpected iData order status response format.", response=data)
         return data

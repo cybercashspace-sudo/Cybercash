@@ -132,3 +132,76 @@ async def test_uncertain_provider_timeout_is_marked_for_status_check(monkeypatch
 
     assert error.value.outcome_unknown is True
     assert "private transport details" not in str(error.value)
+
+
+@pytest.mark.asyncio
+async def test_order_status_uses_documented_order_id_path(monkeypatch):
+    captured = {}
+
+    class FakeResponse:
+        status_code = 200
+
+        @staticmethod
+        def json():
+            return {"status": "success", "order_id": 1669242, "order_status": "Completed"}
+
+    class FakeClient:
+        def __init__(self, **_kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            return False
+
+        async def get(self, url, *, params, headers):
+            captured.update(url=url, params=params, headers=headers)
+            return FakeResponse()
+
+    monkeypatch.setattr("backend.services.idata_service.httpx.AsyncClient", FakeClient)
+    service = IDataService()
+    service.api_key = "provider-test-key"
+    service.base_url = "https://idatagh.com/wp-json/custom/v1"
+
+    response = await service.order_status(order_id="1669242")
+
+    assert captured["url"] == "https://idatagh.com/wp-json/custom/v1/order-status/1669242"
+    assert captured["params"] == {}
+    assert captured["headers"]["Authorization"] == "Bearer provider-test-key"
+    assert response["order_status"] == "Completed"
+
+
+@pytest.mark.asyncio
+async def test_order_status_encodes_path_parameter(monkeypatch):
+    captured = {}
+
+    class FakeResponse:
+        status_code = 200
+
+        @staticmethod
+        def json():
+            return {"status": "success"}
+
+    class FakeClient:
+        def __init__(self, **_kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            return False
+
+        async def get(self, url, **_kwargs):
+            captured["url"] = url
+            return FakeResponse()
+
+    monkeypatch.setattr("backend.services.idata_service.httpx.AsyncClient", FakeClient)
+    service = IDataService()
+    service.api_key = "provider-test-key"
+    service.base_url = "https://idatagh.com/wp-json/custom/v1"
+
+    await service.order_status(order_id="ref/with spaces")
+
+    assert captured["url"].endswith("/order-status/ref%2Fwith%20spaces")

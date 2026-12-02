@@ -1,9 +1,10 @@
+import hashlib
 import json
 import uuid
 from decimal import Decimal
 from typing import Any, List, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -15,13 +16,11 @@ from backend.models import BundleCatalog, Transaction, User, Wallet
 from backend.schemas.bundle import BundleCatalogResponse, DataBundlePurchaseRequest
 from backend.schemas.transaction import TransactionResponse
 from backend.services.idata_service import IDataApiError, IDataService
-from backend.services.momo import MomoService
 from backend.services.notification import NotificationService
 from utils.network import normalize_ghana_number
 
 
 router = APIRouter(prefix="/api/bundles", tags=["Bundles"])
-momo_service = MomoService()
 idata_service = IDataService()
 notification_service = NotificationService()
 
@@ -241,8 +240,8 @@ async def _sync_idata_catalog(db: AsyncSession, *, network: str) -> list[BundleC
         )
     if not idata_service.is_configured():
         raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="iData provider is not configured. Set IDATA_API_KEY and IDATA_BASE_URL.",
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Live data bundles are temporarily unavailable. Please try again shortly.",
         )
 
     packages = await idata_service.fetch_packages(network=idata_network)
@@ -410,7 +409,7 @@ async def get_data_bundle_order_status(
                 Transaction.id == transaction_id,
                 Transaction.user_id == current_user.id,
                 Transaction.provider == "idata",
-            )
+            ).with_for_update()
         )
         transaction = result.scalars().first()
         if not transaction:
@@ -432,18 +431,27 @@ async def get_data_bundle_order_status(
             }
         if not idata_service.is_configured():
             raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail="iData provider is not configured. Set IDATA_API_KEY and IDATA_BASE_URL.",
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Live data bundles are temporarily unavailable. Please try again shortly.",
             )
 
         provider_status = await idata_service.order_status(order_id=order_id)
         raw_status = str(provider_status.get("order_status") or provider_status.get("status") or "").strip().lower()
+        previous_status = str(transaction.status or "").strip().lower()
         if raw_status in {"completed", "complete", "successful", "success", "ok", "done"}:
             transaction.status = "completed"
-        elif raw_status in {"cancelled", "canceled", "failed", "rejected", "abandoned", "error"}:
+        elif raw_status in {"cancelled", "canceled", "failed", "rejected", "abandoned", "error", "refunded"}:
             transaction.status = "failed"
         else:
             transaction.status = "pending"
+        if transaction.status == "failed" and previous_status != "failed":
+            wallet_result = await db.execute(
+                select(Wallet).filter(Wallet.id == transaction.wallet_id).with_for_update()
+            )
+            wallet = wallet_result.scalars().first()
+            if wallet:
+                wallet.balance = Decimal(str(wallet.balance or 0)) + Decimal(str(transaction.amount or 0))
+                db.add(wallet)
         metadata["latest_order_status"] = idata_service.order_receipt(provider_status)
         transaction.metadata_json = json.dumps(metadata)
         db.add(transaction)
@@ -466,6 +474,7 @@ async def purchase_data_bundle(
     request: DataBundlePurchaseRequest,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
+    idempotency_header: str | None = Header(default=None, alias="Idempotency-Key"),
 ):
     try:
         phone = normalize_ghana_number(request.phone)
@@ -476,6 +485,97 @@ async def purchase_data_bundle(
         network_filters = _bundle_network_filters(request.network)
         if not network_filters:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Select a valid network.")
+        client_key = str(idempotency_header or "").strip()
+        if len(client_key) > 200:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid order request key.")
+        idempotency_key = (
+            hashlib.sha256(f"data-bundle:{current_user.id}:{client_key}".encode("utf-8")).hexdigest()
+            if client_key
+            else uuid.uuid4().hex
+        )
+
+        async def replay_existing_order() -> Transaction | None:
+            existing_result = await db.execute(
+                select(Transaction).filter(Transaction.idempotency_key == idempotency_key)
+            )
+            existing = existing_result.scalars().first()
+            if existing is None:
+                return None
+            existing_metadata = _safe_json_load(existing.metadata_json)
+            if (
+                existing.user_id != current_user.id
+                or str(existing_metadata.get("phone") or "") != phone
+                or str(existing_metadata.get("bundle_code") or "").upper() != request.bundle_code.upper()
+                or str(existing_metadata.get("network") or "").upper() not in {item.upper() for item in network_filters}
+            ):
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail="This order key was already used for different bundle details.",
+                )
+            return existing
+
+        existing_order = await replay_existing_order()
+        if existing_order is not None:
+            return _user_transaction_response(existing_order)
+        if not idata_service.is_configured():
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Live data bundles are temporarily unavailable. Please try again shortly.",
+            )
+        try:
+            await _sync_idata_catalog(db, network=request.network)
+            await db.flush()
+        except IDataApiError as exc:
+            raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
+
+        query = select(BundleCatalog).filter(
+            BundleCatalog.network.in_(network_filters),
+            BundleCatalog.bundle_code == request.bundle_code.upper(),
+            BundleCatalog.is_active.is_(True),
+        )
+        query = query.filter(BundleCatalog.provider == "idata")
+
+        result = await db.execute(query)
+        bundle = result.scalars().first()
+        if not bundle:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Bundle not found or inactive.")
+        amount = Decimal(str(bundle.amount)).quantize(Decimal("0.01"))
+        provider = str(getattr(bundle, "provider", "") or "").strip().lower()
+        if provider != "idata":
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="This data package is not connected to live delivery yet. Refresh the catalog and try again.",
+            )
+
+        idata_network = _normalize_idata_network(getattr(bundle, "network", "") or request.network)
+        if not idata_network:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Unsupported network for iData bundles. Use MTN, Telecel, or AirtelTigo.",
+            )
+        idata_package_id = _extract_idata_package_id(bundle)
+        if idata_package_id is None:
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail="Bundle is missing iData package id. Refresh the live catalog or contact support.",
+            )
+
+        # Validate wallet and deduct balance before provider API call.
+        # Serialize purchases for this wallet. The pending-order check must run
+        # after acquiring the lock, otherwise two simultaneous taps can both
+        # pass the check and submit duplicate provider orders.
+        result = await db.execute(
+            select(Wallet).filter(Wallet.user_id == current_user.id).with_for_update()
+        )
+        wallet = result.scalars().first()
+        if not wallet:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Wallet not found.")
+        # Another request with the same key may have completed while this one
+        # waited for the wallet lock. Replay it before the broader pending-order
+        # guard so the original response remains stable on a network retry.
+        existing_order = await replay_existing_order()
+        if existing_order is not None:
+            return _user_transaction_response(existing_order)
         pending_order = await _find_matching_pending_idata_order(
             db,
             user_id=current_user.id,
@@ -488,64 +588,6 @@ async def purchase_data_bundle(
                 status_code=status.HTTP_409_CONFLICT,
                 detail="A matching data bundle order is still processing. Check its status before placing it again.",
             )
-        prefer_idata = idata_service.is_configured()
-        if prefer_idata:
-            try:
-                await _sync_idata_catalog(db, network=request.network)
-                await db.flush()
-            except IDataApiError as exc:
-                raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
-
-        query = select(BundleCatalog).filter(
-            BundleCatalog.network.in_(network_filters),
-            BundleCatalog.bundle_code == request.bundle_code.upper(),
-            BundleCatalog.is_active.is_(True),
-        )
-        if prefer_idata:
-            query = query.filter(BundleCatalog.provider == "idata")
-
-        result = await db.execute(query)
-        bundle = result.scalars().first()
-        if not bundle and not prefer_idata:
-            result = await db.execute(
-                select(BundleCatalog).filter(
-                    BundleCatalog.network.in_(network_filters),
-                    BundleCatalog.bundle_code == request.bundle_code.upper(),
-                    BundleCatalog.is_active.is_(True),
-                )
-            )
-            bundle = result.scalars().first()
-        if not bundle:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Bundle not found or inactive.")
-        amount = Decimal(str(bundle.amount)).quantize(Decimal("0.01"))
-        provider = str(getattr(bundle, "provider", "") or "").strip().lower() or "momo"
-
-        idata_network = ""
-        idata_package_id: int | None = None
-        if provider == "idata":
-            if not idata_service.is_configured():
-                raise HTTPException(
-                    status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                    detail="iData provider is not configured. Set IDATA_API_KEY and IDATA_BASE_URL.",
-                )
-            idata_network = _normalize_idata_network(getattr(bundle, "network", "") or request.network)
-            if not idata_network:
-                raise HTTPException(
-                    status_code=status.HTTP_400_BAD_REQUEST,
-                    detail="Unsupported network for iData bundles. Use MTN, Telecel, or AirtelTigo.",
-                )
-            idata_package_id = _extract_idata_package_id(bundle)
-            if idata_package_id is None:
-                raise HTTPException(
-                    status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                    detail="Bundle is missing iData package id. Update BundleCatalog.metadata_json with idata_package_id.",
-                )
-
-        # Validate wallet and deduct balance before provider API call.
-        result = await db.execute(select(Wallet).filter(Wallet.user_id == current_user.id))
-        wallet = result.scalars().first()
-        if not wallet:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Wallet not found.")
         if wallet.balance < amount:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Insufficient wallet balance.")
 
@@ -560,6 +602,7 @@ async def purchase_data_bundle(
             currency=bundle.currency,
             status="pending",
             provider=provider,
+            idempotency_key=idempotency_key,
             metadata_json=json.dumps(
                 {
                     "network": bundle.network,
@@ -567,8 +610,8 @@ async def purchase_data_bundle(
                     "phone": phone,
                     "bundle_catalog_id": bundle.id,
                     "provider": provider,
-                    "idata_network": idata_network if provider == "idata" else None,
-                    "idata_package_id": int(idata_package_id) if idata_package_id is not None else None,
+                    "idata_network": idata_network,
+                    "idata_package_id": int(idata_package_id),
                 }
             ),
         )
@@ -582,68 +625,26 @@ async def purchase_data_bundle(
         idata_provider_cost = 0.0
         cybercash_profit = 0.0
 
-        if provider == "idata":
-            try:
-                provider_cost = float(_safe_json_load(getattr(bundle, "metadata_json", None)).get("idata_provider_cost") or amount)
-                idata_provider_cost = round(provider_cost, 2)
-                cybercash_profit = round(max(float(amount) - idata_provider_cost, 0.0), 2)
-                provider_response = await idata_service.place_order(
-                    network=idata_network,
-                    beneficiary=phone,
-                    bundle_package_id=int(idata_package_id),
-                )
-            except IDataApiError as exc:
-                if exc.outcome_unknown:
-                    # Do not refund and trigger a second provider order when the
-                    # network failed after the order may have reached iData.
-                    provider_response = {"status": "pending"}
-                else:
-                    wallet.balance = Decimal(str(wallet.balance or 0)) + amount
-                    db.add(wallet)
-
-                    transaction.status = "failed"
-                    transaction.provider_reference = f"IDATA_{uuid.uuid4().hex}"
-                    transaction.metadata_json = json.dumps(
-                        {
-                            "network": bundle.network,
-                            "bundle_code": bundle.bundle_code,
-                            "phone": phone,
-                            "bundle_catalog_id": bundle.id,
-                            "provider": provider,
-                            "idata_network": idata_network,
-                            "idata_package_id": int(idata_package_id),
-                            "idata_provider_cost": idata_provider_cost,
-                            "cybercash_profit": cybercash_profit,
-                            "provider_error": "Data provider order request failed.",
-                        }
-                    )
-                    db.add(transaction)
-                    await db.commit()
-                    raise HTTPException(
-                        status_code=status.HTTP_502_BAD_GATEWAY,
-                        detail="We couldn't submit this data order. Your wallet has been refunded. Please try again shortly.",
-                    ) from exc
-
-            provider_status = str(provider_response.get("status", "") or "").strip().lower()
-            provider_receipt = idata_service.order_receipt(provider_response)
-            success_statuses = {"success", "successful", "completed", "ok"}
-            pending_statuses = {"pending", "processing", "queued", "ordered", "submitted", "received"}
-            for key in ("transaction_id", "order_id", "reference", "id"):
-                value = provider_response.get(key) if isinstance(provider_response, dict) else None
-                if value:
-                    provider_ref = str(value)
-                    break
-            if provider_status in success_statuses and not provider_ref:
-                provider_status = "pending"
-                provider_receipt["status"] = "pending"
-            if not provider_ref and provider_status not in pending_statuses:
-                provider_ref = f"IDATA_{uuid.uuid4().hex}"
-
-            if provider_status not in success_statuses | pending_statuses:
+        try:
+            provider_cost = float(_safe_json_load(getattr(bundle, "metadata_json", None)).get("idata_provider_cost") or amount)
+            idata_provider_cost = round(provider_cost, 2)
+            cybercash_profit = round(max(float(amount) - idata_provider_cost, 0.0), 2)
+            provider_response = await idata_service.place_order(
+                network=idata_network,
+                beneficiary=phone,
+                bundle_package_id=int(idata_package_id),
+            )
+        except IDataApiError as exc:
+            if exc.outcome_unknown:
+                # Keep the reservation and require the client to retry with the
+                # same idempotency key; refunding could make a delivered bundle free.
+                provider_response = {"status": "pending"}
+            else:
                 wallet.balance = Decimal(str(wallet.balance or 0)) + amount
                 db.add(wallet)
+
                 transaction.status = "failed"
-                transaction.provider_reference = provider_ref
+                transaction.provider_reference = f"IDATA_{uuid.uuid4().hex}"
                 transaction.metadata_json = json.dumps(
                     {
                         "network": bundle.network,
@@ -655,28 +656,56 @@ async def purchase_data_bundle(
                         "idata_package_id": int(idata_package_id),
                         "idata_provider_cost": idata_provider_cost,
                         "cybercash_profit": cybercash_profit,
-                        "provider_response": provider_receipt,
+                        "provider_error": "Data provider order request failed.",
                     }
                 )
                 db.add(transaction)
                 await db.commit()
                 raise HTTPException(
                     status_code=status.HTTP_502_BAD_GATEWAY,
-                    detail="The provider couldn't confirm this data order. Your wallet has been refunded. Please try again later.",
-                )
-        else:
-            # Call provider API (simulated MoMo fallback).
-            provider_response = await momo_service.initiate_data_bundle_payment(
-                phone_number=phone,
-                amount=float(amount),
-                currency=bundle.currency,
-                network_provider=bundle.network,
-                user_id=current_user.id,
+                    detail="We couldn't submit this data order. Your wallet has been refunded. Please try again shortly.",
+                ) from exc
+
+        provider_status = str(provider_response.get("status", "") or "").strip().lower()
+        provider_receipt = idata_service.order_receipt(provider_response)
+        success_statuses = {"success", "successful", "completed", "ok"}
+        pending_statuses = {"pending", "processing", "queued", "ordered", "submitted", "received"}
+        for key in ("transaction_id", "order_id", "reference", "id"):
+            value = provider_response.get(key) if isinstance(provider_response, dict) else None
+            if value:
+                provider_ref = str(value)
+                break
+        if provider_status in success_statuses and not provider_ref:
+            provider_status = "pending"
+            provider_receipt["status"] = "pending"
+        if not provider_ref and provider_status not in pending_statuses:
+            provider_ref = f"IDATA_{uuid.uuid4().hex}"
+
+        if provider_status not in success_statuses | pending_statuses:
+            wallet.balance = Decimal(str(wallet.balance or 0)) + amount
+            db.add(wallet)
+            transaction.status = "failed"
+            transaction.provider_reference = provider_ref
+            transaction.metadata_json = json.dumps(
+                {
+                    "network": bundle.network,
+                    "bundle_code": bundle.bundle_code,
+                    "phone": phone,
+                    "bundle_catalog_id": bundle.id,
+                    "provider": provider,
+                    "idata_network": idata_network,
+                    "idata_package_id": int(idata_package_id),
+                    "idata_provider_cost": idata_provider_cost,
+                    "cybercash_profit": cybercash_profit,
+                    "provider_response": provider_receipt,
+                }
             )
-
-            provider_status = (provider_response.get("status") or "").lower()
-            provider_ref = provider_response.get("processor_transaction_id") or f"MOMO_{uuid.uuid4().hex}"
-
+            db.add(transaction)
+            await db.commit()
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail="The provider couldn't confirm this data order. Your wallet has been refunded. Please try again later.",
+            )
         # Confirm and finalize transaction.
         transaction.provider_reference = provider_ref
         transaction.metadata_json = json.dumps(
@@ -686,24 +715,22 @@ async def purchase_data_bundle(
                 "phone": phone,
                 "bundle_catalog_id": bundle.id,
                 "provider": provider,
-                "idata_network": idata_network if provider == "idata" else None,
-                "idata_package_id": int(idata_package_id) if idata_package_id is not None else None,
-                "idata_provider_cost": idata_provider_cost if provider == "idata" else None,
-                "cybercash_profit": cybercash_profit if provider == "idata" else None,
-                "provider_response": idata_service.order_receipt(provider_response) if provider == "idata" else provider_response,
+                "idata_network": idata_network,
+                "idata_package_id": int(idata_package_id),
+                "idata_provider_cost": idata_provider_cost,
+                "cybercash_profit": cybercash_profit,
+                "provider_response": idata_service.order_receipt(provider_response),
             }
         )
 
-        if (provider == "idata" and provider_status in {"success", "successful", "completed", "ok"}) or (
-            provider != "idata" and provider_status in {"successful", "success", "completed", "ok"}
-        ):
+        if provider_status in {"success", "successful", "completed", "ok"}:
             transaction.status = "completed"
             await db.commit()
             await db.refresh(transaction)
 
             return _user_transaction_response(transaction)
 
-        if provider == "idata" and provider_status in {"pending", "processing", "queued", "ordered", "submitted", "received"}:
+        if provider_status in {"pending", "processing", "queued", "ordered", "submitted", "received"}:
             transaction.status = "pending"
             await db.commit()
             await db.refresh(transaction)
@@ -715,19 +742,5 @@ async def purchase_data_bundle(
             )
             return _user_transaction_response(transaction)
 
-        # Provider failure -> refund wallet and persist failed transaction.
-        wallet.balance = Decimal(str(wallet.balance or 0)) + amount
-        db.add(wallet)
-        transaction.status = "failed"
-        db.add(transaction)
-        await db.commit()
-        raise HTTPException(
-            status_code=status.HTTP_502_BAD_GATEWAY,
-            detail=(
-                "The data provider couldn't confirm this order. Your wallet has been refunded. Please try again later."
-                if provider == "idata"
-                else str(provider_response.get("message") or "Data bundle provider request failed.")
-            ),
-        )
     finally:
         await db.close()
