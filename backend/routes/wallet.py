@@ -530,12 +530,18 @@ async def transfer_funds(
                 detail=f"Insufficient balance in {ALLOWED_SOURCE_BALANCES[source_balance_key]}.",
             )
 
+        active_agent = None
         if is_agent_withdraw:
             agent_result = await db.execute(
-                select(Agent).filter(Agent.user_id == recipient_user.id, Agent.status == "active")
+                select(Agent)
+                .filter(Agent.user_id == recipient_user.id, Agent.status == "active")
+                .with_for_update()
             )
             active_agent = agent_result.scalars().first()
-            if not active_agent:
+            recipient_is_active = bool(recipient_user.is_active) and (
+                str(recipient_user.status or "").strip().lower() == "active"
+            )
+            if not recipient_is_active or not active_agent:
                 raise HTTPException(
                     status_code=status.HTTP_400_BAD_REQUEST,
                     detail="Recipient is not an active registered agent.",
@@ -552,9 +558,13 @@ async def transfer_funds(
         recipient_before_balance = Decimal(str(recipient_wallet.balance))
 
         setattr(sender_wallet, source_balance_key, sender_source_balance - required_amount)
-        recipient_wallet.balance += requested_amount
+        if is_agent_withdraw:
+            active_agent.float_balance = Decimal(str(active_agent.float_balance or 0)) + requested_amount
+        else:
+            recipient_wallet.balance += requested_amount
         sender_wallet.version += 1
-        recipient_wallet.version += 1
+        if not is_agent_withdraw:
+            recipient_wallet.version += 1
 
         sender_transaction = Transaction(
             user_id=current_user.id,
@@ -575,6 +585,7 @@ async def transfer_funds(
                     "sender_name": str(current_user.full_name or "").strip(),
                     "source_balance": source_balance_key,
                     "recipient_must_be_agent": is_agent_withdraw,
+                    "destination_account": "agent_float" if is_agent_withdraw else "wallet_balance",
                     "transfer_kind": "withdraw_to_agent" if is_agent_withdraw else "wallet_transfer",
                     "transferred_amount": requested_amount,
                     "transfer_fee": transfer_fee,
@@ -601,6 +612,7 @@ async def transfer_funds(
         recipient_transaction = Transaction(
             user_id=recipient_user.id,
             wallet_id=recipient_wallet.id,
+            agent_id=active_agent.id if is_agent_withdraw else None,
             type=TransactionType.TRANSFER,
             entry_type="credit",
             amount=requested_amount,
@@ -616,6 +628,7 @@ async def transfer_funds(
                     "recipient_name": str(recipient_user.full_name or "").strip(),
                     "source_balance": source_balance_key,
                     "transfer_kind": "withdraw_to_agent" if is_agent_withdraw else "wallet_transfer",
+                    "destination_account": "agent_float" if is_agent_withdraw else "wallet_balance",
                     "transferred_amount": requested_amount,
                     # The receiver gets the requested amount; only the sender pays the fee.
                     "transfer_fee": Decimal("0.00"),
@@ -679,10 +692,16 @@ async def transfer_funds(
         sender_identifier = current_user.momo_number or current_user.phone_number or f"user:{current_user.id}"
         recipient_identifier = recipient_user.momo_number or recipient_user.phone_number or f"user:{recipient_user.id}"
 
-        ledger_entries_data = [
-            {"account_name": "Customer Wallets (Liability)", "debit": float(required_amount), "credit": 0.0},
-            {"account_name": "Customer Wallets (Liability)", "debit": 0.0, "credit": float(requested_amount)},
-        ]
+        if is_agent_withdraw:
+            ledger_entries_data = [
+                {"account_name": "Customer Wallets (Liability)", "debit": float(required_amount), "credit": 0.0},
+                {"account_name": "Agent Float (Liability)", "debit": 0.0, "credit": float(requested_amount)},
+            ]
+        else:
+            ledger_entries_data = [
+                {"account_name": "Customer Wallets (Liability)", "debit": float(required_amount), "credit": 0.0},
+                {"account_name": "Customer Wallets (Liability)", "debit": 0.0, "credit": float(requested_amount)},
+            ]
         if transfer_fee > 0:
             ledger_entries_data.append(
                 {"account_name": "Revenue - Transaction Fees", "debit": 0.0, "credit": float(transfer_fee)}
@@ -704,11 +723,12 @@ async def transfer_funds(
             outbox_ids=[int(sender_email_job.id), int(recipient_email_job.id)],
         )
 
-        await loan_service.run_loan_maintenance_for_user(
-            db=db,
-            user_id=recipient_user.id,
-            allow_auto_deduction=True,
-        )
+        if not is_agent_withdraw:
+            await loan_service.run_loan_maintenance_for_user(
+                db=db,
+                user_id=recipient_user.id,
+                allow_auto_deduction=True,
+            )
         
         # Log audit entries for sender and recipient
         sender_after_balance = Decimal(str(sender_wallet.balance))
@@ -735,25 +755,49 @@ async def transfer_funds(
             ),
         )
         
-        await log_wallet_audit(
-            db,
-            user_id=recipient_user.id,
-            action="TRANSFER_RECEIVED",
-            transaction_id=recipient_transaction.id,
-            before_balance=recipient_before_balance,
-            after_balance=recipient_after_balance,
-            amount_changed=requested_amount,
-            description=f"Transfer received from {sender_identifier}: {requested_amount} GHS",
-            metadata_json=json.dumps(
-                {
-                    "sender_id": current_user.id,
-                    "sender_identifier": sender_identifier,
-                    "transferred_amount": requested_amount,
-                    "transfer_reference": f"TRX-{int(sender_transaction.id)}",
-                },
-                default=str,
-            ),
-        )
+        if is_agent_withdraw:
+            await log_wallet_audit(
+                db,
+                user_id=recipient_user.id,
+                action="AGENT_FLOAT_CREDITED",
+                resource_type="agent_float",
+                resource_id=active_agent.id,
+                transaction_id=recipient_transaction.id,
+                before_balance=Decimal(str(active_agent.float_balance)) - requested_amount,
+                after_balance=Decimal(str(active_agent.float_balance)),
+                amount_changed=requested_amount,
+                description=f"Agent float funded from {sender_identifier}: {requested_amount} GHS",
+                metadata_json=json.dumps(
+                    {
+                        "sender_id": current_user.id,
+                        "sender_identifier": sender_identifier,
+                        "transferred_amount": requested_amount,
+                        "transfer_reference": f"TRX-{int(sender_transaction.id)}",
+                        "destination_account": "agent_float",
+                    },
+                    default=str,
+                ),
+            )
+        else:
+            await log_wallet_audit(
+                db,
+                user_id=recipient_user.id,
+                action="TRANSFER_RECEIVED",
+                transaction_id=recipient_transaction.id,
+                before_balance=recipient_before_balance,
+                after_balance=recipient_after_balance,
+                amount_changed=requested_amount,
+                description=f"Transfer received from {sender_identifier}: {requested_amount} GHS",
+                metadata_json=json.dumps(
+                    {
+                        "sender_id": current_user.id,
+                        "sender_identifier": sender_identifier,
+                        "transferred_amount": requested_amount,
+                        "transfer_reference": f"TRX-{int(sender_transaction.id)}",
+                    },
+                    default=str,
+                ),
+            )
         
         await db.commit()
         await db.refresh(sender_wallet)

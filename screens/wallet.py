@@ -518,14 +518,14 @@ KV = """
                                         halign: "right"
 
                                 MDLabel:
-                                    text: "Send funds to an active agent number. We add a 1% fee and show the total before you confirm."
+                                    text: "Your amount goes to an active agent's float for cash payout. The 1% fee and total are shown before you confirm."
                                     theme_text_color: "Custom"
                                     text_color: TEXT_SUB
                                     font_size: sp(12 * root.text_scale)
                                     adaptive_height: True
 
                                 MDLabel:
-                                    text: "Tip: Use the agent's registered 10-digit MoMo number."
+                                    text: "Use the agent's registered MoMo number and confirm the cash handover with them."
                                     theme_text_color: "Custom"
                                     text_color: TEXT_SUB
                                     font_size: sp(11.5 * root.text_scale)
@@ -1520,7 +1520,9 @@ class WalletScreen(ActionScreen):
             return "Insufficient wallet balance for this withdrawal. Amount + 1% fee must be available."
         if "cannot transfer funds to yourself" in normalized:
             return "Please enter a different agent number. You cannot withdraw to your own number."
-        return message or "Withdrawal failed. Please try again."
+        if "frozen" in normalized or "cannot receive funds" in normalized:
+            return "This account cannot receive funds right now. Please use another active agent."
+        return "We couldn't complete this withdrawal. Check the number and balance, then try again."
 
     def transfer_funds(self):
         if self.transfer_busy:
@@ -1598,7 +1600,7 @@ class WalletScreen(ActionScreen):
             charged_fee = float(payload.get("transfer_fee", estimated_fee) or 0.0)
             total_debited = float(payload.get("total_debited", estimated_total) or 0.0)
             message = (
-                f"Withdrawal successful to {recipient}.\n"
+                f"Withdrawal sent to active agent {recipient}. The agent's float has been credited.\n"
                 f"Amount: GHS {amount:,.2f}\n"
                 f"Fee (1%): GHS {charged_fee:,.2f}\n"
                 f"Total debited: GHS {total_debited:,.2f}"

@@ -66,6 +66,11 @@ def _wallet_available_delta(transaction: Transaction) -> Decimal:
     tx_type = _normalized_transaction_type(transaction.type)
     entry_type = str(getattr(transaction, "entry_type", "") or "").strip().lower()
 
+    # Agent float receipts are recorded against the agent's user for history,
+    # but their funds do not enter the agent's personal wallet balance.
+    if str(metadata.get("destination_account", "")).strip().lower() == "agent_float":
+        return Decimal("0.00")
+
     if tx_type == TransactionType.TRANSFER:
         direction = str(metadata.get("direction", "") or "").strip().lower()
         if direction == "receive":
@@ -120,6 +125,8 @@ async def log_wallet_audit(
     *,
     user_id: int,
     action: str,
+    resource_type: str = "wallet",
+    resource_id: Optional[int] = None,
     transaction_id: Optional[int] = None,
     before_balance: Optional[Decimal] = None,
     after_balance: Optional[Decimal] = None,
@@ -134,7 +141,8 @@ async def log_wallet_audit(
         user_id=user_id,
         action=action,
         transaction_id=transaction_id,
-        resource_type="wallet",
+        resource_type=resource_type,
+        resource_id=resource_id,
         before_balance=float(before_balance) if before_balance is not None else None,
         after_balance=float(after_balance) if after_balance is not None else None,
         amount_changed=float(amount_changed) if amount_changed is not None else None,
