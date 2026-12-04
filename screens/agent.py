@@ -1429,6 +1429,7 @@ class AgentScreen(ResponsiveScreen):
 
     def _load_transactions_worker(self, token: str):
         headers = {"Authorization": f"Bearer {token}"}
+        http = requests.Session()
         structure_payload = {}
         history_payload = []
         recovery_payload = []
@@ -1436,7 +1437,7 @@ class AgentScreen(ResponsiveScreen):
         error_text = ""
 
         try:
-            agent_resp = requests.get(f"{API_URL}/agents/me", headers=headers, timeout=12)
+            agent_resp = http.get(f"{API_URL}/agents/me", headers=headers, timeout=12)
             agent_json = agent_resp.json() if agent_resp.content else {}
             if agent_resp.status_code < 400 and isinstance(agent_json, dict):
                 agent_payload = agent_json
@@ -1451,7 +1452,7 @@ class AgentScreen(ResponsiveScreen):
                 error_text = sanitize_backend_message(exc, fallback="Agent profile sync unavailable.")
 
         try:
-            summary_resp = requests.get(f"{API_URL}/agent-transactions/me/wallet-structure", headers=headers, timeout=12)
+            summary_resp = http.get(f"{API_URL}/agent-transactions/me/wallet-structure", headers=headers, timeout=12)
             summary_json = summary_resp.json() if summary_resp.content else {}
             if summary_resp.status_code < 400 and isinstance(summary_json, dict):
                 structure_payload = summary_json
@@ -1461,7 +1462,7 @@ class AgentScreen(ResponsiveScreen):
             error_text = sanitize_backend_message(exc, fallback="Summary sync unavailable.")
 
         try:
-            history_resp = requests.get(f"{API_URL}/agent-transactions/me/history", headers=headers, timeout=12)
+            history_resp = http.get(f"{API_URL}/agent-transactions/me/history", headers=headers, timeout=12)
             history_json = history_resp.json() if history_resp.content else []
             if history_resp.status_code < 400 and isinstance(history_json, list):
                 history_payload = history_json
@@ -1472,13 +1473,14 @@ class AgentScreen(ResponsiveScreen):
                 error_text = sanitize_backend_message(exc, fallback="History sync unavailable.")
 
         try:
-            rec_resp = requests.get(f"{API_URL}/agent-transactions/me/recovery-candidates", headers=headers, timeout=12)
+            rec_resp = http.get(f"{API_URL}/agent-transactions/me/recovery-candidates", headers=headers, timeout=12)
             rec_json = rec_resp.json() if rec_resp.content else []
             if rec_resp.status_code < 400 and isinstance(rec_json, list):
                 recovery_payload = rec_json
         except Exception:
             recovery_payload = []
 
+        http.close()
         Clock.schedule_once(
             lambda _dt: self._apply_agent_data(
                 structure_payload=structure_payload,
@@ -2411,3 +2413,4 @@ class AgentScreen(ResponsiveScreen):
 
 
 Builder.load_string(KV)
+

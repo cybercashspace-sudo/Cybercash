@@ -149,7 +149,8 @@ class APIClient:
             status=2,
             backoff_factor=0.6,
             status_forcelist=RETRY_STATUS_CODES,
-            allowed_methods=frozenset({"GET", "POST", "PUT", "PATCH"}),
+            # Avoid replaying writes after timeouts; the server may have committed them.
+            allowed_methods=frozenset({"GET", "HEAD", "OPTIONS"}),
             raise_on_status=False,
         )
         adapter = HTTPAdapter(max_retries=retry)
@@ -233,3 +234,4 @@ class APIClient:
 
 
 api_client = APIClient()
+

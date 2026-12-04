@@ -429,7 +429,7 @@ KV = """
                                     adaptive_height: True
 
                                 MDLabel:
-                                    text: "To agent • 1% fee"
+                                    text: "To agent â€¢ 1% fee"
                                     theme_text_color: "Custom"
                                     text_color: 0.78, 0.93, 0.77, 1
                                     font_name: FONT_SEMI
@@ -996,6 +996,7 @@ class DashboardScreen(MDScreen):
 
     def _load_dashboard_worker(self, token: str):
         headers = {"Authorization": f"Bearer {token}"}
+        http = requests.Session()
         wallet_data = {}
         tx_rows = []
         greeting_name = ""
@@ -1005,7 +1006,7 @@ class DashboardScreen(MDScreen):
         user_is_agent = False
 
         try:
-            me_resp = requests.get(f"{API_URL}/auth/me", headers=headers, timeout=10)
+            me_resp = http.get(f"{API_URL}/auth/me", headers=headers, timeout=10)
             me_payload = me_resp.json() if me_resp.content else {}
             if me_resp.status_code < 400 and isinstance(me_payload, dict):
                 first_name = str(me_payload.get("first_name", "") or "").strip()
@@ -1019,7 +1020,7 @@ class DashboardScreen(MDScreen):
             greeting_name = ""
 
         try:
-            agent_resp = requests.get(f"{API_URL}/agents/me", headers=headers, timeout=10)
+            agent_resp = http.get(f"{API_URL}/agents/me", headers=headers, timeout=10)
             agent_payload = agent_resp.json() if agent_resp.content else {}
             if agent_resp.status_code < 400 and isinstance(agent_payload, dict):
                 agent_status = str(agent_payload.get("status", "") or "").strip().lower()
@@ -1039,7 +1040,7 @@ class DashboardScreen(MDScreen):
             agent_status = "active"
 
         try:
-            wallet_resp = requests.get(f"{API_URL}/wallet/me", headers=headers, timeout=10)
+            wallet_resp = http.get(f"{API_URL}/wallet/me", headers=headers, timeout=10)
             wallet_payload = wallet_resp.json() if wallet_resp.content else {}
             if wallet_resp.status_code < 400 and isinstance(wallet_payload, dict):
                 wallet_data = wallet_payload
@@ -1050,7 +1051,7 @@ class DashboardScreen(MDScreen):
             error_text = "Connection issue. Check internet and try again."
 
         try:
-            tx_resp = requests.get(f"{API_URL}/wallet/transactions/me?limit=8", headers=headers, timeout=10)
+            tx_resp = http.get(f"{API_URL}/wallet/transactions/me?limit=8", headers=headers, timeout=10)
             tx_payload = tx_resp.json() if tx_resp.content else []
             if tx_resp.status_code < 400 and isinstance(tx_payload, list):
                 tx_rows = tx_payload
@@ -1061,6 +1062,7 @@ class DashboardScreen(MDScreen):
             if not error_text:
                 error_text = "Unable to load activity right now."
 
+        http.close()
         Clock.schedule_once(
             lambda _dt: self._apply_dashboard_data(
                 wallet_data=wallet_data,
@@ -1675,3 +1677,4 @@ class DashboardScreen(MDScreen):
 
 
 Builder.load_string(KV)
+

@@ -1418,6 +1418,7 @@ class HomeScreen(ResponsiveScreen):
 
     def _load_home_worker(self, token: str) -> None:
         headers = {"Authorization": f"Bearer {token}"}
+        http = requests.Session()
         greeting_name = ""
         balance = None
         recent_rows = []
@@ -1426,7 +1427,7 @@ class HomeScreen(ResponsiveScreen):
         reset_token = False
 
         try:
-            me_resp = requests.get(f"{API_URL}/auth/me", headers=headers, timeout=10)
+            me_resp = http.get(f"{API_URL}/auth/me", headers=headers, timeout=10)
             me_payload = me_resp.json() if me_resp.content else {}
             if me_resp.status_code in {401, 403}:
                 reset_token = True
@@ -1437,7 +1438,7 @@ class HomeScreen(ResponsiveScreen):
 
         if not reset_token:
             try:
-                wallet_resp = requests.get(f"{API_URL}/wallet/me", headers=headers, timeout=10)
+                wallet_resp = http.get(f"{API_URL}/wallet/me", headers=headers, timeout=10)
                 wallet_payload = wallet_resp.json() if wallet_resp.content else {}
                 if wallet_resp.status_code in {401, 403}:
                     reset_token = True
@@ -1450,7 +1451,7 @@ class HomeScreen(ResponsiveScreen):
 
         if not reset_token:
             try:
-                tx_resp = requests.get(f"{API_URL}/wallet/transactions/me?limit=2", headers=headers, timeout=10)
+                tx_resp = http.get(f"{API_URL}/wallet/transactions/me?limit=2", headers=headers, timeout=10)
                 tx_payload = tx_resp.json() if tx_resp.content else []
                 if tx_resp.status_code in {401, 403}:
                     reset_token = True
@@ -1462,7 +1463,7 @@ class HomeScreen(ResponsiveScreen):
 
         if not reset_token:
             try:
-                agent_resp = requests.get(f"{API_URL}/agents/me", headers=headers, timeout=10)
+                agent_resp = http.get(f"{API_URL}/agents/me", headers=headers, timeout=10)
                 agent_payload = agent_resp.json() if agent_resp.content else {}
                 if agent_resp.status_code in {401, 403}:
                     reset_token = True
@@ -1472,6 +1473,7 @@ class HomeScreen(ResponsiveScreen):
             except Exception:
                 is_agent_active = False
 
+        http.close()
         Clock.schedule_once(
             lambda _dt: self._apply_home_data(
                 greeting_name=greeting_name,
@@ -1841,3 +1843,4 @@ class MoreActionsContent(MDBoxLayout):
             self.controller.handle_more_action(str(screen_name or ""))
 
 Builder.load_string(KV)
+
