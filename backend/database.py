@@ -1,4 +1,5 @@
 import os
+import re
 from sqlalchemy.ext.asyncio import create_async_engine, AsyncSession, async_sessionmaker
 from sqlalchemy import create_engine
 from sqlalchemy.orm import DeclarativeBase, sessionmaker
@@ -17,8 +18,12 @@ def _normalize_database_url(url: str, *, asynchronous: bool) -> str:
     if value.startswith("postgres://"):
         value = "postgresql://" + value[len("postgres://"):]
 
-    if asynchronous and value.startswith("postgresql://"):
-        return "postgresql+asyncpg://" + value[len("postgresql://"):]
+    if asynchronous:
+        if value.startswith("postgresql://"):
+            value = "postgresql+asyncpg://" + value[len("postgresql://"):]
+        # libpq clients (psycopg2/psql) use sslmode; asyncpg expects ssl.
+        value = re.sub(r"([?&])sslmode=", r"\1ssl=", value, count=1)
+        return value
     if not asynchronous and value.startswith("postgresql+asyncpg://"):
         return "postgresql+psycopg2://" + value[len("postgresql+asyncpg://"):]
     if not asynchronous and value.startswith("postgresql://"):
@@ -87,3 +92,4 @@ async def init_db():
     async with async_engine.begin() as conn:
         # Creates all tables if not exist
         await conn.run_sync(Base.metadata.create_all)
+
