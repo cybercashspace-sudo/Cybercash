@@ -11,7 +11,6 @@ from core.environment import (
     _is_mobile_platform,
     load_runtime_environment,
     resolve_api_base_url,
-    resolve_api_urls as resolve_environment_api_urls,
     resolve_environment,
 )
 from core.session import session
@@ -88,31 +87,14 @@ def resolve_api_url() -> str:
 
 
 def resolve_api_urls() -> list[str]:
-    urls: list[str] = []
-    seen: set[str] = set()
-    primary = resolve_api_url()
+    """Use only the configured backend for the active app environment.
 
-    def _append(value: str | None) -> None:
-        normalized = _normalize_api_url(value)
-        if not normalized or normalized in seen:
-            return
-        seen.add(normalized)
-        urls.append(normalized)
-
-    _append(primary)
-    try:
-        primary_host = (urlsplit(primary).hostname or "").lower()
-    except ValueError:
-        primary_host = ""
-    if primary_host in {"localhost", "127.0.0.1", "::1"} and not _is_mobile_platform():
-        return urls
-    for value in (
-        "https://cybercash.space",
-        "https://www.cybercash.space",
-        "https://cyber-cash.onrender.com",
-    ):
-        _append(value)
-    return urls
+    Automatic legacy-domain fallback multiplied mobile request timeouts and
+    could route an authenticated user to an old backend with different data.
+    Operators can change the configured URL when migrating the service.
+    """
+    primary = _normalize_api_url(resolve_api_url())
+    return [primary] if primary else []
 
 
 def _is_payment_reference_path(path: str) -> bool:
