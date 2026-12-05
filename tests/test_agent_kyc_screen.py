@@ -21,7 +21,10 @@ def test_agent_kyc_screen_has_back_button_four_agent_nav_and_document_uploads():
     assert 'root.choose_photo("selfie")' in layout
     assert 'root.submit_kyc()' in layout
     assert 'refresh_callback: root.pull_to_refresh' in layout
-    assert "def pull_to_refresh(self):" in source
+    assert "def pull_to_refresh(self):" not in source
+    assert "form_locked = BooleanProperty(False)" in source
+    assert "submitting = BooleanProperty(False)" in source
+    assert "disabled: root.form_locked or root.submitting" in layout
     assert "failover=False" in source
 
 
@@ -389,3 +392,31 @@ def test_kyc_pull_refresh_accepts_shared_completion_callback():
 
     PullToRefreshMixin._finish_pull_refresh(screen)
     assert completed == [True]
+
+def test_kyc_form_locks_only_for_pending_or_approved_status():
+    from features.agent.agent_kyc import AgentKycScreen
+
+    expected_locked = {
+        "not_submitted": False,
+        "rejected": False,
+        "kyc_failed": False,
+        "pending_admin_review": True,
+        "approved": True,
+    }
+    for status, locked in expected_locked.items():
+        class _Harness:
+            loading = True
+            submitting = False
+            form_locked = False
+            can_submit = False
+            kyc_status = "loading"
+            status_text = ""
+            manager = None
+            _screen_active = True
+            _show_message = lambda *_args: None
+
+        harness = _Harness()
+        AgentKycScreen._apply_status(harness, {"ok": True, "data": {"kyc_status": status}})
+        assert harness.form_locked is locked
+        assert harness.can_submit is (not locked)
+\n
