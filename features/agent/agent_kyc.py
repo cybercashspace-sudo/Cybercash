@@ -133,6 +133,12 @@ class AgentKycScreen(ResponsiveScreen):
             "kyc_failed": "Your documents need attention. Review the details and submit again.",
         }
         self.status_text = labels.get(self.kyc_status, "Your Agent verification status is being checked.")
+        notification_status = str(payload.get("notification_status") or "").strip().lower()
+        if self.kyc_status == "pending_admin_review":
+            if notification_status == "sent":
+                self.status_text += " The review email was accepted by our email provider."
+            elif notification_status in {"pending", "sending"}:
+                self.status_text += " The review email is queued and will retry automatically if delivery is delayed."
 
     def _is_submit_allowed(self):
         return bool(self.can_submit)
@@ -348,10 +354,13 @@ class AgentKycScreen(ResponsiveScreen):
             if field is not None:
                 field.text = ""
         self.consent_accepted = False
-        if payload.get("notification_sent"):
-            message = "Your information was encrypted and added to the review queue. The approval team was notified by email; your ID number and photos were not attached."
+        notification_status = str(payload.get("notification_status") or "").strip().lower()
+        if notification_status == "sent" or payload.get("notification_sent"):
+            message = "Your documents are encrypted and in the Admin review queue. The review email was accepted by our email provider. Your ID number and photos are not attached."
+        elif notification_status in {"queued", "pending", "sending"} or payload.get("notification_queued"):
+            message = "Your documents are encrypted and in the Admin review queue. A notification email is queued for the review team. Refresh this screen to check delivery status. Your ID number and photos are not attached."
         else:
-            message = "Your information was encrypted and added to the review queue, but the approval email could not be sent. Your application remains available in the Admin Dashboard. Please try again later if the team has not contacted you."
+            message = "Your documents are encrypted and in the Admin review queue. The email notice is still being retried; refresh this screen for its latest status. Your ID number and photos are not attached."
         self._show_message("Identity submitted", message)
 
     def _show_message(self, title, message):

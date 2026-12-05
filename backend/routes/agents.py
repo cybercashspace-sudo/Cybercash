@@ -773,10 +773,20 @@ async def get_my_agent_kyc_status(
                 kyc_status = "approved"
             else:
                 kyc_status = "not_submitted"
+        notification = None
+        if profile:
+            notification_result = await db.execute(
+                select(AgentKycEmailOutbox)
+                .where(AgentKycEmailOutbox.profile_id == profile.id)
+                .order_by(AgentKycEmailOutbox.id.desc())
+                .limit(1)
+            )
+            notification = notification_result.scalars().first()
         return {
             "agent_id": agent.id,
             "agent_status": agent.status,
             "kyc_status": kyc_status,
+            "notification_status": notification.status if notification else None,
             "submitted_at": profile.created_at.isoformat() if profile and profile.created_at else None,
         }
     finally:
@@ -850,7 +860,7 @@ async def submit_agent_kyc(
             user_id=current_user.id,
             profile_id=profile.id,
             event_kind="review_requested",
-            idempotency_key=f"agent-kyc-review-{profile.id}",
+            idempotency_key=f"agent-kyc-review-{profile.id}-{uuid.uuid4().hex}",
         )
         db.add(outbox)
         await db.commit()

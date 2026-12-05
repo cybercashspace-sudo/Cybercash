@@ -682,7 +682,7 @@ class TransactionEngine:
             risk_score += 20
         if tx_type in {TransactionType.BTC_WITHDRAW, TransactionType.CARD_SPEND, TransactionType.AGENT_WITHDRAWAL}:
             risk_score += 15
-        if metadata.get("channel", "").upper() == "USSD" and amount > 1000:
+        if str(metadata.get("channel") or "").strip().upper() == "USSD" and amount > 1000:
             risk_score += 15
 
         if agent_id and risk_score >= 60:

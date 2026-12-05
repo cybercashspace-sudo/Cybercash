@@ -188,6 +188,24 @@ def test_user_create_investment_stores_fixed_risk_free_projection(client, db_ses
         verify_db.close()
 
 
+def test_user_can_invest_when_optional_channel_is_omitted(client, db_session):
+    user_id = _create_user_and_wallet(db_session, "invest_missing_channel@test.com", balance=100.0)
+    db_session.close()
+    payload = _build_create_payload(amount=50.0, duration_days=30)
+    payload.pop("channel", None)
+
+    response = _post_investment(client, json=payload, headers=_auth_headers(user_id))
+
+    assert response.status_code == 201, response.text
+    verify_db = SessionLocal()
+    try:
+        wallet = verify_db.query(Wallet).filter(Wallet.user_id == user_id).one()
+        assert wallet.balance == 50.0
+        assert wallet.investment_balance == 50.0
+    finally:
+        verify_db.close()
+
+
 def test_user_can_invest_their_full_available_wallet_balance(client, db_session):
     user_id = _create_user_and_wallet(db_session, "invest_exact_balance@test.com", balance=100.0)
     db_session.close()

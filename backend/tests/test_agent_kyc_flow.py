@@ -86,6 +86,9 @@ def test_agent_kyc_upload_is_encrypted_and_admin_only(client, db_session, monkey
     assert response.status_code == 200, response.text
     assert response.json()["kyc_status"] == "pending_admin_review"
     assert response.json()["notification_status"] == "queued"
+    refreshed_status = client.get("/agents/me/kyc", headers=_headers(user.email))
+    assert refreshed_status.status_code == 200
+    assert refreshed_status.json()["notification_status"] == "pending"
     assert response.json()["notification_queued"] is True
     assert response.json()["notification_sent"] is False
     assert len(scheduled) == 1
@@ -105,6 +108,47 @@ def test_agent_kyc_upload_is_encrypted_and_admin_only(client, db_session, monkey
 
     assert client.get("/admin/agents/kyc-pending", headers=_headers(user.email)).status_code == 403
 
+
+
+def test_rejected_agent_kyc_can_be_resubmitted_without_duplicate_key_conflict(client, db_session, monkeypatch):
+    from backend.routes import agents as agent_routes
+
+    user, agent = _create_paid_agent(db_session, user_id=8831, email="kyc-resubmit@example.com")
+    monkeypatch.setattr(agent_routes, "schedule_agent_kyc_email_delivery", lambda _outbox_id: None)
+    files = {
+        "ghana_card_front": ("front.jpg", _jpeg_bytes((20, 60, 110)), "image/jpeg"),
+        "ghana_card_back": ("back.jpg", _jpeg_bytes((30, 70, 120)), "image/jpeg"),
+        "selfie_with_id": ("selfie.jpg", _jpeg_bytes((40, 80, 130)), "image/jpeg"),
+    }
+    form = {
+        "full_name": "KYC Applicant",
+        "date_of_birth": "1990-01-02",
+        "ghana_card_number": "GHA-123456789-0",
+        "consent": "true",
+    }
+    first = client.post("/agents/me/kyc/submit", headers=_headers(user.email), data=form, files=files)
+    assert first.status_code == 200, first.text
+
+    db_session.expire_all()
+    profile = db_session.query(AgentProfile).filter_by(user_id=user.id).one()
+    agent = db_session.query(Agent).filter_by(id=agent.id).one()
+    profile.kyc_status = "rejected"
+    agent.status = "pending_kyc"
+    db_session.commit()
+
+    second = client.post("/agents/me/kyc/submit", headers=_headers(user.email), data=form, files=files)
+    assert second.status_code == 200, second.text
+    assert second.json()["notification_status"] == "queued"
+
+    outboxes = db_session.query(AgentKycEmailOutbox).filter_by(
+        agent_id=agent.id, event_kind="review_requested"
+    ).order_by(AgentKycEmailOutbox.id).all()
+    assert len(outboxes) == 2
+    assert outboxes[0].idempotency_key != outboxes[1].idempotency_key
+    refreshed_status = client.get("/agents/me/kyc", headers=_headers(user.email))
+    assert refreshed_status.status_code == 200
+    assert refreshed_status.json()["kyc_status"] == "pending_admin_review"
+    assert refreshed_status.json()["notification_status"] == "pending"
 
 
 def test_agent_kyc_review_email_retries_provider_failure(client, db_session, monkeypatch):
