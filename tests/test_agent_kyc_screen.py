@@ -361,3 +361,31 @@ def test_kyc_screen_copy_and_status_are_not_gated_by_agent_registration():
     )
     assert screen.can_submit is True
     assert "Agent enrollment is optional" in screen.status_text
+
+def test_kyc_pull_refresh_accepts_shared_completion_callback():
+    from core.pull_refresh import PullToRefreshMixin
+    from features.agent.agent_kyc import AgentKycScreen
+
+    assert AgentKycScreen.pull_to_refresh is PullToRefreshMixin.pull_to_refresh
+
+    refreshed = []
+    completed = []
+
+    class _KycRefreshHarness(PullToRefreshMixin):
+        name = "agent_kyc"
+        loading = False
+
+        def __init__(self):
+            self._pull_refresh_busy = False
+            self._pull_refresh_event = None
+            self._pull_refresh_done_callback = None
+
+        def load_kyc_status(self):
+            refreshed.append(True)
+
+    screen = _KycRefreshHarness()
+    screen.pull_to_refresh(lambda: completed.append(True))
+    assert refreshed == [True]
+
+    PullToRefreshMixin._finish_pull_refresh(screen)
+    assert completed == [True]
