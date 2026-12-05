@@ -228,6 +228,18 @@ def _apply_schema_patches(sync_conn) -> None:
             if column not in profile_cols:
                 sync_conn.execute(text(f"ALTER TABLE agent_profiles ADD COLUMN {column} TEXT"))
 
+    # Existing agent KYC outbox rows are retained; allow identity-only users
+    # to use the same durable email queue without creating a fake Agent record.
+    if "agent_kyc_email_outbox" in inspector.get_table_names():
+        outbox_columns = {c["name"]: c for c in inspector.get_columns("agent_kyc_email_outbox")}
+        agent_column = outbox_columns.get("agent_id")
+        if agent_column and not agent_column.get("nullable", True):
+            dialect = getattr(getattr(sync_conn, "dialect", None), "name", "")
+            if dialect == "postgresql":
+                sync_conn.execute(
+                    text("ALTER TABLE agent_kyc_email_outbox ALTER COLUMN agent_id DROP NOT NULL")
+                )
+
     # -------- LOANS PATCH --------
     if "loans" in inspector.get_table_names():
         loan_cols = {c["name"] for c in inspector.get_columns("loans")}

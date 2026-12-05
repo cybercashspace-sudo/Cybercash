@@ -1,0 +1,42 @@
+name: KYC backend regression
+
+on:
+  push:
+    branches:
+      - codex-branded-apk-main
+    paths:
+      - "backend/**"
+      - "features/agent/agent_kyc.py"
+      - "features/agent/agent_kyc.kv"
+      - "screens/admin_agent_approvals.py"
+      - "tests/test_agent_kyc_screen.py"
+      - ".github/workflows/kyc-regression.yml"
+  pull_request:
+    branches:
+      - codex-branded-apk-main
+    paths:
+      - "backend/**"
+      - "features/agent/agent_kyc.py"
+      - "features/agent/agent_kyc.kv"
+      - "screens/admin_agent_approvals.py"
+      - "tests/test_agent_kyc_screen.py"
+      - ".github/workflows/kyc-regression.yml"
+
+jobs:
+  kyc:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+      - name: Install backend runtime and test dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r backend/requirements.txt pytest pytest-asyncio
+      - name: Run KYC backend regression tests
+        env:
+          RUNNING_TESTS: "true"
+        run: python -m pytest -q backend/tests/test_agent_kyc_flow.py

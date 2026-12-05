@@ -79,27 +79,27 @@ async def _deliver_one(outbox_id: int) -> None:
         row = await db.get(AgentKycEmailOutbox, outbox_id)
         if row is None or row.status != "sending":
             return
-        agent = await db.get(Agent, row.agent_id)
+        agent = await db.get(Agent, row.agent_id) if row.agent_id is not None else None
         profile = await db.get(AgentProfile, row.profile_id)
         user = await db.get(User, row.user_id)
-        if agent is None or profile is None or user is None:
+        if profile is None or user is None:
             row.status = "failed"
             row.last_error = "kyc_record_unavailable"
             row.locked_until = None
             await db.commit()
             return
 
-        reference = f"AGENT-KYC-{agent.id}-{profile.id}"
+        reference = f"KYC-{user.id}-{profile.id}"
         if row.event_kind == "review_requested":
             recipients = [KYC_REVIEW_EMAIL]
-            subject = "CyberCash agent identity review requested"
+            subject = "CyberCash identity review requested"
             body = (
-                "<h2>Agent identity review</h2>"
-                "<p>A new Agent identity submission is ready in the CyberCash Admin Dashboard.</p>"
+                "<h2>Identity review</h2>"
+                "<p>A new identity submission is ready in the CyberCash Admin Dashboard.</p>"
                 f"<p>Reference: <strong>{html.escape(reference)}</strong></p>"
                 "<p>Identity details and photos are available only through authenticated admin review.</p>"
             )
-        elif row.event_kind == "approved":
+        elif row.event_kind in {"approved", "rejected"}:
             email = str(user.email or "").strip()
             if not email:
                 row.status = "failed"
@@ -108,13 +108,26 @@ async def _deliver_one(outbox_id: int) -> None:
                 await db.commit()
                 return
             recipients = [email]
-            subject = "Your CyberCash Agent account is approved"
-            body = (
-                "<h2>Your Agent account is approved</h2>"
-                "<p>Your identity review is complete and Agent access is now active.</p>"
-                f"<p>Reference: <strong>{html.escape(reference)}</strong></p>"
-                "<p>You can sign in to CyberCash to continue.</p>"
-            )
+            approved = row.event_kind == "approved"
+            subject = "Your CyberCash identity review is complete"
+            if approved:
+                extra = (
+                    "Agent access is active."
+                    if agent is not None and agent.status == "active"
+                    else "Agent enrollment is separate and may be completed later."
+                )
+                body = (
+                    "<h2>Your identity is approved</h2>"
+                    "<p>Your identity review is complete.</p>"
+                    f"<p>{html.escape(extra)}</p>"
+                    f"<p>Reference: <strong>{html.escape(reference)}</strong></p>"
+                )
+            else:
+                body = (
+                    "<h2>Update needed for your identity submission</h2>"
+                    "<p>Our team could not approve the submitted documents. Please review your details and submit again.</p>"
+                    f"<p>Reference: <strong>{html.escape(reference)}</strong></p>"
+                )
         else:
             row.status = "failed"
             row.last_error = "unsupported_event"

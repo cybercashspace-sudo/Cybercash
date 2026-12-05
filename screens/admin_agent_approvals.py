@@ -32,7 +32,7 @@ KV = """
             height: dp(58 * root.layout_scale)
             padding: [dp(16), dp(8), dp(16), 0]
             MDLabel:
-                text: "Agent onboarding approvals"
+                text: "Identity reviews"
                 font_style: "Title"
                 bold: True
                 theme_text_color: "Custom"
@@ -97,7 +97,7 @@ class AdminAgentApprovalsScreen(ActionScreen):
 
     def __init__(self, **kwargs):
         self._approval_request_generation = 0
-        self._current_review_agent_id = None
+        self._current_review_user_id = None
         super().__init__(**kwargs)
 
     def on_pre_enter(self, *_args):
@@ -111,7 +111,7 @@ class AdminAgentApprovalsScreen(ActionScreen):
         threading.Thread(target=self._pending_worker, daemon=True).start()
 
     def _pending_worker(self):
-        result = self._request("GET", "/admin/agents/kyc-pending", timeout=(4, 18))
+        result = self._request("GET", "/admin/kyc/pending", timeout=(4, 18))
         Clock.schedule_once(lambda _dt, response=result: self._apply_pending(response))
 
     def _apply_pending(self, result):
@@ -125,11 +125,11 @@ class AdminAgentApprovalsScreen(ActionScreen):
             return
         self.summary_text = f"{len(payload)} pending"
         if not payload:
-            container.add_widget(MDLabel(text="No agent identity reviews are waiting.", adaptive_height=True))
+            container.add_widget(MDLabel(text="No identity reviews are waiting.", adaptive_height=True))
             self._set_feedback("All caught up.", "info")
             return
         for request in payload[:100]:
-            agent_id = int(request.get("agent_id") or 0)
+            user_id = int(request.get("user_id") or 0)
             card = MDCard(
                 size_hint_y=None,
                 height=dp(112 * self.layout_scale),
@@ -140,32 +140,32 @@ class AdminAgentApprovalsScreen(ActionScreen):
             )
             row = MDBoxLayout(orientation="horizontal", spacing=dp(10 * self.layout_scale))
             details = MDBoxLayout(orientation="vertical", spacing=dp(4 * self.layout_scale))
-            details.add_widget(MDLabel(text=f"Agent request #{agent_id}", bold=True, adaptive_height=True))
-            details.add_widget(MDLabel(text=f"User #{int(request.get('user_id') or 0)} · Identity pending review", theme_text_color="Secondary", adaptive_height=True))
+            details.add_widget(MDLabel(text=f"Identity review · User #{user_id}", bold=True, adaptive_height=True))
+            details.add_widget(MDLabel(text="Identity submitted · Agent enrollment linked" if request.get("has_agent") else "User identity verification", theme_text_color="Secondary", adaptive_height=True))
             row.add_widget(details)
-            row.add_widget(MDRaisedButton(text="Review", on_release=lambda _btn, aid=agent_id: self.load_review(aid)))
+            row.add_widget(MDRaisedButton(text="Review", on_release=lambda _btn, uid=user_id: self.load_review(uid)))
             card.add_widget(row)
             container.add_widget(card)
         self._set_feedback("Review the submitted details and all three photos before approval.", "info")
 
-    def load_review(self, agent_id: int):
-        if self.loading or agent_id <= 0:
+    def load_review(self, user_id: int):
+        if self.loading or user_id <= 0:
             return
         self.loading = True
-        self._current_review_agent_id = agent_id
-        threading.Thread(target=self._review_worker, args=(agent_id,), daemon=True).start()
+        self._current_review_user_id = user_id
+        threading.Thread(target=self._review_worker, args=(user_id,), daemon=True).start()
 
-    def _review_worker(self, agent_id: int):
-        result = self._request("GET", f"/admin/agents/{agent_id}/kyc-review", timeout=(4, 24))
-        Clock.schedule_once(lambda _dt, response=result, aid=agent_id: self._apply_review(aid, response))
+    def _review_worker(self, user_id: int):
+        result = self._request("GET", f"/admin/kyc/{user_id}/review", timeout=(4, 24))
+        Clock.schedule_once(lambda _dt, response=result, uid=user_id: self._apply_review(uid, response))
 
-    def _apply_review(self, agent_id: int, result):
+    def _apply_review(self, user_id: int, result):
         self.loading = False
         ok, payload = result
         if not ok or not isinstance(payload, dict):
             self._set_feedback(self._extract_detail(payload) or "Unable to open the identity review.", "error")
             return
-        self._current_review_agent_id = agent_id
+        self._current_review_user_id = user_id
         content = MDBoxLayout(orientation="vertical", size_hint_y=None, spacing=dp(8), padding=dp(8))
         content.bind(minimum_height=content.setter("height"))
         for field, label in (("full_name", "Full name"), ("date_of_birth", "Date of birth"), ("ghana_card_number", "Ghana Card number")):
@@ -183,38 +183,68 @@ class AdminAgentApprovalsScreen(ActionScreen):
                 content.add_widget(MDLabel(text="Photo could not be displayed. Reload the review.", theme_text_color="Error", adaptive_height=True))
         content.add_widget(
             MDRaisedButton(
-                text="Approve and activate Agent",
+                text="Approve identity and activate Agent" if payload.get("has_agent") else "Approve identity",
                 size_hint_x=1,
-                on_release=lambda *_: self.confirm_approval(agent_id),
+                on_release=lambda *_: self.confirm_approval(user_id, bool(payload.get("has_agent"))),
             )
         )
-        show_custom_dialog(self, title=f"Identity review · Agent #{agent_id}", content_cls=content, close_label="Close", auto_dismiss=False)
+        content.add_widget(MDRaisedButton(text="Reject and request resubmission", size_hint_x=1, on_release=lambda *_: self.confirm_rejection(user_id)))
+        show_custom_dialog(self, title=f"Identity review · User #{user_id}", content_cls=content, close_label="Close", auto_dismiss=False)
 
-    def confirm_approval(self, agent_id: int):
+    def confirm_approval(self, user_id: int, has_agent: bool = False):
         show_confirm_dialog(
             self,
-            title="Approve this Agent?",
-            message="This grants Agent access and applies the Agent onboarding benefits. Confirm only after reviewing the name, date of birth, card details, and all photos.",
-            confirm_label="Approve Agent",
+            title="Approve identity verification?",
+            message=("Identity approval does not grant Agent access unless the user has completed the separate Agent registration payment. Confirm only after reviewing all details and photos." if has_agent else "This approves identity verification only. The user can apply for Agent access later through the separate paid onboarding process."),
+            confirm_label="Approve identity",
             cancel_label="Review again",
-            on_confirm=lambda: self._approve_agent(agent_id),
+            on_confirm=lambda: self._approve_kyc(user_id),
         )
 
-    def _approve_agent(self, agent_id: int):
+    def confirm_rejection(self, user_id: int):
+        show_confirm_dialog(
+            self,
+            title="Request a new submission?",
+            message="This marks the identity documents as needing changes and emails the user to review and resubmit.",
+            confirm_label="Request resubmission",
+            cancel_label="Review again",
+            on_confirm=lambda: self._reject_kyc(user_id),
+        )
+
+    def _reject_kyc(self, user_id: int):
         if self.loading:
             return
         self.loading = True
-        threading.Thread(target=self._approval_worker, args=(agent_id,), daemon=True).start()
+        threading.Thread(target=self._rejection_worker, args=(user_id,), daemon=True).start()
 
-    def _approval_worker(self, agent_id: int):
-        result = self._request("PUT", f"/admin/agents/{agent_id}/kyc-approve", timeout=(4, 20))
+    def _rejection_worker(self, user_id: int):
+        result = self._request("PUT", f"/admin/kyc/{user_id}/reject", timeout=(4, 20))
+        Clock.schedule_once(lambda _dt, response=result: self._apply_rejection(response))
+
+    def _apply_rejection(self, result):
+        self.loading = False
+        ok, payload = result
+        if not ok:
+            self._set_feedback(self._extract_detail(payload) or "The resubmission request could not be saved.", "error")
+            return
+        self._set_feedback("Resubmission requested. The user will be notified by email.", "success")
+        self.load_pending()
+    def _approve_kyc(self, user_id: int):
+        if self.loading:
+            return
+        self.loading = True
+        threading.Thread(target=self._approval_worker, args=(user_id,), daemon=True).start()
+
+    def _approval_worker(self, user_id: int):
+        result = self._request("PUT", f"/admin/kyc/{user_id}/approve", timeout=(4, 20))
         Clock.schedule_once(lambda _dt, response=result: self._apply_approval(response))
 
     def _apply_approval(self, result):
         self.loading = False
         ok, payload = result
         if not ok:
-            self._set_feedback(self._extract_detail(payload) or "Agent approval could not be completed.", "error")
+            self._set_feedback(self._extract_detail(payload) or "Identity approval could not be completed.", "error")
             return
-        self._set_feedback("Identity approved. Agent access is now active.", "success")
+        activated = bool(payload.get("agent_activated")) if isinstance(payload, dict) else False
+        self._set_feedback("Identity approved. Agent access is active." if activated else "Identity approved. The user may apply for Agent access later.", "success")
         self.load_pending()

@@ -397,7 +397,7 @@ class SettingsScreen(ActionScreen):
         )
         content.add_widget(
             MDRaisedButton(
-                text="Verify identity to become an Agent",
+                text="Verify identity",
                 size_hint_x=1,
                 on_release=lambda *_args: self.open_agent_kyc(),
             )

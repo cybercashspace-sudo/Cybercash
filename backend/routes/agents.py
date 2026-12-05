@@ -731,60 +731,44 @@ async def _read_kyc_image(upload: UploadFile) -> bytes:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
-async def _get_paid_agent_for_kyc(db: AsyncSession, user_id: int) -> Agent:
-    agent_result = await db.execute(select(Agent).filter(Agent.user_id == user_id))
-    agent = agent_result.scalars().first()
-    if not agent:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Complete the agent registration payment before submitting identity documents.",
-        )
-    payment_result = await db.execute(
-        select(Transaction).filter(
-            Transaction.user_id == user_id,
-            Transaction.type == AGENT_REGISTRATION_TX_TYPE,
-            Transaction.status == "completed",
-        ).order_by(Transaction.id.desc())
+async def _find_user_kyc_profile(db: AsyncSession, user_id: int):
+    result = await db.execute(select(AgentProfile).filter(AgentProfile.user_id == user_id))
+    return result.scalars().first()
+
+
+async def _latest_kyc_notification(db: AsyncSession, profile_id: int):
+    result = await db.execute(
+        select(AgentKycEmailOutbox)
+        .where(AgentKycEmailOutbox.profile_id == profile_id)
+        .order_by(AgentKycEmailOutbox.id.desc())
+        .limit(1)
     )
-    if not payment_result.scalars().first():
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Your agent registration payment has not been confirmed yet.",
-        )
-    return agent
+    return result.scalars().first()
 
 
 @router.get("/me/kyc", status_code=status.HTTP_200_OK)
-async def get_my_agent_kyc_status(
+async def get_my_kyc_status(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
+    """Identity verification belongs to the user account, not Agent enrollment."""
     try:
-        agent = await _get_paid_agent_for_kyc(db, current_user.id)
-        result = await db.execute(select(AgentProfile).filter(AgentProfile.user_id == current_user.id))
-        profile = result.scalars().first()
+        profile = await _find_user_kyc_profile(db, current_user.id)
+        agent_result = await db.execute(select(Agent).filter(Agent.user_id == current_user.id))
+        agent = agent_result.scalars().first()
         kyc_status = str(profile.kyc_status or "").strip().lower() if profile else "not_submitted"
-        # Older profile rows use the historical "pending" default for both
-        # untouched profiles and submitted reviews. Resolve it from agent state.
         if kyc_status in {"", "pending"}:
-            if agent.status == "pending_kyc_review":
+            if agent and agent.status == "pending_kyc_review":
                 kyc_status = "pending_admin_review"
-            elif agent.status == "active":
+            elif agent and agent.status == "active":
                 kyc_status = "approved"
             else:
                 kyc_status = "not_submitted"
-        notification = None
-        if profile:
-            notification_result = await db.execute(
-                select(AgentKycEmailOutbox)
-                .where(AgentKycEmailOutbox.profile_id == profile.id)
-                .order_by(AgentKycEmailOutbox.id.desc())
-                .limit(1)
-            )
-            notification = notification_result.scalars().first()
+        notification = await _latest_kyc_notification(db, profile.id) if profile else None
         return {
-            "agent_id": agent.id,
-            "agent_status": agent.status,
+            "agent_id": agent.id if agent else None,
+            "agent_status": agent.status if agent else None,
+            "agent_payment_required": bool(agent and agent.status != "active" and kyc_status == "approved"),
             "kyc_status": kyc_status,
             "notification_status": notification.status if notification else None,
             "submitted_at": profile.created_at.isoformat() if profile and profile.created_at else None,
@@ -794,7 +778,7 @@ async def get_my_agent_kyc_status(
 
 
 @router.post("/me/kyc/submit", status_code=status.HTTP_200_OK)
-async def submit_agent_kyc(
+async def submit_user_kyc(
     full_name: str = Form(..., min_length=2, max_length=120),
     date_of_birth: str = Form(...),
     ghana_card_number: str = Form(..., min_length=13, max_length=15),
@@ -806,7 +790,8 @@ async def submit_agent_kyc(
     current_user: User = Depends(get_current_user),
 ):
     try:
-        agent = await _get_paid_agent_for_kyc(db, current_user.id)
+        if not current_user.is_active:
+            raise HTTPException(status_code=403, detail="Your account must be active to submit identity verification.")
         name = " ".join(str(full_name or "").split())
         if len(name) < 2 or any(ord(character) < 32 for character in name):
             raise HTTPException(status_code=400, detail="Enter your full legal name.")
@@ -822,15 +807,11 @@ async def submit_agent_kyc(
         if not consent:
             raise HTTPException(status_code=400, detail="Confirm that the details and photos are yours before submitting.")
 
-        profile_result = await db.execute(select(AgentProfile).filter(AgentProfile.user_id == current_user.id))
-        profile = profile_result.scalars().first()
+        profile = await _find_user_kyc_profile(db, current_user.id)
         if profile and profile.kyc_status in {"pending_admin_review", "approved"}:
             raise HTTPException(status_code=409, detail="Your identity submission is already under review or approved.")
-        if agent.status == "active":
-            raise HTTPException(status_code=409, detail="This agent account is already active.")
 
         front_bytes, back_bytes, selfie_bytes = await _read_kyc_image(ghana_card_front), await _read_kyc_image(ghana_card_back), await _read_kyc_image(selfie_with_id)
-        # Fail before changing the record if the deployment has no usable key.
         identity_encrypted = encrypt_identity(name, dob.isoformat(), card_number)
         front_encrypted, back_encrypted, selfie_encrypted = (
             encrypt_image(front_bytes), encrypt_image(back_bytes), encrypt_image(selfie_bytes)
@@ -847,30 +828,42 @@ async def submit_agent_kyc(
         profile.ghana_card_front_encrypted = front_encrypted
         profile.ghana_card_back_encrypted = back_encrypted
         profile.selfie_encrypted = selfie_encrypted
-        # Legacy plaintext/reference fields are intentionally cleared.
         profile.ghana_card_front_ref = None
         profile.ghana_card_back_ref = None
         profile.selfie_ref = None
-        agent.status = "pending_kyc_review"
+
+        agent_result = await db.execute(select(Agent).filter(Agent.user_id == current_user.id))
+        agent = agent_result.scalars().first()
+        if agent and agent.status in {"pending_kyc", "pending_kyc_review"}:
+            paid_result = await db.execute(
+                select(Transaction.id).filter(
+                    Transaction.user_id == current_user.id,
+                    Transaction.type == AGENT_REGISTRATION_TX_TYPE,
+                    Transaction.status == "completed",
+                ).limit(1)
+            )
+            if paid_result.scalar_one_or_none():
+                agent.status = "pending_kyc_review"
+                db.add(agent)
+
         db.add(profile)
-        db.add(agent)
         await db.flush()
         outbox = AgentKycEmailOutbox(
-            agent_id=agent.id,
+            agent_id=agent.id if agent else None,
             user_id=current_user.id,
             profile_id=profile.id,
             event_kind="review_requested",
-            idempotency_key=f"agent-kyc-review-{profile.id}-{uuid.uuid4().hex}",
+            idempotency_key=f"user-kyc-review-{profile.id}-{uuid.uuid4().hex}",
         )
         db.add(outbox)
         await db.commit()
         await db.refresh(profile)
         await db.refresh(outbox)
 
-        reference = f"AGENT-KYC-{agent.id}-{profile.id}"
+        reference = f"KYC-{profile.id}-{current_user.id}"
         schedule_agent_kyc_email_delivery(outbox.id)
         return {
-            "agent_id": agent.id,
+            "agent_id": agent.id if agent else None,
             "kyc_status": profile.kyc_status,
             "reference": reference,
             "notification_status": "queued",
@@ -884,4 +877,3 @@ async def submit_agent_kyc(
         raise HTTPException(status_code=503, detail="Secure identity storage is not available. Please try again later.") from exc
     finally:
         await db.close()
-

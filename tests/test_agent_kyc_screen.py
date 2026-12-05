@@ -14,8 +14,8 @@ def test_agent_kyc_screen_has_back_button_four_agent_nav_and_document_uploads():
     assert 'text: "Back"' in layout
     assert "on_release: root.go_back()" in layout
     assert layout.count("BottomNavBar:") == 1
-    assert 'nav_variant: "agent"' in layout
-    assert 'active_target: "agent"' in layout
+    assert 'nav_variant: "user"' in layout
+    assert 'active_target: ""' in layout
     assert 'root.choose_photo("front")' in layout
     assert 'root.choose_photo("back")' in layout
     assert 'root.choose_photo("selfie")' in layout
@@ -342,3 +342,22 @@ def test_kyc_success_without_pending_status_preserves_form_for_status_refresh():
     assert "before retrying" in harness.status_text
     assert messages[0][0] == "Check verification status"
 
+
+
+def test_kyc_screen_copy_and_status_are_not_gated_by_agent_registration():
+    from features.agent.agent_kyc import AgentKycScreen
+
+    screen = type("Harness", (), {
+        "loading": True,
+        "manager": None,
+        "_screen_active": True,
+        "_request_generation": 1,
+        "_show_message": lambda *_args: None,
+    })()
+    AgentKycScreen._apply_status(
+        screen,
+        {"ok": True, "data": {"kyc_status": "not_submitted", "agent_id": None}},
+        generation=1,
+    )
+    assert screen.can_submit is True
+    assert "Agent enrollment is optional" in screen.status_text

@@ -311,3 +311,131 @@ def test_kyc_rejects_huge_image_dimensions_before_decoding():
         raise AssertionError("Oversized image dimensions should be rejected before decoding")
 
 
+
+
+def test_regular_user_can_submit_and_refresh_identity_kyc_without_agent_payment(client, db_session, monkeypatch):
+    from backend.routes import agents as agent_routes
+
+    user = User(
+        id=8899,
+        email="identity-only@example.com",
+        full_name="Identity Only",
+        password_hash="test-hash",
+        is_active=True,
+        is_verified=True,
+        is_admin=False,
+        is_agent=False,
+        role="user",
+    )
+    db_session.add(user)
+    db_session.commit()
+    scheduled = []
+    monkeypatch.setattr(agent_routes, "schedule_agent_kyc_email_delivery", scheduled.append)
+    files = {
+        "ghana_card_front": ("front.jpg", _jpeg_bytes((20, 60, 110)), "image/jpeg"),
+        "ghana_card_back": ("back.jpg", _jpeg_bytes((30, 70, 120)), "image/jpeg"),
+        "selfie_with_id": ("selfie.jpg", _jpeg_bytes((40, 80, 130)), "image/jpeg"),
+    }
+    response = client.post(
+        "/agents/me/kyc/submit",
+        headers=_headers(user.email),
+        data={
+            "full_name": "Identity Only",
+            "date_of_birth": "1990-01-02",
+            "ghana_card_number": "GHA-123456789-0",
+            "consent": "true",
+        },
+        files=files,
+    )
+
+    assert response.status_code == 200, response.text
+    assert response.json()["kyc_status"] == "pending_admin_review"
+    assert response.json()["reference"].startswith("KYC-")
+    assert len(scheduled) == 1
+    assert db_session.query(Agent).filter_by(user_id=user.id).first() is None
+    outbox = db_session.query(AgentKycEmailOutbox).filter_by(user_id=user.id).one()
+    assert outbox.agent_id is None
+
+    refreshed = client.get("/agents/me/kyc", headers=_headers(user.email))
+    assert refreshed.status_code == 200
+    assert refreshed.json()["kyc_status"] == "pending_admin_review"
+    assert refreshed.json()["notification_status"] == "pending"
+    assert refreshed.json()["agent_id"] is None
+
+
+def test_admin_can_approve_user_identity_without_granting_agent_access(client, db_session, monkeypatch):
+    from backend.routes import admin as admin_routes
+    from backend.services.kyc_storage import encrypt_identity, encrypt_image
+
+    applicant = User(
+        id=8901,
+        email="identity-approved@example.com",
+        full_name="Identity Applicant",
+        password_hash="test-hash",
+        is_active=True,
+        is_verified=True,
+        is_admin=False,
+        is_agent=False,
+        role="user",
+    )
+    administrator = User(
+        id=8902,
+        email="identity-admin@example.com",
+        full_name="Admin",
+        password_hash="test-hash",
+        is_active=True,
+        is_verified=True,
+        is_admin=True,
+        is_agent=False,
+        role="admin",
+    )
+    db_session.add_all([applicant, administrator])
+    db_session.flush()
+    profile = AgentProfile(
+        user_id=applicant.id,
+        kyc_status="pending_admin_review",
+        identity_data_encrypted=encrypt_identity(
+            "Identity Applicant", "1990-01-02", "GHA-123456789-0"
+        ),
+        ghana_card_front_encrypted=encrypt_image(_jpeg_bytes((20, 60, 110))),
+        ghana_card_back_encrypted=encrypt_image(_jpeg_bytes((30, 70, 120))),
+        selfie_encrypted=encrypt_image(_jpeg_bytes((40, 80, 130))),
+    )
+    db_session.add(profile)
+    db_session.commit()
+    scheduled = []
+    monkeypatch.setattr(admin_routes, "schedule_agent_kyc_email_delivery", scheduled.append)
+
+    response = client.put(
+        f"/admin/kyc/{applicant.id}/approve",
+        headers=_headers(administrator.email),
+    )
+
+    assert response.status_code == 200, response.text
+    assert response.json()["kyc_status"] == "approved"
+    assert response.json()["agent_activated"] is False
+    db_session.expire_all()
+    saved_user = db_session.query(User).filter_by(id=applicant.id).one()
+    saved_profile = db_session.query(AgentProfile).filter_by(user_id=applicant.id).one()
+    assert saved_profile.kyc_status == "approved"
+    assert saved_user.role == "user"
+    assert saved_user.is_agent is False
+    assert db_session.query(Agent).filter_by(user_id=applicant.id).first() is None
+    assert len(scheduled) == 1
+
+
+def test_kyc_screen_and_admin_review_use_generic_identity_paths_and_copy():
+    from pathlib import Path
+
+    screen = Path("features/agent/agent_kyc.py").read_text(encoding="utf-8")
+    layout = Path("features/agent/agent_kyc.kv").read_text(encoding="utf-8")
+    admin_screen = Path("screens/admin_agent_approvals.py").read_text(encoding="utf-8")
+    assert '"/agents/me/kyc"' in screen
+    assert '"/agents/me/kyc/submit"' in screen
+    assert "Agent enrollment is optional" in screen
+    assert "registration payment before" not in screen.lower()
+    assert 'nav_variant: "user"' in layout
+    assert '"/admin/kyc/pending"' in admin_screen
+    assert '"/admin/kyc/{user_id}/review"' not in admin_screen
+    assert 'f"/admin/kyc/{user_id}/review"' in admin_screen
+    assert 'f"/admin/kyc/{user_id}/approve"' in admin_screen

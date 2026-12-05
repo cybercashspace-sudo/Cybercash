@@ -38,7 +38,7 @@ KNOWN_KYC_STATUSES = {
 class AgentKycScreen(ResponsiveScreen):
     loading = BooleanProperty(False)
     can_submit = BooleanProperty(False)
-    status_text = StringProperty("Checking agent registration status\u2026")
+    status_text = StringProperty("Checking identity verification status\u2026")
     kyc_status = StringProperty("loading")
     front_photo_name = StringProperty("No front photo selected")
     back_photo_name = StringProperty("No back photo selected")
@@ -66,7 +66,7 @@ class AgentKycScreen(ResponsiveScreen):
         self.loading = True
         self._request_generation += 1
         generation = self._request_generation
-        self.status_text = "Checking agent registration statusâ€¦"
+        self.status_text = "Checking identity verification statusâ€¦"
         try:
             threading.Thread(target=self._status_worker, args=(generation,), daemon=True).start()
         except Exception:
@@ -74,7 +74,7 @@ class AgentKycScreen(ResponsiveScreen):
             self.kyc_status = "unavailable"
             self.can_submit = False
             self.status_text = "We could not load your verification status. Try again."
-            self._show_message("Agent verification", self.status_text)
+            self._show_message("Identity verification", self.status_text)
 
     def pull_to_refresh(self):
         self.load_kyc_status()
@@ -99,13 +99,13 @@ class AgentKycScreen(ResponsiveScreen):
             self.kyc_status = "unavailable"
             self.can_submit = False
             self.status_text = "We could not confirm your verification status. Refresh and try again."
-            self._show_message("Agent verification", self.status_text)
+            self._show_message("Identity verification", self.status_text)
             return
         if not response.get("ok"):
             self.kyc_status = "unavailable"
             self.can_submit = False
             if response.get("status_code") == 403:
-                self.status_text = "Complete agent registration payment before identity review."
+                self.status_text = "Your account is not eligible to submit identity documents right now."
                 message = self.status_text
             elif response.get("status_code") == 401:
                 self.status_text = "Please sign in again to continue identity verification."
@@ -113,7 +113,7 @@ class AgentKycScreen(ResponsiveScreen):
             else:
                 self.status_text = "We could not load your verification status. Try again."
                 message = self.status_text
-            self._show_message("Agent verification", message)
+            self._show_message("Identity verification", message)
             return
         payload = payload or {}
         status_value = payload.get("kyc_status")
@@ -121,18 +121,18 @@ class AgentKycScreen(ResponsiveScreen):
             self.kyc_status = "unavailable"
             self.can_submit = False
             self.status_text = "We could not confirm your verification status. Refresh and try again."
-            self._show_message("Agent verification", self.status_text)
+            self._show_message("Identity verification", self.status_text)
             return
         self.kyc_status = status_value.strip().lower()
         self.can_submit = self.kyc_status in {"not_submitted", "rejected", "kyc_failed"}
         labels = {
-            "not_submitted": "Registration payment confirmed. Submit your identity details to continue.",
+            "not_submitted": "Submit your identity details for review. Agent enrollment is optional.",
             "pending_admin_review": "Your identity documents are being reviewed by our team.",
-            "approved": "Identity approved. Your Agent access is active.",
+            "approved": "Identity verification is approved. You can apply for Agent access later.",
             "rejected": "Your documents need attention. Review the details and submit again.",
             "kyc_failed": "Your documents need attention. Review the details and submit again.",
         }
-        self.status_text = labels.get(self.kyc_status, "Your Agent verification status is being checked.")
+        self.status_text = labels.get(self.kyc_status, "Your identity verification status is being checked.")
         notification_status = str(payload.get("notification_status") or "").strip().lower()
         if self.kyc_status == "pending_admin_review":
             if notification_status == "sent":
@@ -327,8 +327,8 @@ class AgentKycScreen(ResponsiveScreen):
             messages = {
                 400: "Check your name, date of birth, ID number, and selected photos, then try again.",
                 401: "Please sign in again before submitting your identity documents.",
-                403: "Complete agent registration payment before submitting your documents.",
-                409: "A verification request is already under review or your Agent account is active.",
+                403: "Your account cannot submit identity documents right now. Contact support if this seems wrong.",
+                409: "A verification request is already under review or your identity is approved.",
                 413: "Each photo must be smaller than 4 MB. Choose smaller images and try again.",
                 503: "Secure identity storage is temporarily unavailable. Please try again later.",
             }
@@ -344,7 +344,7 @@ class AgentKycScreen(ResponsiveScreen):
             return
         self.kyc_status = "pending_admin_review"
         self.can_submit = False
-        self.status_text = "Your identity documents are submitted and awaiting admin approval."
+        self.status_text = "Your identity documents are submitted and awaiting review."
         self._photo_paths = {"front": "", "back": "", "selfie": ""}
         self.front_photo_name = "No front photo selected"
         self.back_photo_name = "No back photo selected"
@@ -356,11 +356,11 @@ class AgentKycScreen(ResponsiveScreen):
         self.consent_accepted = False
         notification_status = str(payload.get("notification_status") or "").strip().lower()
         if notification_status == "sent" or payload.get("notification_sent"):
-            message = "Your documents are encrypted and in the Admin review queue. The review email was accepted by our email provider. Your ID number and photos are not attached."
+            message = "Your documents are encrypted and in the identity review queue. The review email was accepted by our email provider. Your ID number and photos are not attached."
         elif notification_status in {"queued", "pending", "sending"} or payload.get("notification_queued"):
-            message = "Your documents are encrypted and in the Admin review queue. A notification email is queued for the review team. Refresh this screen to check delivery status. Your ID number and photos are not attached."
+            message = "Your documents are encrypted and in the identity review queue. A notification email is queued for the review team. Refresh this screen to check delivery status. Your ID number and photos are not attached."
         else:
-            message = "Your documents are encrypted and in the Admin review queue. The email notice is still being retried; refresh this screen for its latest status. Your ID number and photos are not attached."
+            message = "Your documents are encrypted and in the identity review queue. The email notice is still being retried; refresh this screen for its latest status. Your ID number and photos are not attached."
         self._show_message("Identity submitted", message)
 
     def _show_message(self, title, message):

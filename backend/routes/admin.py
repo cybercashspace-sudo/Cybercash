@@ -5,6 +5,7 @@ from sqlalchemy.orm import selectinload
 from typing import List, Optional
 from datetime import datetime, timezone
 import json
+import uuid
 
 from .. import schemas # Added import
 
@@ -620,6 +621,206 @@ async def get_all_agents_admin(
             query = query.filter(Agent.status == status)
         result = await db.execute(query)
         return result.scalars().all()
+    finally:
+        await db.close()
+
+
+@router.get("/kyc/pending")
+async def list_pending_kyc(
+    db: AsyncSession = Depends(get_db),
+    admin_user: User = Depends(get_admin_user),
+):
+    """List user identity reviews and separately paid Agent activations."""
+    try:
+        result = await db.execute(
+            select(AgentProfile, Agent)
+            .outerjoin(Agent, Agent.user_id == AgentProfile.user_id)
+            .where(
+                or_(
+                    AgentProfile.kyc_status == "pending_admin_review",
+                    (AgentProfile.kyc_status == "approved") & Agent.status.in_(("pending", "pending_kyc")),
+                )
+            )
+            .order_by(AgentProfile.created_at.asc())
+            .limit(100)
+        )
+        return [
+            {
+                "user_id": profile.user_id,
+                "agent_id": agent.id if agent else None,
+                "has_agent": agent is not None,
+                "agent_status": agent.status if agent else None,
+                "kyc_status": profile.kyc_status,
+                "submitted_at": profile.created_at.isoformat() if profile.created_at else None,
+            }
+            for profile, agent in result.all()
+        ]
+    finally:
+        await db.close()
+
+
+@router.get("/kyc/{user_id}/review")
+async def get_user_kyc_review(
+    user_id: int,
+    db: AsyncSession = Depends(get_db),
+    admin_user: User = Depends(get_admin_user),
+):
+    try:
+        profile_result = await db.execute(select(AgentProfile).where(AgentProfile.user_id == user_id))
+        profile = profile_result.scalars().first()
+        if not profile or profile.kyc_status not in {"pending_admin_review", "approved"}:
+            raise HTTPException(status_code=404, detail="Identity review was not found.")
+        agent_result = await db.execute(select(Agent).where(Agent.user_id == user_id))
+        agent = agent_result.scalars().first()
+        try:
+            identity = decrypt_identity(profile.identity_data_encrypted or "")
+            front = decrypt_image(profile.ghana_card_front_encrypted or "")
+            back = decrypt_image(profile.ghana_card_back_encrypted or "")
+            selfie = decrypt_image(profile.selfie_encrypted or "")
+        except RuntimeError as exc:
+            raise HTTPException(status_code=503, detail="Secure identity records are temporarily unavailable.") from exc
+        return {
+            "user_id": user_id,
+            "agent_id": agent.id if agent else None,
+            "has_agent": agent is not None,
+            "agent_status": agent.status if agent else None,
+            "kyc_status": profile.kyc_status,
+            "submitted_at": profile.created_at.isoformat() if profile.created_at else None,
+            **identity,
+            "ghana_card_front": image_data_url(front),
+            "ghana_card_back": image_data_url(back),
+            "selfie_with_id": image_data_url(selfie),
+        }
+    finally:
+        await db.close()
+
+
+@router.put("/kyc/{user_id}/approve")
+async def approve_user_kyc(
+    user_id: int,
+    db: AsyncSession = Depends(get_db),
+    admin_user: User = Depends(get_admin_user),
+):
+    try:
+        profile = (await db.execute(
+            select(AgentProfile).where(AgentProfile.user_id == user_id).with_for_update()
+        )).scalars().first()
+        if not profile or profile.kyc_status not in {"pending_admin_review", "approved"}:
+            raise HTTPException(status_code=409, detail="This identity submission is not awaiting review.")
+        if not all((profile.identity_data_encrypted, profile.ghana_card_front_encrypted,
+                    profile.ghana_card_back_encrypted, profile.selfie_encrypted)):
+            raise HTTPException(status_code=400, detail="Complete identity records are required before approval.")
+        try:
+            decrypt_identity(profile.identity_data_encrypted)
+            decrypt_image(profile.ghana_card_front_encrypted)
+            decrypt_image(profile.ghana_card_back_encrypted)
+            decrypt_image(profile.selfie_encrypted)
+        except RuntimeError as exc:
+            raise HTTPException(status_code=503, detail="Secure identity records are temporarily unavailable.") from exc
+
+        agent = (await db.execute(
+            select(Agent).where(Agent.user_id == user_id).with_for_update()
+        )).scalars().first()
+        linked_user = (await db.execute(select(User).where(User.id == user_id))).scalars().first()
+        activated = False
+        if agent and agent.status != "active":
+            payment = (await db.execute(
+                select(Transaction.id).where(
+                    Transaction.user_id == user_id,
+                    Transaction.type == AGENT_REGISTRATION_TX_TYPE,
+                    Transaction.status == "completed",
+                ).order_by(Transaction.id.desc()).limit(1)
+            )).scalar_one_or_none()
+            if payment:
+                wallet = (await db.execute(
+                    select(Wallet).where(Wallet.user_id == user_id).with_for_update()
+                )).scalars().first()
+                if not wallet:
+                    raise HTTPException(status_code=409, detail="Agent wallet is unavailable. Contact support.")
+                agent.status = "active"
+                if linked_user:
+                    linked_user.is_agent = True
+                    linked_user.role = "agent"
+                    linked_user.status = "active"
+                    linked_user.kyc_tier = 3
+                    linked_user.daily_limit = max(float(linked_user.daily_limit or 0.0), 50000.0)
+                    db.add(linked_user)
+                await grant_startup_loan_credit(
+                    db, user_id=user_id, wallet_id=wallet.id, agent=agent,
+                    amount=settings.AGENT_STARTUP_LOAN_AMOUNT,
+                    currency=str(wallet.currency or "GHS"),
+                )
+                activated = True
+
+        profile.kyc_status = "approved"
+        profile.reviewed_by_admin_id = admin_user.id
+        profile.reviewed_at = datetime.now(timezone.utc)
+        db.add(profile)
+        if agent:
+            db.add(agent)
+
+        existing_email = (await db.execute(
+            select(AgentKycEmailOutbox.id).where(
+                AgentKycEmailOutbox.profile_id == profile.id,
+                AgentKycEmailOutbox.event_kind == "approved",
+            ).limit(1)
+        )).scalar_one_or_none()
+        email_row = None
+        if existing_email is None:
+            email_row = AgentKycEmailOutbox(
+                agent_id=agent.id if agent else None,
+                user_id=user_id,
+                profile_id=profile.id,
+                event_kind="approved",
+                idempotency_key=f"user-kyc-approved-{profile.id}",
+            )
+            db.add(email_row)
+        await db.commit()
+        if email_row is not None:
+            await db.refresh(email_row)
+            schedule_agent_kyc_email_delivery(email_row.id)
+        return {
+            "user_id": user_id,
+            "kyc_status": "approved",
+            "agent_activated": activated,
+            "notification_status": "queued" if email_row else "already_queued",
+        }
+    finally:
+        await db.close()
+
+
+@router.put("/kyc/{user_id}/reject")
+async def reject_user_kyc(
+    user_id: int,
+    db: AsyncSession = Depends(get_db),
+    admin_user: User = Depends(get_admin_user),
+):
+    try:
+        profile = (await db.execute(
+            select(AgentProfile).where(AgentProfile.user_id == user_id).with_for_update()
+        )).scalars().first()
+        if not profile or profile.kyc_status != "pending_admin_review":
+            raise HTTPException(status_code=409, detail="This identity submission is not awaiting review.")
+        profile.kyc_status = "rejected"
+        profile.reviewed_by_admin_id = admin_user.id
+        profile.reviewed_at = datetime.now(timezone.utc)
+        agent = (await db.execute(select(Agent).where(Agent.user_id == user_id))).scalars().first()
+        if agent and agent.status == "pending_kyc_review":
+            agent.status = "pending_kyc"
+            db.add(agent)
+        outbox = AgentKycEmailOutbox(
+            agent_id=agent.id if agent else None,
+            user_id=user_id,
+            profile_id=profile.id,
+            event_kind="rejected",
+            idempotency_key=f"user-kyc-rejected-{profile.id}-{uuid.uuid4().hex}",
+        )
+        db.add(profile)
+        db.add(outbox)
+        await db.commit()
+        await db.refresh(outbox)
+        schedule_agent_kyc_email_delivery(outbox.id)
+        return {"user_id": user_id, "kyc_status": "rejected", "notification_status": "queued"}
     finally:
         await db.close()
 
