@@ -225,3 +225,17 @@ def test_agent_registration_verify_uses_last_successful_authenticated_backend():
     assert result["data"] == {"status": "active"}
     assert api.base_url == "https://fallback.test"
     assert api.session.urls == ["https://fallback.test/agents/register/verify/agent_ref"]
+
+def test_environment_api_urls_only_return_configured_backend(monkeypatch):
+    from core import environment
+
+    monkeypatch.setattr(environment, "load_runtime_environment", lambda: None)
+    monkeypatch.setattr(environment, "resolve_environment", lambda: environment.Environment.PRODUCTION)
+    monkeypatch.setattr(
+        environment,
+        "resolve_api_base_url",
+        lambda _env: "https://api.cybercash.space",
+    )
+
+    assert environment.resolve_api_urls() == ["https://api.cybercash.space"]
+
