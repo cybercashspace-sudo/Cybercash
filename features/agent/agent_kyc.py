@@ -37,6 +37,8 @@ KNOWN_KYC_STATUSES = {
 
 class AgentKycScreen(ResponsiveScreen):
     loading = BooleanProperty(False)
+    submitting = BooleanProperty(False)
+    form_locked = BooleanProperty(False)
     can_submit = BooleanProperty(False)
     status_text = StringProperty("Checking identity verification status\u2026")
     kyc_status = StringProperty("loading")
@@ -92,6 +94,7 @@ class AgentKycScreen(ResponsiveScreen):
         self.loading = False
         if not AgentKycScreen._is_screen_active(self):
             return
+        self.form_locked = False
         if not isinstance(response, dict):
             response = {}
         payload = response.get("data")
@@ -124,6 +127,7 @@ class AgentKycScreen(ResponsiveScreen):
             self._show_message("Identity verification", self.status_text)
             return
         self.kyc_status = status_value.strip().lower()
+        self.form_locked = self.kyc_status in {"pending_admin_review", "approved"}
         self.can_submit = self.kyc_status in {"not_submitted", "rejected", "kyc_failed"}
         labels = {
             "not_submitted": "Submit your identity details for review. Agent enrollment is optional.",
@@ -150,7 +154,9 @@ class AgentKycScreen(ResponsiveScreen):
         return getattr(manager, "current_screen", None) is self
 
     def choose_photo(self, kind: str):
-        if self.loading:
+        # Status checks may run in the background; only block editing during
+        # upload or after the backend confirms an already submitted/approved KYC.
+        if self.submitting or self.form_locked:
             return
         labels = {"front": "Ghana Card front", "back": "Ghana Card back", "selfie": "Selfie with Ghana Card"}
         if kind not in labels:
@@ -239,6 +245,7 @@ class AgentKycScreen(ResponsiveScreen):
             self._show_message("Consent required", "Confirm that these details and photos belong to you.")
             return
         self.loading = True
+        self.submitting = True
         self._request_generation += 1
         generation = self._request_generation
         fields = {
@@ -252,6 +259,7 @@ class AgentKycScreen(ResponsiveScreen):
             threading.Thread(target=self._submit_worker, args=(fields, paths, generation), daemon=True).start()
         except Exception:
             self.loading = False
+            self.submitting = False
             self._show_message("Submission not sent", "We could not start the secure upload. Please try again.")
 
     @staticmethod
@@ -310,6 +318,7 @@ class AgentKycScreen(ResponsiveScreen):
         if generation is not None and generation != getattr(self, "_request_generation", generation):
             return
         self.loading = False
+        self.submitting = False
         if not AgentKycScreen._is_screen_active(self):
             return
         if not isinstance(response, dict):
@@ -343,6 +352,7 @@ class AgentKycScreen(ResponsiveScreen):
             self._show_message("Check verification status", self.status_text)
             return
         self.kyc_status = "pending_admin_review"
+        self.form_locked = True
         self.can_submit = False
         self.status_text = "Your identity documents are submitted and awaiting review."
         self._photo_paths = {"front": "", "back": "", "selfie": ""}
@@ -371,6 +381,7 @@ class AgentKycScreen(ResponsiveScreen):
         # Invalidate pending network callbacks so a reopened screen uses fresh status.
         self._request_generation += 1
         self.loading = False
+        self.submitting = False
         popup = self._file_popup
         self._file_popup = None
         if popup is not None:
