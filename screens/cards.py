@@ -33,7 +33,7 @@ KV = """
 #:set SURFACE_SOFT (0.12, 0.14, 0.19, 0.96)
 # Deep green and gold follow the supplied Cyber Cash card artwork without using
 # its printed placeholder PAN or payment-network mark as card data.
-#:set CARD_BLUE (0.025, 0.20, 0.12, 1)
+#:set CARD_GREEN (0.015, 0.12, 0.055, 1)
 #:set GOLD (0.94, 0.79, 0.46, 1)
 #:set GOLD_SOFT (0.92, 0.74, 0.35, 1)
 #:set TEXT_MAIN (0.96, 0.96, 0.98, 1)
@@ -72,10 +72,12 @@ KV = """
 
                 MDCard:
                     size_hint_y: None
-                    height: dp(250 * root.layout_scale)
+                    height: dp(276 * root.layout_scale)
                     radius: [dp(28)]
                     elevation: 0
-                    md_bg_color: CARD_BLUE
+                    style: "outlined"
+                    line_color: GOLD_SOFT
+                    md_bg_color: CARD_GREEN
                     padding: dp(20 * root.layout_scale)
 
                     MDBoxLayout:
@@ -100,6 +102,53 @@ KV = """
                                 bold: True
                                 halign: "right"
                                 font_size: sp(14 * root.text_scale)
+
+                        MDLabel:
+                            text: "SECURE  •  DIGITAL  •  CONNECTED"
+                            theme_text_color: "Custom"
+                            text_color: [1, 1, 1, 0.62]
+                            font_size: sp(9 * root.text_scale)
+                            size_hint_y: None
+                            height: dp(12 * root.layout_scale)
+
+                        MDBoxLayout:
+                            size_hint_y: None
+                            height: dp(38 * root.layout_scale)
+
+                            MDCard:
+                                size_hint: None, None
+                                size: dp(52 * root.layout_scale), dp(34 * root.layout_scale)
+                                radius: [dp(7)]
+                                md_bg_color: GOLD_SOFT
+                                elevation: 0
+
+                                MDIcon:
+                                    icon: "credit-card-chip-outline"
+                                    theme_text_color: "Custom"
+                                    text_color: CARD_GREEN
+                                    halign: "center"
+                                    pos_hint: {"center_x": .5, "center_y": .5}
+                                    font_size: sp(25 * root.text_scale)
+
+                            Widget:
+
+                            MDIcon:
+                                icon: "contactless-payment"
+                                theme_text_color: "Custom"
+                                text_color: GOLD
+                                font_size: sp(24 * root.text_scale)
+                                size_hint_x: None
+                                width: dp(34 * root.layout_scale)
+                                pos_hint: {"center_y": .5}
+
+                            MDIcon:
+                                icon: "earth"
+                                theme_text_color: "Custom"
+                                text_color: [0.94, 0.79, 0.46, 0.78]
+                                font_size: sp(34 * root.text_scale)
+                                size_hint_x: None
+                                width: dp(40 * root.layout_scale)
+                                pos_hint: {"center_y": .5}
 
                         MDLabel:
                             text: root.card_number_display
