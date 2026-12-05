@@ -45,3 +45,17 @@ def test_virtual_card_response_does_not_expose_stored_cvv_hash():
 
     assert "cvv_hashed" not in VirtualCardInDB.model_fields
     assert "cvv" in VirtualCardInDB.model_fields
+
+def test_card_hero_matches_demo_branding_while_rendering_live_card_values():
+    assert "CARD_GREEN" in KV
+    assert 'style: "outlined"' in KV
+    assert "line_color: GOLD_SOFT" in KV
+    assert "credit-card-chip-outline" in KV
+    assert "contactless-payment" in KV
+    assert 'text: root.card_number_display' in KV
+    assert 'text: root.cardholder' in KV
+    assert 'text: root.expiry' in KV
+    assert 'text: root.card_status' in KV
+    assert 'text: root.card_currency' in KV
+    assert "4000 1234 5678 9010" not in KV
+    assert "VISA" not in KV
