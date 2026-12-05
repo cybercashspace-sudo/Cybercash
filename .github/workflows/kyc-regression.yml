@@ -9,6 +9,9 @@ on:
       - "api/client.py"
       - "core/environment.py"
       - "core/config.py"
+      - "core/bottom_nav.py"
+      - "tests/test_send_btc_navigation.py"
+      - "tests/test_card_screen_flows.py"
       - "features/agent/agent_kyc.py"
       - "features/agent/agent_kyc.kv"
       - "screens/admin_agent_approvals.py"
@@ -47,4 +50,4 @@ jobs:
       - name: Run KYC and API connectivity regression tests
         env:
           RUNNING_TESTS: "true"
-        run: python -m pytest -q backend/tests/test_agent_kyc_flow.py backend/tests/test_api_client_url_resolution.py
+        run: python -m pytest -q backend/tests/test_agent_kyc_flow.py backend/tests/test_api_client_url_resolution.py tests/test_send_btc_navigation.py tests/test_card_screen_flows.py
