@@ -105,6 +105,14 @@ def _parse_iso_utc(dt_raw: str | None) -> datetime | None:
         return None
 
 
+def _require_verified_investment_user(user: User) -> None:
+    if not bool(getattr(user, "is_verified", False)):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Verify your account before investing.",
+        )
+
+
 async def _verify_investment_pin(db: AsyncSession, user_id: int, pin: str) -> None:
     pin = str(pin or "").strip()
     if len(pin) != 4 or not pin.isdigit():
@@ -507,6 +515,7 @@ async def send_investment_otp(
     otp_service: OTPService = Depends(get_otp_service),
 ):
     try:
+        _require_verified_investment_user(current_user)
         _enforce_rate_limit(
             "investment_otp",
             str(current_user.id),
@@ -573,6 +582,7 @@ async def create_investment(
     otp_service: OTPService = Depends(get_otp_service),
 ):
     try:
+        _require_verified_investment_user(current_user)
         request_id = str(request.request_id or "").strip()
         if request_id:
             if not request_id.isalnum():
