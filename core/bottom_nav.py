@@ -284,14 +284,15 @@ class BottomNavBar(MDCard):
             except Exception:
                 pass
 
-            # These user destinations are public and must remain reachable
-            # from every bottom bar. If the app router declines a tap, use
-            # the already-registered screen directly without redirecting to a
-            # different destination or bypassing admin route checks.
-            if target == "escrow":
+            # Public destinations must remain reachable if the optional app
+            # router declines. Retry both Cards and Escrow through the shared
+            # navigator after ensuring the screen is registered; never redirect
+            # to a different destination or bypass admin route checks.
+            if target in {"virtual_card", "escrow"}:
                 try:
-                    if not manager.has_screen(target) and hasattr(app, "ensure_screen"):
-                        app.ensure_screen(target)
+                    ensure_screen = getattr(app, "ensure_screen", None)
+                    if not manager.has_screen(target) and callable(ensure_screen):
+                        ensure_screen(target)
                     if manager.has_screen(target) and navigate(
                         manager,
                         target,
