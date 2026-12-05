@@ -1,6 +1,7 @@
 import os
 import logging
 import asyncio
+import json
 import secrets
 
 from fastapi import FastAPI, HTTPException, status
@@ -8,6 +9,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import inspect, text
 
 from backend.database import async_engine, async_session, Base
+from backend.core.transaction_types import TransactionType, normalize_transaction_type
 from backend.routes import (
     auth,
     wallet,
@@ -73,6 +75,43 @@ def _mask_secret(value: str, prefix: int = 3, suffix: int = 2) -> str:
     return f"{raw[:prefix]}***{raw[-suffix:]}"
 
 
+def _legacy_transaction_entry_type(tx_type: str, user_id: int, metadata_json: str | None) -> str:
+    """Match the transaction engine's credit/debit rule for legacy rows."""
+    try:
+        normalized_type = normalize_transaction_type(str(tx_type or ""))
+    except (TypeError, ValueError):
+        normalized_type = str(tx_type or "").strip().upper()
+
+    try:
+        metadata = json.loads(metadata_json) if metadata_json else {}
+    except (TypeError, ValueError, json.JSONDecodeError):
+        metadata = {}
+    if not isinstance(metadata, dict):
+        metadata = {}
+
+    if normalized_type in {
+        TransactionType.FUNDING,
+        TransactionType.AGENT_DEPOSIT,
+        TransactionType.LOAN_DISBURSE,
+        TransactionType.INVESTMENT_PAYOUT,
+        TransactionType.BTC_DEPOSIT,
+        TransactionType.CARD_WITHDRAW,
+    }:
+        return "credit"
+
+    if normalized_type == TransactionType.TRANSFER:
+        return "credit" if str(metadata.get("direction", "") or "").strip().lower() == "receive" else "debit"
+
+    if normalized_type == TransactionType.ESCROW_RELEASE:
+        recipient_id = metadata.get("recipient_id")
+        try:
+            if recipient_id is None or int(recipient_id) == int(user_id):
+                return "credit"
+        except (TypeError, ValueError):
+            pass
+    return "debit"
+
+
 def _patch_datetime_type() -> str:
     dialect_name = ""
     try:
@@ -91,10 +130,41 @@ def _apply_schema_patches(sync_conn) -> None:
 
     # -------- TRANSACTIONS PATCH --------
     if "transactions" in inspector.get_table_names():
-        tx_cols = {c["name"] for c in inspector.get_columns("transactions")}
+        tx_column_info = {c["name"]: c for c in inspector.get_columns("transactions")}
+        tx_cols = set(tx_column_info)
         if "metadata_json" not in tx_cols:
             sync_conn.execute(
                 text("ALTER TABLE transactions ADD COLUMN metadata_json VARCHAR")
+            )
+
+        entry_type_column = tx_column_info.get("entry_type")
+        if entry_type_column is None:
+            sync_conn.execute(text("ALTER TABLE transactions ADD COLUMN entry_type VARCHAR"))
+
+        # Reconcile pre-entry_type rows with the same rules used by the ledger.
+        # Never assume all legacy rows are debits: deposits, payouts and received
+        # transfers are credits, and escrow release direction depends on metadata.
+        legacy_rows = sync_conn.execute(
+            text(
+                "SELECT id, type, user_id, metadata_json FROM transactions "
+                "WHERE entry_type IS NULL ORDER BY id"
+            )
+        ).fetchall()
+        if legacy_rows:
+            sync_conn.execute(
+                text("UPDATE transactions SET entry_type = :entry_type WHERE id = :id"),
+                [
+                    {
+                        "id": row[0],
+                        "entry_type": _legacy_transaction_entry_type(row[1], row[2], row[3]),
+                    }
+                    for row in legacy_rows
+                ],
+            )
+
+        if getattr(getattr(sync_conn, "dialect", None), "name", "") == "postgresql":
+            sync_conn.execute(
+                text("ALTER TABLE transactions ALTER COLUMN entry_type SET NOT NULL")
             )
 
     # -------- AGENT API KEYS PATCH --------
