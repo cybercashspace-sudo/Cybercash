@@ -246,3 +246,44 @@ def test_dashboard_deposit_and_withdraw_icons_are_centered_in_icon_cards():
         assert 'anchor_x: "center"' in block
         assert 'anchor_y: "center"' in block
         assert "pos: self.parent.center_x" not in block
+
+
+def test_cards_navigation_retries_registered_screen_after_router_declines(monkeypatch):
+    from core import bottom_nav
+
+    calls = []
+
+    class _Manager:
+        current = "home"
+        screens = set()
+
+        def has_screen(self, target):
+            return target in self.screens
+
+    manager = _Manager()
+    app = SimpleNamespace(
+        root=manager,
+        go_to_screen=lambda *_args, **_kwargs: calls.append("router") or False,
+        ensure_screen=lambda target: manager.screens.add(target) or True,
+    )
+    attempts = iter([False, True])
+
+    class _NavHarness:
+        _navigate = BottomNavBar._navigate
+
+        @staticmethod
+        def _sync_selection_to_current_screen():
+            pass
+
+    monkeypatch.setattr(MDApp, "get_running_app", staticmethod(lambda: app))
+    monkeypatch.setattr(bottom_nav, "tap_feedback", lambda: None)
+    monkeypatch.setattr(
+        bottom_nav,
+        "navigate",
+        lambda _manager, target, **_kwargs: calls.append(target) or next(attempts),
+    )
+
+    _NavHarness()._navigate("virtual_card")
+
+    assert "virtual_card" in manager.screens
+    assert calls == ["virtual_card", "router", "virtual_card"]
