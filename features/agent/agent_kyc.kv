@@ -58,7 +58,7 @@
                     id: full_name
                     hint_text: "Full legal name"
                     mode: "rectangle"
-                    disabled: root.loading or not root.can_submit
+                    disabled: root.form_locked or root.submitting
 
                 MDTextField:
                     id: date_of_birth
@@ -66,7 +66,7 @@
                     helper_text: "For example, 1990-04-23"
                     helper_text_mode: "on_focus"
                     mode: "rectangle"
-                    disabled: root.loading or not root.can_submit
+                    disabled: root.form_locked or root.submitting
 
                 MDTextField:
                     id: ghana_card_number
@@ -74,7 +74,7 @@
                     helper_text: "Enter the number exactly as printed on your card"
                     helper_text_mode: "on_focus"
                     mode: "rectangle"
-                    disabled: root.loading or not root._is_submit_allowed()
+                    disabled: root.form_locked or root.submitting
 
                 MDLabel:
                     text: "Required photos"
@@ -99,7 +99,7 @@
                             shorten_from: "center"
                         MDRaisedButton:
                             text: "Choose front"
-                            disabled: root.loading or not root.can_submit
+                            disabled: root.form_locked or root.submitting
                             on_release: root.choose_photo("front")
 
                 MDCard:
@@ -118,7 +118,7 @@
                             shorten_from: "center"
                         MDRaisedButton:
                             text: "Choose back"
-                            disabled: root.loading or not root.can_submit
+                            disabled: root.form_locked or root.submitting
                             on_release: root.choose_photo("back")
 
                 MDCard:
@@ -137,7 +137,7 @@
                             shorten_from: "center"
                         MDRaisedButton:
                             text: "Choose selfie"
-                            disabled: root.loading or not root.can_submit
+                            disabled: root.form_locked or root.submitting
                             on_release: root.choose_photo("selfie")
 
                 MDBoxLayout:
@@ -148,7 +148,7 @@
                         size_hint: None, None
                         size: dp(36), dp(36)
                         active: root.consent_accepted
-                        disabled: root.loading or not root.can_submit
+                        disabled: root.form_locked or root.submitting
                         on_active: root.consent_accepted = self.active
                     MDLabel:
                         text: "I confirm these details and photos are mine and agree they may be reviewed for identity verification."
