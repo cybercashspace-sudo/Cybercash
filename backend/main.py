@@ -372,6 +372,9 @@ async def startup_background_tasks():
         from backend.services.airtime_cash_review_outbox import run_airtime_cash_review_email_worker
 
         asyncio.create_task(run_airtime_cash_review_email_worker())
+        from backend.services.agent_kyc_email_outbox import run_agent_kyc_email_outbox_worker
+
+        asyncio.create_task(run_agent_kyc_email_outbox_worker())
 
 # ==========================================
 # CORS CONFIG

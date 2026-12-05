@@ -18,6 +18,7 @@ from .risk_event import RiskEvent
 from .bundle_catalog import BundleCatalog
 from .commission import Commission
 from .agent_profile import AgentProfile
+from .agent_kyc_email_outbox import AgentKycEmailOutbox
 from .airtime_cash import AirtimeCashSale, AirtimeCashSmsLog
 from .airtime_cash_review_outbox import AirtimeCashReviewOutbox
 from .data_order import DataOrder

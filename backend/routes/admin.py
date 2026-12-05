@@ -53,6 +53,8 @@ from backend.services.reconciliation_service import repair_wallet_balance
 from backend.services import loan_service # New Import
 from backend.services.agent_startup_loan import grant_startup_loan_credit
 from backend.services.kyc_storage import decrypt_identity, decrypt_image, image_data_url
+from backend.models import AgentKycEmailOutbox
+from backend.services.agent_kyc_email_outbox import schedule_agent_kyc_email_delivery
 from backend.services.paystack_fulfillment import AGENT_REGISTRATION_TX_TYPE
 
 router = APIRouter(prefix="/admin", tags=["Admin"])
@@ -779,8 +781,22 @@ async def approve_agent_kyc_and_activate(
             currency=str(linked_wallet.currency or "GHS"),
         )
 
+        await db.flush()
+        approval_email = None
+        if linked_user and str(linked_user.email or "").strip():
+            approval_email = AgentKycEmailOutbox(
+                agent_id=db_agent.id,
+                user_id=linked_user.id,
+                profile_id=profile.id,
+                event_kind="approved",
+                idempotency_key=f"agent-kyc-approved-{profile.id}",
+            )
+            db.add(approval_email)
         await db.commit()
         await db.refresh(db_agent)
+        if approval_email is not None:
+            await db.refresh(approval_email)
+            schedule_agent_kyc_email_delivery(approval_email.id)
         return db_agent
     finally:
         await db.close()

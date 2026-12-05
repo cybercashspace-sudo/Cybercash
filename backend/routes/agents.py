@@ -4,7 +4,6 @@ from sqlalchemy import select
 from sqlalchemy.orm import selectinload
 from typing import List
 from datetime import date
-import html
 
 from backend.database import get_db
 from backend.models import User, Agent, Wallet, Transaction, Payment, AgentProfile # Import Payment model
@@ -24,7 +23,8 @@ from backend.services.kyc_storage import (
     encrypt_image,
     normalize_image,
 )
-from backend.core.mailer import send_email
+from backend.services.agent_kyc_email_outbox import schedule_agent_kyc_email_delivery
+from backend.models import AgentKycEmailOutbox
 from backend.services.commission_service import record_commission
 from backend.services.manual_airtime import create_manual_airtime_order, schedule_manual_airtime_email
 from backend.services.paystack_fulfillment import (
@@ -48,8 +48,6 @@ router = APIRouter(
     prefix="/agents",
     tags=["Agents"]
 )
-
-KYC_REVIEW_EMAIL = "Cybercashspace360@gmail.com"
 
 momo_service = MomoService() # Initialize MomoService
 
@@ -846,28 +844,28 @@ async def submit_agent_kyc(
         agent.status = "pending_kyc_review"
         db.add(profile)
         db.add(agent)
+        await db.flush()
+        outbox = AgentKycEmailOutbox(
+            agent_id=agent.id,
+            user_id=current_user.id,
+            profile_id=profile.id,
+            event_kind="review_requested",
+            idempotency_key=f"agent-kyc-review-{profile.id}",
+        )
+        db.add(outbox)
         await db.commit()
         await db.refresh(profile)
+        await db.refresh(outbox)
 
-        reference = f"AGENT-KYC-{agent.id}-{profile.created_at.strftime('%Y%m%d') if profile.created_at else 'NEW'}"
-        try:
-            mail_result = await send_email(
-                "CyberCash agent identity review requested",
-                [KYC_REVIEW_EMAIL],
-                (
-                    "<p>A new agent identity submission is ready for review in the CyberCash Admin Dashboard.</p>"
-                    f"<p>Reference: <strong>{html.escape(reference)}</strong></p>"
-                    "<p>For security, identity numbers and photos are available only through the authenticated admin review screen.</p>"
-                ),
-                idempotency_key=f"agent-kyc-submission-{agent.id}-{profile.id}",
-            )
-        except Exception:
-            mail_result = {"status": "error"}
+        reference = f"AGENT-KYC-{agent.id}-{profile.id}"
+        schedule_agent_kyc_email_delivery(outbox.id)
         return {
             "agent_id": agent.id,
             "kyc_status": profile.kyc_status,
             "reference": reference,
-            "notification_sent": str((mail_result or {}).get("status", "")).lower() in {"queued", "sent", "delivered"},
+            "notification_status": "queued",
+            "notification_queued": True,
+            "notification_sent": False,
         }
     except HTTPException:
         raise

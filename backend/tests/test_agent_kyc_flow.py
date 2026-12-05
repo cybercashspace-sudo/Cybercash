@@ -1,12 +1,14 @@
+import asyncio
 import io
 import struct
+from datetime import datetime, timedelta, timezone
 import zlib
 from unittest.mock import AsyncMock
 
 from PIL import Image
 
 from backend.core.security import create_access_token
-from backend.models import Agent, AgentProfile, Transaction, User, Wallet
+from backend.models import Agent, AgentKycEmailOutbox, AgentProfile, Transaction, User, Wallet
 from backend.services.kyc_storage import decrypt_identity, normalize_image
 
 
@@ -62,8 +64,8 @@ def test_agent_kyc_upload_is_encrypted_and_admin_only(client, db_session, monkey
     from backend.routes import agents as agent_routes
 
     user, agent = _create_paid_agent(db_session)
-    mail = AsyncMock(return_value={"status": "queued", "provider": "email"})
-    monkeypatch.setattr(agent_routes, "send_email", mail)
+    scheduled = []
+    monkeypatch.setattr(agent_routes, "schedule_agent_kyc_email_delivery", scheduled.append)
     files = {
         "ghana_card_front": ("front.jpg", _jpeg_bytes((20, 60, 110)), "image/jpeg"),
         "ghana_card_back": ("back.jpg", _jpeg_bytes((30, 70, 120)), "image/jpeg"),
@@ -83,10 +85,10 @@ def test_agent_kyc_upload_is_encrypted_and_admin_only(client, db_session, monkey
 
     assert response.status_code == 200, response.text
     assert response.json()["kyc_status"] == "pending_admin_review"
-    assert response.json()["notification_sent"] is True
-    mail.assert_awaited_once()
-    assert "123456789" not in mail.await_args.args[2]
-    assert "data:image" not in mail.await_args.args[2]
+    assert response.json()["notification_status"] == "queued"
+    assert response.json()["notification_queued"] is True
+    assert response.json()["notification_sent"] is False
+    assert len(scheduled) == 1
 
     db_session.expire_all()
     profile = db_session.query(AgentProfile).filter_by(user_id=user.id).one()
@@ -97,8 +99,58 @@ def test_agent_kyc_upload_is_encrypted_and_admin_only(client, db_session, monkey
     assert profile.ghana_card_front_encrypted
     updated_agent = db_session.query(Agent).filter_by(id=agent.id).one()
     assert updated_agent.status == "pending_kyc_review"
+    outbox = db_session.query(AgentKycEmailOutbox).filter_by(agent_id=agent.id, event_kind="review_requested").one()
+    assert outbox.status == "pending"
+    assert outbox.id in scheduled
 
     assert client.get("/admin/agents/kyc-pending", headers=_headers(user.email)).status_code == 403
+
+
+
+def test_agent_kyc_review_email_retries_provider_failure(client, db_session, monkeypatch):
+    from backend.services import agent_kyc_email_outbox as outbox_service
+
+    user, agent = _create_paid_agent(db_session, user_id=8830, email="kyc-retry@example.com")
+    profile = AgentProfile(
+        user_id=user.id,
+        kyc_status="pending_admin_review",
+        created_at=datetime.now(timezone.utc),
+    )
+    db_session.add(profile)
+    db_session.flush()
+    outbox = AgentKycEmailOutbox(
+        agent_id=agent.id,
+        user_id=user.id,
+        profile_id=profile.id,
+        event_kind="review_requested",
+        idempotency_key=f"agent-kyc-review-{profile.id}",
+    )
+    db_session.add(outbox)
+    db_session.commit()
+    outbox_id = outbox.id
+    mail = AsyncMock(side_effect=[
+        {"status": "error", "detail": "Email temporarily unavailable."},
+        {"status": "queued", "provider": "email"},
+    ])
+    monkeypatch.setattr(outbox_service, "send_email", mail)
+
+    assert asyncio.run(outbox_service.process_agent_kyc_email_outbox(outbox_ids=[outbox_id])) == 1
+    db_session.expire_all()
+    queued = db_session.query(AgentKycEmailOutbox).filter_by(id=outbox_id).one()
+    assert queued.status == "pending"
+    assert queued.attempts == 1
+    assert queued.last_error == "email_provider_unavailable"
+
+    queued.next_attempt_at = datetime.now(timezone.utc) - timedelta(seconds=1)
+    db_session.commit()
+    assert asyncio.run(outbox_service.process_agent_kyc_email_outbox(outbox_ids=[outbox_id])) == 1
+    db_session.expire_all()
+    sent = db_session.query(AgentKycEmailOutbox).filter_by(id=outbox_id).one()
+    assert sent.status == "sent"
+    assert sent.sent_at is not None
+    assert mail.await_count == 2
+    assert "Cybercashspace360@gmail.com" in mail.await_args_list[0].args[1][0]
+    assert "data:image" not in mail.await_args_list[0].args[2]
 
 
 def test_agent_kyc_status_translates_legacy_pending_profile(client, db_session):
@@ -187,6 +239,9 @@ def test_admin_reviews_and_approves_only_a_complete_paid_kyc(client, db_session,
     assert updated_agent.status == "active"
     assert updated_profile.kyc_status == "approved"
     assert updated_agent.float_balance > 0
+    approval_email = db_session.query(AgentKycEmailOutbox).filter_by(agent_id=agent.id, event_kind="approved").one()
+    assert approval_email.user_id == user.id
+    assert approval_email.idempotency_key
 
 
 def test_legacy_agent_approve_endpoint_cannot_bypass_kyc(client, db_session, admin_auth_headers):
