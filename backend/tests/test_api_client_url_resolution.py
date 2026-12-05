@@ -239,3 +239,8 @@ def test_environment_api_urls_only_return_configured_backend(monkeypatch):
 
     assert environment.resolve_api_urls() == ["https://api.cybercash.space"]
 
+def test_app_startup_splash_does_not_add_multi_second_wait():
+    from core.config import config
+
+    assert config.startup_splash_seconds <= 0.5
+
