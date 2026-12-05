@@ -43,6 +43,8 @@ jobs:
           python-version: "3.11"
           cache: pip
           cache-dependency-path: backend/requirements.txt
+      - name: Install headless display
+        run: sudo apt-get update && sudo apt-get install -y xvfb xclip xsel
       - name: Install backend runtime and test dependencies
         run: |
           python -m pip install --upgrade pip
@@ -50,4 +52,4 @@ jobs:
       - name: Run KYC and API connectivity regression tests
         env:
           RUNNING_TESTS: "true"
-        run: python -m pytest -q backend/tests/test_agent_kyc_flow.py backend/tests/test_api_client_url_resolution.py tests/test_send_btc_navigation.py tests/test_card_screen_flows.py
+        run: xvfb-run -a python -m pytest -q backend/tests/test_agent_kyc_flow.py backend/tests/test_api_client_url_resolution.py tests/test_send_btc_navigation.py tests/test_card_screen_flows.py
