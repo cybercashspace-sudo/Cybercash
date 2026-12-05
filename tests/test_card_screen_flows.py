@@ -6,7 +6,7 @@ from screens.cards import KV, VirtualCardScreen
 def test_virtual_card_request_uses_backend_route_and_confirms_wallet_fee():
     source = inspect.getsource(VirtualCardScreen)
 
-    assert "Request a Virtual Card" in KV
+    assert "Request Virtual Card" in KV
     assert "configured card issuance fee" in source
     assert '"/virtualcards/request"' in source
 
