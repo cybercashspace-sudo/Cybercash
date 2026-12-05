@@ -6,16 +6,21 @@ on:
       - codex-branded-apk-main
     paths:
       - "backend/**"
+      - "api/client.py"
+      - "core/environment.py"
       - "features/agent/agent_kyc.py"
       - "features/agent/agent_kyc.kv"
       - "screens/admin_agent_approvals.py"
       - "tests/test_agent_kyc_screen.py"
+      - "backend/tests/test_api_client_url_resolution.py"
       - ".github/workflows/kyc-regression.yml"
   pull_request:
     branches:
       - codex-branded-apk-main
     paths:
       - "backend/**"
+      - "api/client.py"
+      - "core/environment.py"
       - "features/agent/agent_kyc.py"
       - "features/agent/agent_kyc.kv"
       - "screens/admin_agent_approvals.py"
@@ -39,4 +44,4 @@ jobs:
       - name: Run KYC backend regression tests
         env:
           RUNNING_TESTS: "true"
-        run: python -m pytest -q backend/tests/test_agent_kyc_flow.py
+        run: python -m pytest -q backend/tests/test_agent_kyc_flow.py backend/tests/test_api_client_url_resolution.py
