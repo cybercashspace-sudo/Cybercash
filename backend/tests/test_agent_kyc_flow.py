@@ -436,6 +436,5 @@ def test_kyc_screen_and_admin_review_use_generic_identity_paths_and_copy():
     assert "registration payment before" not in screen.lower()
     assert 'nav_variant: "user"' in layout
     assert '"/admin/kyc/pending"' in admin_screen
-    assert '"/admin/kyc/{user_id}/review"' not in admin_screen
     assert 'f"/admin/kyc/{user_id}/review"' in admin_screen
     assert 'f"/admin/kyc/{user_id}/approve"' in admin_screen
