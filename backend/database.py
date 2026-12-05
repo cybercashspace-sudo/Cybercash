@@ -1,4 +1,6 @@
 import os
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+
 from sqlalchemy.ext.asyncio import create_async_engine, AsyncSession, async_sessionmaker
 from sqlalchemy import create_engine
 from sqlalchemy.orm import DeclarativeBase, sessionmaker
@@ -11,17 +13,48 @@ load_dotenv(dotenv_path)
 # ==========================================
 # DATABASE URLS
 # ==========================================
-# Render supplies postgres:// URLs; SQLAlchemy needs explicit sync/async drivers.
+# Render and Prisma may provide different PostgreSQL driver schemes.
+# Use asyncpg for async sessions and psycopg2 for sync tools.
 def _normalize_database_url(url: str, *, asynchronous: bool) -> str:
     value = str(url or "").strip()
-    if value.startswith("postgres://"):
-        value = "postgresql://" + value[len("postgres://"):]
+    scheme, separator, remainder = value.partition("://")
+    if not separator:
+        return value
 
-    if asynchronous and value.startswith("postgresql://"):
-        return "postgresql+asyncpg://" + value[len("postgresql://"):]
-    if not asynchronous and value.startswith("postgresql+asyncpg://"):
-        return "postgresql://" + value[len("postgresql+asyncpg://"):]
-    return value
+    scheme = scheme.lower()
+    postgres_schemes = {
+        "postgres",
+        "postgresql",
+        "postgresql+asyncpg",
+        "postgresql+psycopg",
+        "postgresql+psycopg2",
+    }
+    if scheme not in postgres_schemes:
+        return value
+
+    driver = "postgresql+asyncpg" if asynchronous else "postgresql+psycopg2"
+    value = f"{driver}://{remainder}"
+
+    if not asynchronous:
+        return value
+
+    # asyncpg accepts ssl, while libpq clients commonly use sslmode.
+    # Parse the query to preserve encoded values and unrelated parameters.
+    parts = urlsplit(value)
+    query = parse_qsl(parts.query, keep_blank_values=True)
+    ssl_value = None
+    normalized_query = []
+    for key, item in query:
+        if key.lower() in {"sslmode", "ssl"}:
+            if ssl_value is None:
+                ssl_value = item
+            continue
+        normalized_query.append((key, item))
+    if ssl_value is not None:
+        normalized_query.append(("ssl", ssl_value))
+    return urlunsplit(
+        (parts.scheme, parts.netloc, parts.path, urlencode(normalized_query), parts.fragment)
+    )
 
 
 SYNC_DATABASE_URL = _normalize_database_url(
@@ -83,5 +116,4 @@ async def get_db() -> AsyncSession:
 # ==========================================
 async def init_db():
     async with async_engine.begin() as conn:
-        # Creates all tables if not exist
         await conn.run_sync(Base.metadata.create_all)
