@@ -127,40 +127,21 @@ def _is_loopback_url(value: str) -> bool:
 
 
 def resolve_api_urls(environment: Environment | None = None) -> list[str]:
+    """Return the single configured API origin.
+
+    Legacy domains can point at old deployments, multiplying request timeouts
+    and splitting authenticated users across backends. Keep all clients on the
+    configured service until an operator changes that URL.
+    """
     load_runtime_environment()
     env = environment or resolve_environment()
-    urls: list[str] = []
-    seen: set[str] = set()
-    primary = resolve_api_base_url(env)
-    local_desktop_development = (
-        env == Environment.DEVELOPMENT
-        and not _is_mobile_platform()
-        and _is_loopback_url(primary)
-    )
-
-    def _append(value: str) -> None:
-        normalized = _normalize_url(value)
-        if not normalized:
-            return
-        lowered = normalized.lower()
-        if lowered.startswith(("javascript:", "data:", "file:")):
-            return
-        if _is_loopback_url(normalized) and not local_desktop_development:
-            return
-        if normalized not in seen:
-            seen.add(normalized)
-            urls.append(normalized)
-
-    _append(primary)
-    if local_desktop_development:
-        return urls
-
-    legacy_urls = (
-        "https://cybercash.space",
-        "https://www.cybercash.space",
-        "https://cyber-cash.onrender.com",
-    )
-    for value in legacy_urls:
-        _append(value)
-
-    return urls
+    primary = _normalize_url(resolve_api_base_url(env))
+    if not primary:
+        return []
+    if primary.lower().startswith(("javascript:", "data:", "file:")):
+        return []
+    if _is_loopback_url(primary) and (
+        _is_mobile_platform() or env != Environment.DEVELOPMENT
+    ):
+        return []
+    return [primary]
