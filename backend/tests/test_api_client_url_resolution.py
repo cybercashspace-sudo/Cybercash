@@ -174,9 +174,9 @@ def test_resolve_api_urls_deduplicates_and_rejects_backend_leaks(monkeypatch):
 
     urls = client.resolve_api_urls()
 
-    assert urls[0] == "https://api.cybercash.space"
-    assert urls.count("https://api.cybercash.space") == 1
+    assert urls == ["https://api.cybercash.space"]
     assert all("localhost" not in url for url in urls)
+    assert all("onrender.com" not in url for url in urls)
     assert all("javascript:" not in url.lower() for url in urls)
 
 
