@@ -76,8 +76,8 @@ class AgentKycScreen(ResponsiveScreen):
             self.status_text = "We could not load your verification status. Try again."
             self._show_message("Identity verification", self.status_text)
 
-    def pull_to_refresh(self):
-        self.load_kyc_status()
+    # Inherit ResponsiveScreen's shared pull_to_refresh(done=None) handler.
+    # The shared handler routes agent_kyc to load_kyc_status and completes KivyMD's spinner safely.
 
     def _status_worker(self, generation):
         try:
