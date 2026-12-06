@@ -30,6 +30,7 @@ from core.session import session
 from core.popup_manager import show_confirm_dialog, show_custom_dialog, show_message_dialog
 from components.app_snackbar import show_app_snackbar
 from utils.formatter import safe_float
+from utils.transaction_details import transaction_detail_message
 
 AGENT_REGISTRATION_FEE_GHS = 100.0
 AGENT_STARTUP_LOAN_GHS = 50.0
@@ -1019,13 +1020,20 @@ class DashboardScreen(PullToRefreshMixin, MDScreen):
         color = POSITIVE_COLOR if positive else NEGATIVE_COLOR
         return icon, color
 
+    def _show_recent_transaction_details(self, tx: dict) -> None:
+        show_message_dialog(
+            self,
+            title="Transaction details",
+            message=transaction_detail_message(tx, self._friendly_title(tx)),
+            close_label="Close",
+        )
+
     def _build_recent_item(self, tx: dict) -> MDCard:
         app = MDApp.get_running_app()
         amount = safe_float(tx.get("amount", 0.0))
         positive = amount >= 0
         sign = "+" if positive else "-"
         icon_name, icon_color = self._friendly_icon(tx)
-        detail_text = self._transfer_breakdown_text(tx)
         layout_scale = float(self.layout_scale or 1.0)
         text_scale = float(self.text_scale or 1.0)
         icon_scale = float(self.icon_scale or 1.0)
@@ -1035,18 +1043,24 @@ class DashboardScreen(PullToRefreshMixin, MDScreen):
 
         card = MDCard(
             size_hint_y=None,
-            height=dp((98 if detail_text else 82) * layout_scale),
+            height=dp(74 * layout_scale),
             radius=[dp(16 * layout_scale)],
             md_bg_color=app.ui_surface,
-            padding=[dp(10 * layout_scale), dp(10 * layout_scale), dp(12 * layout_scale), dp(10 * layout_scale)],
+            padding=[dp(10 * layout_scale), dp(8 * layout_scale), dp(12 * layout_scale), dp(8 * layout_scale)],
             line_color=[0.20, 0.23, 0.28, 0.62],
             elevation=0,
         )
-        row = MDBoxLayout(orientation="horizontal", spacing=dp(9 * layout_scale))
+        card.bind(on_release=lambda *_args, record=dict(tx): self._show_recent_transaction_details(record))
+        row = MDBoxLayout(
+            orientation="horizontal",
+            spacing=dp(9 * layout_scale),
+            size_hint_y=None,
+            height=dp(50 * layout_scale),
+        )
 
         icon_wrap = MDCard(
             size_hint=(None, None),
-            size=(dp(44 * layout_scale), dp(44 * layout_scale)),
+            size=(dp(42 * layout_scale), dp(42 * layout_scale)),
             radius=[dp(12 * layout_scale)],
             md_bg_color=icon_bg,
             line_color=icon_line,
@@ -1064,56 +1078,61 @@ class DashboardScreen(PullToRefreshMixin, MDScreen):
         )
         icon_wrap.add_widget(icon_button)
 
-        text_col = MDBoxLayout(orientation="vertical", spacing=dp(2 * layout_scale))
-        text_col.add_widget(
-            MDLabel(
-                text=self._friendly_title(tx),
-                font_style="Title",
-                font_name=FONT_SEMIBOLD,
-                font_size=sp(15 * text_scale),
-                bold=True,
-                theme_text_color="Custom",
-                text_color=app.ui_text_primary,
-                shorten=True,
-                shorten_from="right",
-            )
+        text_col = MDBoxLayout(
+            orientation="vertical",
+            spacing=dp(3 * layout_scale),
+            size_hint_x=1,
+            size_hint_y=None,
+            height=dp(42 * layout_scale),
         )
-        text_col.add_widget(
-            MDLabel(
-                text=self._friendly_time(str(tx.get("timestamp", "") or "")),
-                font_style="Body",
-                font_name=FONT_REGULAR,
-                font_size=sp(11 * text_scale),
-                theme_text_color="Custom",
-                text_color=app.ui_text_secondary,
-            )
+        title_label = MDLabel(
+            text=self._friendly_title(tx),
+            font_style="Title",
+            font_name=FONT_SEMIBOLD,
+            font_size=sp(14 * text_scale),
+            bold=True,
+            theme_text_color="Custom",
+            text_color=app.ui_text_primary,
+            shorten=True,
+            shorten_from="right",
+            size_hint_y=None,
+            height=dp(21 * layout_scale),
+            max_lines=1,
         )
-        if detail_text:
-            text_col.add_widget(
-                MDLabel(
-                    text=detail_text,
-                    font_style="Body",
-                    font_name=FONT_REGULAR,
-                    font_size=sp(10.5 * text_scale),
-                    theme_text_color="Custom",
-                    text_color=app.ui_text_secondary,
-                    shorten=True,
-                    shorten_from="right",
-                )
-            )
+        title_label.bind(width=lambda label, width: setattr(label, "text_size", (width, None)))
+        text_col.add_widget(title_label)
+        time_label = MDLabel(
+            text=self._friendly_time(str(tx.get("timestamp") or tx.get("created_at") or "")),
+            font_style="Body",
+            font_name=FONT_REGULAR,
+            font_size=sp(10.5 * text_scale),
+            theme_text_color="Custom",
+            text_color=app.ui_text_secondary,
+            size_hint_y=None,
+            height=dp(17 * layout_scale),
+            max_lines=1,
+        )
+        time_label.bind(width=lambda label, width: setattr(label, "text_size", (width, None)))
+        text_col.add_widget(time_label)
 
         amount_label = MDLabel(
             text=f"{sign} GHS {self._format_amount(abs(amount))}",
             size_hint_x=None,
             width=dp(124 * layout_scale),
+            size_hint_y=None,
+            height=dp(42 * layout_scale),
             halign="right",
             valign="center",
             font_name=FONT_SEMIBOLD,
-            font_size=sp(15 * text_scale),
+            font_size=sp(12.5 * text_scale),
             bold=True,
             theme_text_color="Custom",
             text_color=app.emerald if positive else app.error,
+            shorten=True,
+            shorten_from="left",
+            max_lines=1,
         )
+        amount_label.bind(width=lambda label, width: setattr(label, "text_size", (width, None)))
 
         row.add_widget(icon_wrap)
         row.add_widget(text_col)
