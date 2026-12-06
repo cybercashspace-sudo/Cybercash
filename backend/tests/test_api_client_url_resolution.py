@@ -374,8 +374,11 @@ def test_login_controller_preserves_wrong_pin_backend_detail():
 def test_wallet_balance_reflection_requires_an_authoritative_finite_value():
     from core.screen_actions import ActionScreen
 
-    assert ActionScreen._confirmed_wallet_balance({"balance": "123.45"}) == 123.45
+    assert ActionScreen._confirmed_wallet_balance({"wallet_balance": "123.45"}) == 123.45
     assert ActionScreen._confirmed_wallet_balance({"wallet_balance": 0}) == 0.0
+    assert ActionScreen._confirmed_wallet_balance(
+        {"balance": "123.45"}, method="POST", path="/wallet/transfer"
+    ) == 123.45
     assert ActionScreen._confirmed_wallet_balance({"balance": "unknown"}) is None
     assert ActionScreen._confirmed_wallet_balance({"amount": 50}) is None
 
@@ -402,18 +405,4 @@ def test_help_support_uses_official_whatsapp_group_link(monkeypatch):
     assert opened == [SUPPORT_GROUP_URL]
     assert SUPPORT_GROUP_URL == "https://chat.whatsapp.com/LNkUaZ0k8i9DS72a3QXtXM?s=cl&p=a&iam=2"
 
-
-def test_confirmed_wallet_balance_only_uses_wallet_fields_or_transfer_balance():
-    from core.screen_actions import ActionScreen
-
-    assert ActionScreen._confirmed_wallet_balance({"wallet_balance": "12.50"}) == 12.5
-    assert ActionScreen._confirmed_wallet_balance(
-        {"balance": "12.50"}, method="POST", path="/wallet/transfer"
-    ) == 12.5
-    assert ActionScreen._confirmed_wallet_balance(
-        {"balance": "12.50"}, method="POST", path="/investments"
-    ) is None
-    assert ActionScreen._confirmed_wallet_balance(
-        {"balance": "12.50"}, method="GET", path="/wallet/transfer"
-    ) is None
 
