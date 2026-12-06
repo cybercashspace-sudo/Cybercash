@@ -67,7 +67,7 @@ def test_card_load_field_uses_supported_shared_text_field_mode():
 
 def test_card_screen_copy_is_concise_and_live_values_remain_bound():
     assert 'text: "External use depends on issuer support."' in KV
-    assert 'text: "Recent Activity"' in KV
+    assert 'text: "Transactions"' in KV
     assert "licensed card issuer" not in KV
     assert "SECURE  •  DIGITAL  •  CONNECTED" not in KV
     assert "This amount is loaded from your wallet into the card." not in KV
@@ -79,3 +79,10 @@ def test_card_screen_copy_is_concise_and_live_values_remain_bound():
     source = inspect.getsource(VirtualCardScreen)
     assert "configured card issuance fee" in source
     assert "shown once" in source
+
+def test_card_cvv_and_recent_transactions_are_clear_and_compact():
+    source = inspect.getsource(VirtualCardScreen)
+    assert 'self.cvv = self._raw_cvv if self._raw_cvv else "Not available"' in source
+    assert VirtualCardScreen._format_transaction_timestamp("2026-12-06T14:07:59Z") == "06 Dec · 14:07"
+    assert VirtualCardScreen._friendly_transaction_title({}, "VIRTUAL_CARD_ISSUANCE_FEE") == "Card fee"
+    assert VirtualCardScreen._friendly_transaction_title({"merchant_name": "  Demo   Store "}, "CARD_SPEND") == "Demo Store"
