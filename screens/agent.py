@@ -25,6 +25,7 @@ from core.navigation import navigate, navigate_back
 from core.popup_manager import show_custom_dialog, show_message_dialog
 from core.responsive_screen import ResponsiveScreen
 from utils.network import detect_network, normalize_ghana_number
+from utils.transaction_details import transaction_detail_message
 
 FONT_REGULAR = "Roboto"
 FONT_SEMIBOLD = "Roboto"
@@ -1199,6 +1200,15 @@ class AgentScreen(ResponsiveScreen):
         if not app.go_to_screen("agent_api", fallback="agent", transition_style="fade"):
             show_message_dialog(self, title="API access", message="Could not open API settings. Please try again.", close_label="Close")
 
+    def _show_agent_transaction_details(self, tx: dict) -> None:
+        tx_type = str(tx.get("type", "") or "").strip()
+        show_message_dialog(
+            self,
+            title="Transaction details",
+            message=transaction_detail_message(tx, self._friendly_type(tx_type)),
+            close_label="Close",
+        )
+
     def _build_tx_card(self, tx: dict) -> MDCard:
         tx_type = str(tx.get("type", "") or "")
         tx_key = tx_type.lower()
@@ -1212,33 +1222,33 @@ class AgentScreen(ResponsiveScreen):
         sign = "+" if positive else "-"
         amount_color = POSITIVE_COLOR if positive else NEGATIVE_COLOR
         icon_name = "arrow-top-right" if positive else "arrow-bottom-right"
-        status_text = str(tx.get("status", "unknown") or "unknown").replace("_", " ").title()
-        when = self._friendly_time(str(tx.get("timestamp", "") or ""))
-        counterparty = self._extract_counterparty(tx)
+        when = self._friendly_time(str(tx.get("timestamp", "") or tx.get("created_at", "") or ""))
         layout_scale = float(self.layout_scale or 1.0)
         text_scale = float(self.text_scale or 1.0)
         icon_scale = float(self.icon_scale or 1.0)
         icon_bg = [0.21, 0.33, 0.24, 0.94] if positive else [0.33, 0.19, 0.16, 0.94]
         icon_line = [0.50, 0.73, 0.57, 0.34] if positive else [0.86, 0.47, 0.39, 0.28]
-        detail_parts = [status_text] if status_text else []
-        if counterparty and counterparty != "-":
-            detail_parts.append(counterparty)
-        detail_text = " | ".join(detail_parts)
 
         card = MDCard(
             size_hint_y=None,
-            height=dp((98 if detail_text else 82) * layout_scale),
+            height=dp(74 * layout_scale),
             radius=[dp(16 * layout_scale)],
             md_bg_color=TX_CARD_BG,
-            padding=[dp(10 * layout_scale), dp(10 * layout_scale), dp(12 * layout_scale), dp(10 * layout_scale)],
+            padding=[dp(10 * layout_scale), dp(8 * layout_scale), dp(12 * layout_scale), dp(8 * layout_scale)],
             line_color=[0.20, 0.23, 0.28, 0.62],
             elevation=0,
         )
-        row = MDBoxLayout(orientation="horizontal", spacing=dp(9 * layout_scale))
+        card.bind(on_release=lambda *_args, record=dict(tx): self._show_agent_transaction_details(record))
+        row = MDBoxLayout(
+            orientation="horizontal",
+            spacing=dp(9 * layout_scale),
+            size_hint_y=None,
+            height=dp(50 * layout_scale),
+        )
 
         icon_wrap = MDCard(
             size_hint=(None, None),
-            size=(dp(44 * layout_scale), dp(44 * layout_scale)),
+            size=(dp(42 * layout_scale), dp(42 * layout_scale)),
             radius=[dp(12 * layout_scale)],
             md_bg_color=icon_bg,
             line_color=icon_line,
@@ -1257,56 +1267,61 @@ class AgentScreen(ResponsiveScreen):
         icon_anchor.add_widget(icon_button)
         icon_wrap.add_widget(icon_anchor)
 
-        text_col = MDBoxLayout(orientation="vertical", spacing=dp(2 * layout_scale))
-        text_col.add_widget(
-            MDLabel(
-                text=self._friendly_type(tx_type),
-                font_style="Title",
-                font_name=FONT_SEMIBOLD,
-                font_size=sp(15 * text_scale),
-                bold=True,
-                theme_text_color="Custom",
-                text_color=[0.94, 0.93, 0.90, 1],
-                shorten=True,
-                shorten_from="right",
-            )
+        text_col = MDBoxLayout(
+            orientation="vertical",
+            spacing=dp(3 * layout_scale),
+            size_hint_x=1,
+            size_hint_y=None,
+            height=dp(42 * layout_scale),
         )
-        text_col.add_widget(
-            MDLabel(
-                text=when,
-                font_style="Body",
-                font_name=FONT_REGULAR,
-                font_size=sp(11 * text_scale),
-                theme_text_color="Custom",
-                text_color=[0.72, 0.72, 0.74, 1],
-            )
+        title_label = MDLabel(
+            text=self._friendly_type(tx_type),
+            font_style="Title",
+            font_name=FONT_SEMIBOLD,
+            font_size=sp(14 * text_scale),
+            bold=True,
+            theme_text_color="Custom",
+            text_color=[0.94, 0.93, 0.90, 1],
+            shorten=True,
+            shorten_from="right",
+            size_hint_y=None,
+            height=dp(21 * layout_scale),
+            max_lines=1,
         )
-        if detail_text:
-            text_col.add_widget(
-                MDLabel(
-                    text=detail_text,
-                    font_style="Body",
-                    font_name=FONT_REGULAR,
-                    font_size=sp(10.5 * text_scale),
-                    theme_text_color="Custom",
-                    text_color=[0.68, 0.70, 0.72, 1],
-                    shorten=True,
-                    shorten_from="right",
-                )
-            )
+        title_label.bind(width=lambda label, width: setattr(label, "text_size", (width, None)))
+        text_col.add_widget(title_label)
+        date_label = MDLabel(
+            text=when,
+            font_style="Body",
+            font_name=FONT_REGULAR,
+            font_size=sp(10.5 * text_scale),
+            theme_text_color="Custom",
+            text_color=[0.72, 0.72, 0.74, 1],
+            size_hint_y=None,
+            height=dp(17 * layout_scale),
+            max_lines=1,
+        )
+        date_label.bind(width=lambda label, width: setattr(label, "text_size", (width, None)))
+        text_col.add_widget(date_label)
 
         amount_label = MDLabel(
             text=f"{sign} GHS {self._format_amount(amount)}",
             size_hint_x=None,
             width=dp(124 * layout_scale),
+            size_hint_y=None,
+            height=dp(42 * layout_scale),
             halign="right",
             valign="center",
             font_name=FONT_SEMIBOLD,
-            font_size=sp(15 * text_scale),
+            font_size=sp(12.5 * text_scale),
             bold=True,
             theme_text_color="Custom",
             text_color=amount_color,
+            shorten=True,
+            shorten_from="left",
+            max_lines=1,
         )
+        amount_label.bind(width=lambda label, width: setattr(label, "text_size", (width, None)))
 
         row.add_widget(icon_wrap)
         row.add_widget(text_col)
