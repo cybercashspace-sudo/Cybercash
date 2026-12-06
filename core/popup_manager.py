@@ -30,7 +30,14 @@ def _normalize_whitespace(text: str) -> str:
     return re.sub(r"\s+", " ", str(text or "")).strip()
 
 
-def _friendly_title(title: str) -> str:
+def _friendly_title(title: str, message: str = "") -> str:
+    detail = _normalize_whitespace(message).lower()
+    if detail.startswith("no internet connection"):
+        return "No Internet"
+    if detail.startswith("poor connection"):
+        return "Poor Connection"
+    if detail.startswith("slow network"):
+        return "Slow Network"
     cleaned = _normalize_whitespace(title)
     return cleaned if cleaned else "Notice"
 
@@ -231,7 +238,8 @@ def show_message_dialog(
         spacing=dp(12),
         padding=[dp(14), dp(14), dp(14), dp(14)],
     )
-    message_label = _make_text_label(_friendly_message(message))
+    friendly_message = _friendly_message(message)
+    message_label = _make_text_label(friendly_message)
     _resize_label_text(message_label)
 
     container.add_widget(_make_dialog_icon("information-outline"))
@@ -268,7 +276,7 @@ def show_message_dialog(
     container.add_widget(scroll)
     container.add_widget(actions)
 
-    popup = _make_popup(title, container, auto_dismiss=False, height=360)
+    popup = _make_popup(_friendly_title(title, friendly_message), container, auto_dismiss=False, height=360)
     _bind_popup_lifecycle(owner, popup)
     popup.bind(on_dismiss=_resolve_close)
     owner._active_dialog = popup

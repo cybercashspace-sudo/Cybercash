@@ -23,10 +23,11 @@ try:
 except Exception:
     Retry = None
 
-DEFAULT_CONNECT_TIMEOUT_SECONDS = 4
-DEFAULT_READ_TIMEOUT_SECONDS = int(getattr(app_config, "request_timeout", 15) or 15)
+DEFAULT_CONNECT_TIMEOUT_SECONDS = 3
+DEFAULT_READ_TIMEOUT_SECONDS = int(getattr(app_config, "request_timeout", 10) or 10)
 DEFAULT_TIMEOUT = (DEFAULT_CONNECT_TIMEOUT_SECONDS, DEFAULT_READ_TIMEOUT_SECONDS)
-FAST_TIMEOUT = (2, 6)
+FAST_TIMEOUT = (1.5, 5)
+SAFE_FAST_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 RETRY_STATUS_CODES = (429, 500, 502, 503, 504)
 FAILOVER_STATUS_CODES = (502, 503, 504)
 PAYSTACK_FAILOVER_STATUS_CODES = (500, 502, 503, 504)
@@ -126,11 +127,31 @@ class APIClient:
         if base_url is None:
             self.base_urls = resolve_api_urls()
             self.base_url = self.base_urls[0]
-        self.session = requests.Session()
-        self._request_lock = threading.RLock()
-        self._install_retries()
+        self.session = self._new_session()
+        self._default_session = self.session
+        self._thread_sessions = threading.local()
 
-    def _install_retries(self) -> None:
+    def _new_session(self):
+        session_obj = requests.Session()
+        self._install_retries(session_obj)
+        return session_obj
+
+    def _request_session(self):
+        # requests.Session is not guaranteed to be thread-safe. Keep connection
+        # pools per worker thread so a slow request cannot serialize dashboard
+        # refreshes and other independent API calls behind one global lock.
+        if self.session is not self._default_session:
+            # Preserve injected sessions used by tests and supported callers.
+            return self.session
+        if threading.current_thread() is threading.main_thread():
+            return self.session
+        session_obj = getattr(self._thread_sessions, "session", None)
+        if session_obj is None:
+            session_obj = self._new_session()
+            self._thread_sessions.session = session_obj
+        return session_obj
+
+    def _install_retries(self, session_obj=None) -> None:
         if Retry is None:
             return
 
@@ -139,17 +160,17 @@ class APIClient:
             connect=1,
             read=0,
             status=1,
-            backoff_factor=0.25,
+            backoff_factor=0.2,
             status_forcelist=RETRY_STATUS_CODES,
-            # POST can create money movements, API credentials, or other
-            # one-time resources. Replaying after a server error may duplicate
-            # an operation that committed before its response was lost.
-            allowed_methods=frozenset({"GET", "PUT", "PATCH", "DELETE", "OPTIONS", "HEAD"}),
+            # Never replay writes: a response timeout cannot tell whether a
+            # financial operation committed on the server.
+            allowed_methods=SAFE_FAST_METHODS,
             raise_on_status=False,
         )
-        adapter = HTTPAdapter(max_retries=retry)
-        self.session.mount("https://", adapter)
-        self.session.mount("http://", adapter)
+        adapter = HTTPAdapter(max_retries=retry, pool_connections=4, pool_maxsize=8)
+        target = session_obj or self.session
+        target.mount("https://", adapter)
+        target.mount("http://", adapter)
 
     @staticmethod
     def _safe_json(response):
@@ -160,11 +181,45 @@ class APIClient:
             return {"detail": sanitize_backend_message(text or f"HTTP {response.status_code}")}
 
     @staticmethod
+    def _android_network_connected():
+        """Return Android's active network state, or None when unavailable."""
+        if not _is_mobile_platform():
+            return None
+        try:
+            from jnius import autoclass
+
+            activity = autoclass("org.kivy.android.PythonActivity").mActivity
+            context = autoclass("android.content.Context")
+            manager = activity.getSystemService(context.CONNECTIVITY_SERVICE)
+            info = manager.getActiveNetworkInfo() if manager else None
+            return bool(info and info.isConnected())
+        except Exception:
+            return None
+
+    @staticmethod
     def _timeout_message(exc: Exception) -> str:
-        message = sanitize_backend_message(exc)
-        if isinstance(exc, requests.exceptions.Timeout) or "timed out" in message.lower():
-            return "Backend connection timed out. Please check your internet connection and try again."
-        return message
+        if isinstance(exc, requests.exceptions.Timeout):
+            return "Slow Network. The request is taking longer than usual. Check your signal and try again."
+
+        if isinstance(exc, requests.exceptions.ConnectionError):
+            if APIClient._android_network_connected() is False:
+                return "No Internet Connection. Connect to Wi-Fi or mobile data and try again."
+
+            message = str(exc).lower()
+            offline_markers = (
+                "network is unreachable",
+                "no route to host",
+                "temporary failure in name resolution",
+                "name or service not known",
+                "failed to resolve",
+                "nodename nor servname provided",
+                "getaddrinfo failed",
+            )
+            if any(marker in message for marker in offline_markers):
+                return "No Internet Connection. Check Wi-Fi or mobile data and try again."
+            return "Poor Connection. We could not reach Cyber Cash. Check your signal and try again."
+
+        return sanitize_backend_message(exc)
 
     def _ordered_base_urls(self) -> list[str]:
         urls = []
@@ -215,15 +270,17 @@ class APIClient:
 
         for index, base_url in enumerate(ordered_base_urls):
             try:
-                with self._request_lock:
-                    response = self.session.request(
-                        method=method.upper(),
-                        url=f"{base_url}{path}",
-                        json=payload,
-                        params=params,
-                        headers=request_headers,
-                        timeout=_coerce_timeout(timeout),
-                    )
+                request_timeout = _coerce_timeout(timeout)
+                if str(method or "").upper() in SAFE_FAST_METHODS and timeout == DEFAULT_TIMEOUT:
+                    request_timeout = FAST_TIMEOUT
+                response = self._request_session().request(
+                    method=method.upper(),
+                    url=f"{base_url}{path}",
+                    json=payload,
+                    params=params,
+                    headers=request_headers,
+                    timeout=request_timeout,
+                )
                 data = self._safe_json(response)
                 result = {
                     "ok": response.status_code < 400,
@@ -293,15 +350,14 @@ class APIClient:
                     stream = file_spec[1] if isinstance(file_spec, tuple) and len(file_spec) > 1 else file_spec
                     if hasattr(stream, "seek"):
                         stream.seek(0)
-                with self._request_lock:
-                    response = self.session.request(
-                        method=str(method or "POST").upper(),
-                        url=f"{base_url}{path}",
-                        data=data,
-                        files=files,
-                        headers=request_headers,
-                        timeout=_coerce_timeout(timeout),
-                    )
+                response = self._request_session().request(
+                    method=str(method or "POST").upper(),
+                    url=f"{base_url}{path}",
+                    data=data,
+                    files=files,
+                    headers=request_headers,
+                    timeout=_coerce_timeout(timeout),
+                )
                 result = {
                     "ok": response.status_code < 400,
                     "status_code": response.status_code,

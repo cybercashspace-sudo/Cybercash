@@ -15,8 +15,10 @@ class _FakeSession:
     def __init__(self, responses):
         self.responses = list(responses)
         self.urls = []
+        self.calls = []
 
     def request(self, **kwargs):
+        self.calls.append(kwargs)
         self.urls.append(kwargs["url"])
         response = self.responses.pop(0)
         if isinstance(response, Exception):
@@ -244,3 +246,68 @@ def test_app_startup_splash_does_not_add_multi_second_wait():
 
     assert config.startup_splash_seconds <= 0.5
 
+
+def test_timeout_feedback_is_specific_and_user_facing(monkeypatch):
+    monkeypatch.setattr(client.APIClient, "_android_network_connected", staticmethod(lambda: None))
+
+    assert client.APIClient._timeout_message(
+        client.requests.exceptions.ReadTimeout("read timed out")
+    ).startswith("Slow Network.")
+    assert client.APIClient._timeout_message(
+        client.requests.exceptions.ConnectionError("connection reset")
+    ).startswith("Poor Connection.")
+
+
+def test_offline_android_connection_error_is_reported_as_no_internet(monkeypatch):
+    monkeypatch.setattr(client, "_is_mobile_platform", lambda: True)
+    monkeypatch.setattr(client.APIClient, "_android_network_connected", staticmethod(lambda: False))
+
+    message = client.APIClient._timeout_message(
+        client.requests.exceptions.ConnectionError("connection failed")
+    )
+
+    assert message.startswith("No Internet Connection.")
+
+
+def test_android_connection_error_with_network_is_reported_as_poor_connection(monkeypatch):
+    monkeypatch.setattr(client, "_is_mobile_platform", lambda: True)
+    monkeypatch.setattr(client.APIClient, "_android_network_connected", staticmethod(lambda: True))
+
+    message = client.APIClient._timeout_message(
+        client.requests.exceptions.ConnectionError("connection reset")
+    )
+
+    assert message.startswith("Poor Connection.")
+
+
+def test_network_errors_get_clear_popup_titles():
+    from core.popup_manager import _friendly_title
+
+    assert _friendly_title("Request failed", "No Internet Connection. Try Wi-Fi.") == "No Internet"
+    assert _friendly_title("Request failed", "Poor Connection. Retry.") == "Poor Connection"
+    assert _friendly_title("Request failed", "Slow Network. Retry.") == "Slow Network"
+
+
+def test_safe_read_requests_use_short_timeout_and_worker_sessions_are_isolated():
+    import threading
+
+    api = client.APIClient(base_url="https://primary.test")
+    fake = _FakeSession([_FakeResponse(200, {"status": "ok"})])
+    api.session = fake
+
+    result = api.get("/health")
+
+    assert result["ok"] is True
+    # Injected sessions remain supported; real sessions in worker threads are
+    # isolated so one slow dashboard refresh cannot block another request.
+    assert fake.urls == ["https://primary.test/health"]
+    assert fake.calls[0]["timeout"] == client.FAST_TIMEOUT
+
+    api = client.APIClient(base_url="https://primary.test")
+    worker_sessions = []
+    worker = threading.Thread(target=lambda: worker_sessions.append(api._request_session()))
+    worker.start()
+    worker.join(timeout=2)
+
+    assert not worker.is_alive()
+    assert worker_sessions and worker_sessions[0] is not api.session
