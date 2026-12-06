@@ -86,3 +86,14 @@ def test_card_cvv_and_recent_transactions_are_clear_and_compact():
     assert VirtualCardScreen._format_transaction_timestamp("2026-12-06T14:07:59Z") == "06 Dec · 14:07"
     assert VirtualCardScreen._friendly_transaction_title({}, "VIRTUAL_CARD_ISSUANCE_FEE") == "Card fee"
     assert VirtualCardScreen._friendly_transaction_title({"merchant_name": "  Demo   Store "}, "CARD_SPEND") == "Demo Store"
+
+def test_card_cvv_and_transaction_rows_have_bounded_layout_and_details_popup():
+    assert 'height: dp(46 * root.layout_scale)' in KV
+    assert 'height: dp(48 * root.layout_scale)' in KV
+    source = inspect.getsource(VirtualCardScreen)
+    assert 'height=dp(68 * self.layout_scale)' in source
+    assert 'width=dp(118 * self.layout_scale)' in source
+    assert 'max_lines=1' in source
+    assert 'message=' in source and 'Reference: {reference}' in source
+    assert 'card.bind(on_release=' in source
+    assert '"/virtualcards/{card_id}/transactions"' in source
