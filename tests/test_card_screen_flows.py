@@ -76,3 +76,6 @@ def test_card_screen_copy_is_concise_and_live_values_remain_bound():
     assert "text: root.cardholder" in KV
     assert "text: root.card_balance_display" in KV
     assert '"/virtualcards/me"' in inspect.getsource(VirtualCardScreen)
+    source = inspect.getsource(VirtualCardScreen)
+    assert "configured card issuance fee" in source
+    assert "shown once" in source
