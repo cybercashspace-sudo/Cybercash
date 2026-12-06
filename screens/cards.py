@@ -700,7 +700,7 @@ class VirtualCardScreen(ActionScreen):
             self.card_number_display = self._mask_card_number(self._raw_number)
 
         if self.details_visible:
-            self.cvv = self._raw_cvv if self._raw_cvv else "Securely stored"
+            self.cvv = self._raw_cvv if self._raw_cvv else "Not available"
         else:
             self.cvv = "***"
 
@@ -842,6 +842,31 @@ class VirtualCardScreen(ActionScreen):
         else:
             self._show_popup("Card Updated", "Your card and wallet details are up to date.")
 
+    @staticmethod
+    def _format_transaction_timestamp(value) -> str:
+        raw = str(value or "").strip()
+        if not raw:
+            return ""
+        try:
+            parsed = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+            return parsed.strftime("%d %b · %H:%M")
+        except (TypeError, ValueError):
+            return raw.replace("T", " ")[:16]
+
+    @staticmethod
+    def _friendly_transaction_title(metadata: dict, tx_type: str) -> str:
+        merchant = str(metadata.get("merchant_name") or metadata.get("merchant") or "").strip()
+        if merchant:
+            return " ".join(merchant.split())[:48]
+        labels = {
+            "CARD_LOAD": "Card top-up",
+            "CARD_SPEND": "Card purchase",
+            "CARD_WITHDRAW": "Card withdrawal",
+            "VIRTUAL_CARD_ISSUANCE_FEE": "Card fee",
+        }
+        normalized = str(tx_type or "").strip().upper()
+        return labels.get(normalized, normalized.replace("_", " ").title()[:48] or "Card activity")
+
     def _format_transaction_amount(self, tx_type: str, amount: float, currency: str) -> tuple[str, list[float]]:
         normalized = str(tx_type or "").strip().upper()
         amount = abs(float(amount or 0.0))
@@ -860,7 +885,7 @@ class VirtualCardScreen(ActionScreen):
         if not items:
             container.add_widget(
                 MDLabel(
-                    text="No activity yet.",
+                    text="No transactions yet.",
                     theme_text_color="Secondary",
                     halign="center",
                     font_size=sp(14 * self.text_scale),
@@ -873,12 +898,8 @@ class VirtualCardScreen(ActionScreen):
         for item in [item for item in items if isinstance(item, dict)][:10]:
             metadata = self._parse_metadata(item.get("metadata_json"))
             tx_type = str(item.get("type") or "").strip()
-            title = str(
-                metadata.get("merchant_name")
-                or metadata.get("merchant")
-                or tx_type.replace("_", " ").title()
-            )
-            subtitle = str(item.get("timestamp") or "").replace("T", " ")
+            title = self._friendly_transaction_title(metadata, tx_type)
+            subtitle = self._format_transaction_timestamp(item.get("timestamp"))
             amount_text, amount_color = self._format_transaction_amount(
                 tx_type,
                 safe_float(item.get("amount")),
@@ -897,6 +918,8 @@ class VirtualCardScreen(ActionScreen):
             left.add_widget(
                 MDLabel(
                     text=title,
+                    shorten=True,
+                    shorten_from="right",
                     theme_text_color="Custom",
                     text_color=[1, 1, 1, 0.92],
                     bold=True,
@@ -905,7 +928,7 @@ class VirtualCardScreen(ActionScreen):
             )
             left.add_widget(
                 MDLabel(
-                    text=subtitle[:19] if subtitle else "Recent activity",
+                    text=subtitle or "Date unavailable",
                     theme_text_color="Custom",
                     text_color=[1, 1, 1, 0.56],
                     font_size=sp(11 * self.text_scale),
