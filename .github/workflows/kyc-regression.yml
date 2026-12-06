@@ -12,6 +12,11 @@ on:
       - "core/bottom_nav.py"
       - "tests/test_send_btc_navigation.py"
       - "tests/test_card_screen_flows.py"
+      - "tests/test_transactions_click_details.py"
+      - "screens/dashboard.py"
+      - "screens/agent.py"
+      - "screens/transactions.py"
+      - "utils/transaction_details.py"
       - "features/agent/agent_kyc.py"
       - "features/agent/agent_kyc.kv"
       - "screens/admin_agent_approvals.py"
@@ -26,6 +31,11 @@ on:
       - "api/client.py"
       - "core/environment.py"
       - "core/config.py"
+      - "tests/test_transactions_click_details.py"
+      - "screens/dashboard.py"
+      - "screens/agent.py"
+      - "screens/transactions.py"
+      - "utils/transaction_details.py"
       - "features/agent/agent_kyc.py"
       - "features/agent/agent_kyc.kv"
       - "screens/admin_agent_approvals.py"
@@ -52,4 +62,4 @@ jobs:
       - name: Run KYC and API connectivity regression tests
         env:
           RUNNING_TESTS: "true"
-        run: xvfb-run -a python -m pytest -q backend/tests/test_agent_kyc_flow.py backend/tests/test_api_client_url_resolution.py tests/test_send_btc_navigation.py tests/test_card_screen_flows.py
+        run: xvfb-run -a python -m pytest -q backend/tests/test_agent_kyc_flow.py backend/tests/test_api_client_url_resolution.py tests/test_send_btc_navigation.py tests/test_card_screen_flows.py tests/test_transactions_click_details.py
