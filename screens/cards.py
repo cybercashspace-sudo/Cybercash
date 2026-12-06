@@ -919,10 +919,10 @@ class VirtualCardScreen(ActionScreen):
             self,
             title="Transaction details",
             message=(
-                f"Type: {title}\\n"
-                f"Amount: {amount}\\n"
-                f"Date: {timestamp}\\n"
-                f"Status: {status}\\n"
+                f"Type: {title}\n"
+                f"Amount: {amount}\n"
+                f"Date: {timestamp}\n"
+                f"Status: {status}\n"
                 f"Reference: {reference}"
             ),
             close_label="Close",
