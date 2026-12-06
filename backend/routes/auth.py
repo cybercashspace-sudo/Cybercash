@@ -673,15 +673,25 @@ async def access_account(
         await db.commit()
         await _verify_wallet_for_authenticated_user(db, user.id)
         token = create_jwt(user.id, token_version=int(user.token_version or 0))
+        role = str(user.role or ("agent" if bool(user.is_agent) else "user")).strip().lower()
         return {
             "status": "login_success",
             "access_token": token,
             "first_name": _safe_first_name_from_user(user),
+            "role": role,
             "network": detect_network(identity),
         }
 
-    # New user -> auto registration path.
-    if not normalized_email or not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", normalized_email):
+    # Login requests omit email; they must not fall through to account creation.
+    # Registration uses /auth/register and supplies an email explicitly.
+    if not normalized_email:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Account not found. Check your registered MoMo number or create an account.",
+        )
+
+    # New user -> auto registration path for legacy clients that provide email.
+    if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", normalized_email):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="A valid email address is required to create an account and receive OTPs.",

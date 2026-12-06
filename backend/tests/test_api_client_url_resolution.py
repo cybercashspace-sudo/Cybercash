@@ -311,3 +311,61 @@ def test_safe_read_requests_use_short_timeout_and_worker_sessions_are_isolated()
 
     assert not worker.is_alive()
     assert worker_sessions and worker_sessions[0] is not api.session
+
+
+def test_auth_error_feedback_uses_clear_user_facing_titles():
+    from core.auth_feedback import classify_auth_error
+
+    assert classify_auth_error({"detail": "Invalid PIN"}) == (
+        "Wrong PIN",
+        "Wrong PIN. Check your 4-digit PIN and try again.",
+    )
+    assert classify_auth_error({"detail": "Account not found"}) == (
+        "Invalid User",
+        "No account was found for that MoMo number. Check the number or create an account.",
+    )
+    assert classify_auth_error({"detail": "Slow Network. Please retry."}) == (
+        "Timeout",
+        "Sign-in took too long. Check your connection and try again.",
+    )
+    assert classify_auth_error({"detail": "No Internet Connection. Try Wi-Fi."})[0] == "No Internet"
+    assert classify_auth_error({"detail": "Poor Connection. Retry."})[0] == "Poor Connection"
+
+
+def test_login_role_payload_skips_extra_profile_request():
+    from features.auth.auth_controller import AuthController
+
+    class _AuthService:
+        def login(self, *_args, **_kwargs):
+            return {"access_token": "test-token", "role": "user", "first_name": "Ama"}
+
+    from features.auth import auth_controller as auth_module
+
+    calls = []
+    original_get = auth_module.api_client.get
+    auth_module.api_client.get = lambda *args, **kwargs: calls.append(args) or {}
+    try:
+        result = AuthController(service=_AuthService()).login(
+            "0241234567",
+            "2580",
+            defer_apply=True,
+        )
+    finally:
+        auth_module.api_client.get = original_get
+
+    assert result["role"] == "user"
+    assert calls == []
+
+
+def test_login_controller_preserves_wrong_pin_backend_detail():
+    import pytest
+
+    from core.exceptions import AuthenticationError
+    from features.auth.auth_controller import AuthController
+
+    class _AuthService:
+        def login(self, *_args, **_kwargs):
+            return {"detail": "Invalid PIN"}
+
+    with pytest.raises(AuthenticationError, match="Incorrect PIN"):
+        AuthController(service=_AuthService()).login("0241234567", "2580", defer_apply=True)

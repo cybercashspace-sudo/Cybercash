@@ -7,6 +7,7 @@ from kivy.clock import Clock
 from kivy.lang import Builder
 from kivy.properties import BooleanProperty, ColorProperty, StringProperty
 from kivymd.app import MDApp
+from core.auth_feedback import classify_auth_error
 from core.message_sanitizer import extract_backend_message
 from core.navigation import navigate
 from core.session import session
@@ -239,8 +240,7 @@ class LoginScreen(ResponsiveScreen):
         self._show_login_error(message)
 
     def _show_login_error(self, payload, fallback: str = "Unable to sign in right now.") -> None:
-        message = extract_backend_message(payload, fallback=fallback)
-        title = "Incorrect PIN" if message.startswith("Incorrect PIN.") else "Sign-in failed"
+        title, message = classify_auth_error(payload, fallback=fallback)
         show_message_dialog(self, title=title, message=message, close_label="Close")
 
     def _apply_login_response(self, momo_number: str, result: dict, generation: int | None = None) -> None:

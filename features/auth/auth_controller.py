@@ -6,6 +6,7 @@ from kivymd.app import MDApp
 from api.client import FAST_TIMEOUT, api_client
 from core.app_state import AppState
 from core.exceptions import AuthenticationError, ValidationError
+from core.message_sanitizer import extract_backend_message
 from core.session import session
 from features.auth.auth_service import AuthService
 from features.auth.validators import validate_pin
@@ -45,7 +46,7 @@ class AuthController:
         auth_headers = {"Authorization": f"Bearer {token}"}
         profile_payload = dict(user_payload or {})
         current_role = str(profile_payload.get("role") or result.get("role") or "").strip().lower()
-        if not current_role or (not profile_payload.get("is_admin") and not profile_payload.get("is_agent")):
+        if not current_role:
             try:
                 me_response = api_client.get("/auth/me", headers=auth_headers, timeout=FAST_TIMEOUT)
                 me_payload = self._response_data(me_response)
@@ -142,7 +143,11 @@ class AuthController:
                 self.apply_login_result(result, momo_number=momo_number)
 
         if not token and status not in {"verify_required", "verification_required", "registered", "pending_kyc"}:
-            raise AuthenticationError("Token missing from login response.")
+            detail = extract_backend_message(
+                result,
+                fallback="Unable to sign in right now. Please try again.",
+            )
+            raise AuthenticationError(detail)
 
         return result
 
