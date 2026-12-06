@@ -477,7 +477,7 @@ KV = """
                             hint_text: "Amount to load"
                             helper_text: "This amount is loaded from your wallet into the card."
                             helper_text_mode: "on_focus"
-                            mode: "outlined"
+                            mode: "rectangle"
                             input_filter: "float"
                             size_hint_y: None
                             height: dp(72 * root.layout_scale)
