@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import threading
+import webbrowser
 
 from kivy.clock import Clock
 from kivy.lang import Builder
@@ -18,6 +19,8 @@ from core.bottom_nav import BottomNavBar
 from core.navigation import navigate
 from core.popup_manager import show_confirm_dialog, show_custom_dialog, show_message_dialog
 from core.screen_actions import ActionScreen
+
+SUPPORT_GROUP_URL = "https://chat.whatsapp.com/LNkUaZ0k8i9DS72a3QXtXM?s=cl&p=a&iam=2"
 
 from widgets import GlassCard
 KV = """
@@ -261,8 +264,41 @@ class SettingsScreen(ActionScreen):
             self._go_to_screen("profile")
         elif section_name == "Notifications":
             self.open_notification_preferences()
+        elif section_name == "Support":
+            self.open_support_group()
         else:
             self._show_popup(section_name, f"Manage your {section_name.lower()} settings. This section is coming soon.")
+
+    def open_support_group(self) -> None:
+        if self._launch_external_url(SUPPORT_GROUP_URL):
+            return
+        self._show_popup(
+            "Help & Support",
+            "We couldn't open the Cyber Cash WhatsApp group. Check your internet connection and try again.\n\n"
+            + SUPPORT_GROUP_URL,
+        )
+
+    @staticmethod
+    def _launch_external_url(url: str) -> bool:
+        try:
+            from kivy.utils import platform
+
+            if str(platform or "").lower() == "android":
+                from jnius import autoclass
+
+                activity = autoclass("org.kivy.android.PythonActivity").mActivity
+                intent_class = autoclass("android.content.Intent")
+                uri_class = autoclass("android.net.Uri")
+                intent = intent_class(intent_class.ACTION_VIEW, uri_class.parse(url))
+                activity.startActivity(intent)
+                return True
+        except Exception:
+            pass
+
+        try:
+            return bool(webbrowser.open(url, new=2))
+        except Exception:
+            return False
 
     def _go_to_screen(self, screen_name: str) -> None:
         app = MDApp.get_running_app()

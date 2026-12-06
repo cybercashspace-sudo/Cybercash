@@ -11,6 +11,7 @@ from kivy.uix.anchorlayout import AnchorLayout
 from kivy.properties import BooleanProperty, ColorProperty, StringProperty
 from kivymd.app import MDApp
 
+from core.event_bus import AppEvents
 from core.screen_actions import ActionScreen
 from utils.formatter import safe_float
 from core.paystack_checkout import open_paystack_checkout, warmup_paystack_checkout
@@ -746,10 +747,15 @@ class WalletScreen(ActionScreen):
 
     def __init__(self, **kwargs):
         self._setting_withdraw_quick_amount = False
+        self._wallet_event_bus = None
         super().__init__(**kwargs)
         self._dashboard_sequence = 0
 
     def on_pre_enter(self):
+        app = MDApp.get_running_app()
+        self._wallet_event_bus = getattr(app, "event_bus", None) if app is not None else None
+        if self._wallet_event_bus is not None:
+            self._wallet_event_bus.subscribe(AppEvents.WALLET_UPDATED, self._on_wallet_balance_reflected)
         resume_deposit = self._restore_pending_deposit_request()
         self._refresh_wallet_balance_async()
         amount_field = self.ids.get("transfer_amount")
@@ -767,6 +773,9 @@ class WalletScreen(ActionScreen):
             Clock.schedule_once(lambda _dt: self.initiate_deposit(), 0.45)
 
     def on_leave(self, *_args):
+        if self._wallet_event_bus is not None:
+            self._wallet_event_bus.unsubscribe(AppEvents.WALLET_UPDATED, self._on_wallet_balance_reflected)
+            self._wallet_event_bus = None
         self._verify_sequence += 1
         self._dashboard_sequence += 1
         parent_on_leave = getattr(super(), "on_leave", None)
@@ -1090,6 +1099,16 @@ class WalletScreen(ActionScreen):
         if wallet_balance is not None:
             return f"New balance: GHS {wallet_balance:,.2f}."
         return str(fallback or "").strip() or "Payment successful. Your wallet has been credited instantly."
+
+    def _on_wallet_balance_reflected(self, payload: object) -> None:
+        if not isinstance(payload, dict) or not payload.get("confirmed"):
+            return
+        try:
+            balance = float(payload.get("balance"))
+        except (TypeError, ValueError, OverflowError):
+            return
+        if math.isfinite(balance):
+            self._set_wallet_balance(balance, "Updated just now")
 
     def _set_wallet_balance(self, balance: float, status: str = "Live wallet balance") -> None:
         try:
@@ -1421,6 +1440,9 @@ class WalletScreen(ActionScreen):
         wallet_balance = self._coerce_wallet_balance(payload)
         if wallet_balance is not None:
             self._set_wallet_balance(wallet_balance, "Wallet credited via Paystack")
+            app = MDApp.get_running_app()
+            token = str(getattr(app, "access_token", "") or "").strip() if app else ""
+            self._publish_wallet_balance_reflection(wallet_balance, token)
         else:
             self.wallet_status = "Wallet credited via Paystack"
             self._refresh_wallet_balance_async("Wallet credited via Paystack")
@@ -1611,7 +1633,11 @@ class WalletScreen(ActionScreen):
             self._show_popup("Withdrawal Successful", message)
             self.ids.transfer_recipient.text = ""
             self.ids.transfer_amount.text = ""
-            self._refresh_wallet_balance_async("Wallet updated.")
+            balance = self._coerce_payload_number(payload, "balance")
+            if balance is not None:
+                self._set_wallet_balance(balance, "Updated just now")
+            else:
+                self._refresh_wallet_balance_async("Wallet updated.")
             return
 
         detail = self._extract_detail(payload)

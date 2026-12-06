@@ -241,10 +241,10 @@ def test_environment_api_urls_only_return_configured_backend(monkeypatch):
 
     assert environment.resolve_api_urls() == ["https://api.cybercash.space"]
 
-def test_app_startup_splash_does_not_add_multi_second_wait():
+def test_app_startup_splash_uses_requested_duration():
     from core.config import config
 
-    assert config.startup_splash_seconds <= 0.5
+    assert config.startup_splash_seconds == 3.5
 
 
 def test_timeout_feedback_is_specific_and_user_facing(monkeypatch):
@@ -369,3 +369,51 @@ def test_login_controller_preserves_wrong_pin_backend_detail():
 
     with pytest.raises(AuthenticationError, match="Incorrect PIN"):
         AuthController(service=_AuthService()).login("0241234567", "2580", defer_apply=True)
+
+
+def test_wallet_balance_reflection_requires_an_authoritative_finite_value():
+    from core.screen_actions import ActionScreen
+
+    assert ActionScreen._confirmed_wallet_balance({"balance": "123.45"}) == 123.45
+    assert ActionScreen._confirmed_wallet_balance({"wallet_balance": 0}) == 0.0
+    assert ActionScreen._confirmed_wallet_balance({"balance": "unknown"}) is None
+    assert ActionScreen._confirmed_wallet_balance({"amount": 50}) is None
+
+
+def test_help_support_uses_official_whatsapp_group_link(monkeypatch):
+    from screens.settings import SUPPORT_GROUP_URL, SettingsScreen
+
+    opened = []
+    monkeypatch.setattr(
+        SettingsScreen,
+        "_launch_external_url",
+        staticmethod(lambda url: opened.append(url) or True),
+    )
+    class _SettingsHarness:
+        open_section = SettingsScreen.open_section
+        open_support_group = SettingsScreen.open_support_group
+
+        def _launch_external_url(self, url):
+            opened.append(url)
+            return True
+
+    _SettingsHarness().open_section("Support")
+
+    assert opened == [SUPPORT_GROUP_URL]
+    assert SUPPORT_GROUP_URL == "https://chat.whatsapp.com/LNkUaZ0k8i9DS72a3QXtXM?s=cl&p=a&iam=2"
+
+
+def test_confirmed_wallet_balance_only_uses_wallet_fields_or_transfer_balance():
+    from core.screen_actions import ActionScreen
+
+    assert ActionScreen._confirmed_wallet_balance({"wallet_balance": "12.50"}) == 12.5
+    assert ActionScreen._confirmed_wallet_balance(
+        {"balance": "12.50"}, method="POST", path="/wallet/transfer"
+    ) == 12.5
+    assert ActionScreen._confirmed_wallet_balance(
+        {"balance": "12.50"}, method="POST", path="/investments"
+    ) is None
+    assert ActionScreen._confirmed_wallet_balance(
+        {"balance": "12.50"}, method="GET", path="/wallet/transfer"
+    ) is None
+

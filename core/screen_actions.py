@@ -1,10 +1,14 @@
 from __future__ import annotations
 
+import hashlib
+import math
+
 from kivy.clock import Clock
 from kivy.properties import ColorProperty, StringProperty
 from kivymd.app import MDApp
 
 from api.client import api_client
+from core.event_bus import AppEvents
 from core.navigation import navigate
 from core.popup_manager import show_message_dialog
 from core.message_sanitizer import extract_backend_message
@@ -151,6 +155,7 @@ class ActionScreen(ResponsiveScreen):
         if isinstance(extra_headers, dict):
             headers.update({str(key): str(value) for key, value in extra_headers.items() if key and value is not None})
 
+        request_token = str(headers.get("Authorization", "") or "").removeprefix("Bearer ").strip()
         self._begin_request_activity()
         try:
             result = api_client.request(
@@ -175,7 +180,56 @@ class ActionScreen(ResponsiveScreen):
             if isinstance(payload, dict):
                 payload["_auth_warning"] = True
             return False, payload
-        return bool(result.get("ok")), payload
+
+        succeeded = bool(result.get("ok"))
+        if succeeded and str(method or "").upper() in {"POST", "PUT", "PATCH"}:
+            balance = self._confirmed_wallet_balance(payload, method=method, path=path)
+            if balance is not None and request_token:
+                Clock.schedule_once(
+                    lambda _dt, value=balance, token=request_token: self._publish_wallet_balance_reflection(value, token),
+                    0,
+                )
+        return succeeded, payload
+
+    @staticmethod
+    def _confirmed_wallet_balance(payload: object, *, method: str = "", path: str = "") -> float | None:
+        if not isinstance(payload, dict):
+            return None
+        raw = payload.get("wallet_balance")
+        if raw is None or raw == "":
+            normalized_path = str(path or "").split("?", 1)[0].rstrip("/")
+            is_wallet_transfer = str(method or "").upper() == "POST" and normalized_path.endswith("/wallet/transfer")
+            if is_wallet_transfer:
+                raw = payload.get("balance")
+        if raw is None or raw == "":
+            return None
+        try:
+            value = float(raw)
+        except (TypeError, ValueError, OverflowError):
+            return None
+        return value if math.isfinite(value) else None
+
+    @staticmethod
+    def _publish_wallet_balance_reflection(balance: float, request_token: str) -> None:
+        app = MDApp.get_running_app()
+        current_token = str(getattr(app, "access_token", "") or "").strip() if app else ""
+        if app is None or not request_token or current_token != request_token:
+            return
+
+        event_payload = {
+            "balance": float(balance),
+            "session_fingerprint": hashlib.sha256(request_token.encode("utf-8")).hexdigest(),
+            "confirmed": True,
+        }
+        app_state = getattr(app, "app_state", None)
+        if app_state is not None and hasattr(app_state, "set_wallet"):
+            wallet = dict(getattr(app_state, "wallet", {}) or {})
+            wallet["balance"] = float(balance)
+            app_state.set_wallet(wallet)
+
+        event_bus = getattr(app, "event_bus", None)
+        if event_bus is not None and hasattr(event_bus, "publish"):
+            event_bus.publish(AppEvents.WALLET_UPDATED, event_payload)
 
     def go_back(self) -> bool:
         return super().go_back()

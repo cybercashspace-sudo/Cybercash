@@ -1,5 +1,6 @@
 import json
 import hashlib
+import math
 import os
 import threading
 import time
@@ -795,6 +796,24 @@ class DashboardScreen(PullToRefreshMixin, MDScreen):
         self._close_more_actions_dialog()
 
     def _schedule_realtime_refresh(self, _payload=None):
+        if isinstance(_payload, dict):
+            app = MDApp.get_running_app()
+            token = str(getattr(app, "access_token", "") or "").strip() if app else ""
+            fingerprint = hashlib.sha256(token.encode("utf-8")).hexdigest() if token else ""
+            payload_fingerprint = str(_payload.get("session_fingerprint") or "").strip()
+            if payload_fingerprint and payload_fingerprint != fingerprint:
+                return
+            if _payload.get("confirmed") and "balance" in _payload:
+                try:
+                    value = float(_payload.get("balance"))
+                    if math.isfinite(value):
+                        self.wallet_balance = value
+                        self.balance_loaded = True
+                        self._update_balance_display()
+                        self.dashboard_status = "Balance updated just now"
+                except (TypeError, ValueError, OverflowError):
+                    pass
+
         trigger = getattr(self, "_realtime_refresh_trigger", None)
         if trigger is not None:
             trigger()
