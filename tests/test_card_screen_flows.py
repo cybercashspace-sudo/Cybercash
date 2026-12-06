@@ -59,3 +59,8 @@ def test_card_hero_matches_demo_branding_while_rendering_live_card_values():
     assert 'text: root.card_currency' in KV
     assert "4000 1234 5678 9010" not in KV
     assert "VISA" not in KV
+
+def test_card_load_field_uses_supported_shared_text_field_mode():
+    # AppTextField in this app does not accept KivyMD's newer "outlined" mode.
+    assert 'mode: "rectangle"' in KV
+    assert 'mode: "outlined"' not in KV
