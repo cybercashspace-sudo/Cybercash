@@ -1,5 +1,6 @@
 import json
 import threading
+from datetime import datetime
 
 from kivy.clock import Clock
 from kivy.core.clipboard import Clipboard
@@ -483,7 +484,7 @@ KV = """
                             height: dp(24 * root.layout_scale)
 
                             MDLabel:
-                                text: "Recent Activity"
+                                text: "Transactions"
                                 theme_text_color: "Custom"
                                 text_color: GOLD
                                 bold: True
