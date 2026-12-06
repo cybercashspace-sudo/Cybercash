@@ -6,7 +6,7 @@ from screens.cards import KV, VirtualCardScreen
 def test_virtual_card_request_uses_backend_route_and_confirms_wallet_fee():
     source = inspect.getsource(VirtualCardScreen)
 
-    assert "Create In-App Card" in KV
+    assert 'text: "Request Card"' in KV
     assert "configured card issuance fee" in source
     assert '"/virtualcards/request"' in source
 
@@ -64,3 +64,15 @@ def test_card_load_field_uses_supported_shared_text_field_mode():
     # AppTextField in this app does not accept KivyMD's newer "outlined" mode.
     assert 'mode: "rectangle"' in KV
     assert 'mode: "outlined"' not in KV
+
+def test_card_screen_copy_is_concise_and_live_values_remain_bound():
+    assert 'text: "External use depends on issuer support."' in KV
+    assert 'text: "Recent Activity"' in KV
+    assert "licensed card issuer" not in KV
+    assert "SECURE  •  DIGITAL  •  CONNECTED" not in KV
+    assert "This amount is loaded from your wallet into the card." not in KV
+    assert "The CVV stays hidden unless the card provider exposes it securely." not in KV
+    assert "text: root.card_number_display" in KV
+    assert "text: root.cardholder" in KV
+    assert "text: root.card_balance_display" in KV
+    assert '"/virtualcards/me"' in inspect.getsource(VirtualCardScreen)
