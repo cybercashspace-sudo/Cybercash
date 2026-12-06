@@ -103,14 +103,6 @@ KV = """
                                 halign: "right"
                                 font_size: sp(14 * root.text_scale)
 
-                        MDLabel:
-                            text: "SECURE  •  DIGITAL  •  CONNECTED"
-                            theme_text_color: "Custom"
-                            text_color: [1, 1, 1, 0.62]
-                            font_size: sp(9 * root.text_scale)
-                            size_hint_y: None
-                            height: dp(12 * root.layout_scale)
-
                         MDBoxLayout:
                             size_hint_y: None
                             height: dp(38 * root.layout_scale)
@@ -214,7 +206,7 @@ KV = """
                                 halign: "right"
 
                 MDRaisedButton:
-                    text: "Create In-App Card"
+                    text: "Request Card"
                     opacity: 1 if not root.card_id else 0
                     disabled: bool(root.card_id) or root.card_request_busy
                     size_hint_y: None
@@ -224,7 +216,7 @@ KV = """
                     on_release: root.request_card()
 
                 MDLabel:
-                    text: "Use this card for in-app Cyber Cash activity. External purchases require a licensed card issuer."
+                    text: "External use depends on issuer support."
                     theme_text_color: "Custom"
                     text_color: TEXT_SUB
                     font_size: sp(11 * root.text_scale)
@@ -352,7 +344,7 @@ KV = """
                         spacing: dp(12 * root.layout_scale)
 
                         MDLabel:
-                            text: "Card Info"
+                            text: "Details"
                             theme_text_color: "Custom"
                             text_color: GOLD
                             bold: True
@@ -383,28 +375,6 @@ KV = """
                                     font_size: sp(19 * root.text_scale)
 
                         MDBoxLayout:
-                            size_hint_y: None
-                            height: dp(52 * root.layout_scale)
-
-                            MDBoxLayout:
-                                orientation: "vertical"
-
-                                MDLabel:
-                                    text: "Status"
-                                    theme_text_color: "Custom"
-                                    text_color: TEXT_SUB
-                                    font_size: sp(11 * root.text_scale)
-                                    size_hint_y: None
-                                    height: dp(15)
-
-                                MDLabel:
-                                    text: root.card_status
-                                    theme_text_color: "Custom"
-                                    text_color: SUCCESS if root.card_status == "Active" else WARNING if root.card_status == "Frozen" else TEXT_MAIN
-                                    bold: True
-                                    font_size: sp(19 * root.text_scale)
-
-                        MDBoxLayout:
                             orientation: "vertical"
                             adaptive_height: True
 
@@ -422,14 +392,6 @@ KV = """
                                 text_color: TEXT_MAIN
                                 bold: True
                                 font_size: sp(19 * root.text_scale)
-
-                            MDLabel:
-                                text: "The CVV stays hidden unless the card provider exposes it securely."
-                                theme_text_color: "Custom"
-                                text_color: [1, 1, 1, 0.55]
-                                font_size: sp(10 * root.text_scale)
-                                size_hint_y: None
-                                height: self.texture_size[1] if self.text else 0
 
                 MDCard:
                     radius: [dp(24)]
@@ -474,8 +436,8 @@ KV = """
 
                         AppTextField:
                             id: load_amount
-                            hint_text: "Amount to load"
-                            helper_text: "This amount is loaded from your wallet into the card."
+                            hint_text: "Amount (GHS)"
+                            helper_text: ""
                             helper_text_mode: "on_focus"
                             mode: "rectangle"
                             input_filter: "float"
@@ -521,7 +483,7 @@ KV = """
                             height: dp(24 * root.layout_scale)
 
                             MDLabel:
-                                text: "Recent Transactions"
+                                text: "Recent Activity"
                                 theme_text_color: "Custom"
                                 text_color: GOLD
                                 bold: True
@@ -603,10 +565,7 @@ class VirtualCardScreen(ActionScreen):
         show_confirm_dialog(
             self,
             title="Request Virtual Card",
-            message=(
-                "Request a rechargeable virtual card. The configured card issuance fee will be charged "
-                "to your primary wallet. Continue only if you have enough available balance."
-            ),
+            message="The card fee will be charged to your wallet. Continue?",
             confirm_label="Request Card",
             cancel_label="Not Now",
             on_confirm=self._request_card_worker,
@@ -644,8 +603,7 @@ class VirtualCardScreen(ActionScreen):
             self.card_loaded = False
             self._show_popup(
                 "Card Requested",
-                "Your in-app card is ready. Its security code is shown once; open Show Details now and save it securely. "
-                "CyberCash does not store the security code.",
+                "Card ready. Open Show Details to save its one-time security code.",
             )
             self.refresh_data(notify_popup=False)
             return
@@ -902,7 +860,7 @@ class VirtualCardScreen(ActionScreen):
         if not items:
             container.add_widget(
                 MDLabel(
-                    text="No recent card transactions found.",
+                    text="No activity yet.",
                     theme_text_color="Secondary",
                     halign="center",
                     font_size=sp(14 * self.text_scale),
@@ -975,7 +933,7 @@ class VirtualCardScreen(ActionScreen):
         show_message_dialog(
             self,
             title="Card Security",
-            message="Card details are visible on this screen. Hide them before handing your phone to someone else.",
+            message="Card details are visible. Hide them when finished.",
             close_label="I Understand",
         )
 
@@ -1002,7 +960,7 @@ class VirtualCardScreen(ActionScreen):
             if event is not None:
                 event.cancel()
             self._clipboard_clear_event = Clock.schedule_once(self._clear_copied_card_number, 30)
-            self._show_popup("Card Number Copied", "Your card number was copied. Keep it private and clear your clipboard when finished.")
+            self._show_popup("Copied", "Keep your card number private. Clipboard clears in 30 seconds.")
         else:
             self._show_popup("Card Unavailable", "Load your card details before copying the card number.")
 
@@ -1052,7 +1010,7 @@ class VirtualCardScreen(ActionScreen):
         show_confirm_dialog(
             self,
             title="Replace Virtual Card?",
-            message="Your current card number will be reissued in place. The card balance stays intact and the card stays tied to this account.",
+            message="Your card number will change. Its balance will stay on the card.",
             confirm_label="Replace Card",
             on_confirm=self._perform_replace,
         )
@@ -1066,7 +1024,7 @@ class VirtualCardScreen(ActionScreen):
             self._pending_one_time_cvv = str(_payload.get("cvv") or "") if isinstance(_payload, dict) else ""
             self._show_popup(
                 "Card Replaced",
-                "Your card was replaced and its security code is shown once. Open Show Details now and save it securely.",
+                "Card replaced. Open Show Details to save its one-time security code.",
             )
             self.refresh_data()
 
