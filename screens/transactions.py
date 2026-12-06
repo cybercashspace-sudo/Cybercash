@@ -10,6 +10,7 @@ from kivymd.uix.label import MDLabel
 
 from core.screen_actions import ActionScreen
 from utils.formatter import safe_float
+from utils.transaction_details import transaction_detail_message
 
 KV = """
 #:import dp kivy.metrics.dp
@@ -145,43 +146,7 @@ class TransactionScreen(ActionScreen):
         return cleaned[:120] if cleaned else fallback
 
     def _transaction_detail_message(self, tx: dict) -> str:
-        currency = self._clean_detail(tx.get("currency"), "GHS").upper()
-        amount = abs(safe_float(tx.get("amount", 0.0)))
-        fee = tx.get("fee")
-        fee_text = f"{currency} {self._format_currency(fee)}" if fee is not None else "Not provided"
-        reference = self._clean_detail(tx.get("reference"))
-        raw_timestamp = str(tx.get("timestamp", "") or "")
-        timestamp = self._friendly_time(raw_timestamp)
-        try:
-            parsed_timestamp = datetime.fromisoformat(raw_timestamp.replace("Z", "+00:00"))
-            if parsed_timestamp.tzinfo is None:
-                parsed_timestamp = parsed_timestamp.replace(tzinfo=timezone.utc)
-            timestamp = parsed_timestamp.astimezone().strftime("%d %b %Y, %I:%M %p")
-        except (TypeError, ValueError, OverflowError):
-            pass
-        lines = [
-            f"Type: {self._friendly_title(tx)}",
-            f"Amount: {currency} {self._format_currency(amount)}",
-            f"Fees: {fee_text}",
-        ]
-        sender = self._clean_detail(tx.get("sender_name"), "")
-        sender_number = self._clean_detail(tx.get("sender_number"), "")
-        receiver = self._clean_detail(tx.get("receiver_name"), "")
-        receiver_number = self._clean_detail(tx.get("receiver_number"), "")
-        account_name = self._clean_detail(tx.get("username"), "")
-        account_number = self._clean_detail(tx.get("momo_number"), "")
-        if sender or sender_number:
-            lines.append(f"Sender: {sender or 'CyberCash user'}{f' ({sender_number})' if sender_number else ''}")
-        if receiver or receiver_number:
-            lines.append(f"Receiver: {receiver or 'CyberCash user'}{f' ({receiver_number})' if receiver_number else ''}")
-        if not sender and not receiver and (account_name or account_number):
-            lines.append(f"Account: {account_name or 'CyberCash user'}{f' ({account_number})' if account_number else ''}")
-        lines.extend([
-            f"Date: {timestamp}",
-            f"Reference: {reference}",
-            f"Status: {self._clean_detail(tx.get('status'), 'Pending').title()}",
-        ])
-        return "\n".join(lines)
+        return transaction_detail_message(tx, self._friendly_title(tx))
 
     def _show_transaction_details(self, tx: dict) -> None:
         self._show_popup("Transaction details", self._transaction_detail_message(tx))
