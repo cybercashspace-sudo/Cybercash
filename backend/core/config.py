@@ -71,7 +71,10 @@ class Settings:
     WITHDRAWAL_APPROVAL_THRESHOLD_GHS: float = float(os.getenv("WITHDRAWAL_APPROVAL_THRESHOLD_GHS", 1000.0))
     TRANSACTION_FEE_PERCENTAGE: float = float(os.getenv("TRANSACTION_FEE_PERCENTAGE", 0.01))
     AGENT_COMMISSION_RATE: float = float(os.getenv("AGENT_COMMISSION_RATE", 0.02)) # 2% commission rate
-    AGENT_DATA_BUNDLE_DISCOUNT_GHS: float = float(os.getenv("AGENT_DATA_BUNDLE_DISCOUNT_GHS", 0.50))
+    # iData agent sales credit a 10% catalog-price commission after provider success.
+    AGENT_DATA_BUNDLE_COMMISSION_PERCENTAGE: float = float(
+        os.getenv("AGENT_DATA_BUNDLE_COMMISSION_PERCENTAGE", 0.10)
+    )
 
     # Google OAuth Credentials
     GOOGLE_CLIENT_ID: str = os.getenv("GOOGLE_CLIENT_ID", "")

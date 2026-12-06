@@ -307,7 +307,7 @@ class DataBundleScreen(ActionScreen):
     purchase_path = StringProperty("/api/bundles/purchase")
     network_source_manual = BooleanProperty(False)
     show_agent_pricing = BooleanProperty(False)
-    agent_discount_ghs = NumericProperty(0.50)
+    agent_commission_percentage = NumericProperty(0.10)
     order_status_text = StringProperty("")
     order_status_color = ColorProperty([0.72, 0.74, 0.80, 1])
 
@@ -429,10 +429,10 @@ class DataBundleScreen(ActionScreen):
         self.purchase_path = "/agent/data"
         self.catalog_provider = "idata"
         self.screen_title = "Sell Data Bundle"
-        self.screen_subtitle = "Live iData bundles with a GHS 0.50 agent discount shown on every card."
+        self.screen_subtitle = "Sell live iData bundles and earn 10% commission after successful delivery."
         self.action_button_text = "Sell Bundle"
         self.catalog_hint = "Tap Refresh Catalog to load live iData bundles."
-        self.bundle_helper_text = "Select a live iData bundle to see the agent price."
+        self.bundle_helper_text = "Select a live bundle to see your commission."
         self.network_helper_text = "Select a network to load live iData bundles."
         self.selected_network = ""
         self.network_source_manual = False
@@ -444,7 +444,7 @@ class DataBundleScreen(ActionScreen):
         self._render_catalog([])
         self._set_order_status("")
         self._set_feedback(
-            "Select a network to load live iData bundles. Every card shows the GHS 0.50 agent discount.",
+            "Select a network to load the live catalog. Earn 10% commission when iData confirms delivery.",
             "info",
         )
 
@@ -668,8 +668,7 @@ class DataBundleScreen(ActionScreen):
         price_value = self._extract_price(item)
         has_price = isinstance(price_value, float)
         user_price = round(float(price_value or 0.0), 2) if has_price else 0.0
-        agent_discount = round(float(self.agent_discount_ghs or 0.0), 2)
-        agent_price = round(max(user_price - agent_discount, 0.0), 2) if has_price else 0.0
+        agent_commission = round(user_price * min(max(float(self.agent_commission_percentage or 0.0), 0.0), 1.0), 2) if has_price else 0.0
 
         detail_parts = [part for part in (data_label, validity) if part]
         if self.show_agent_pricing and provider_label:
@@ -720,7 +719,7 @@ class DataBundleScreen(ActionScreen):
             )
             body.add_widget(
                 MDLabel(
-                    text=f"Agent price: GHS {agent_price:,.2f}  |  Save GHS {agent_discount:,.2f}",
+                    text=f"10% commission: GHS {agent_commission:,.2f}",
                     theme_text_color="Custom",
                     text_color=CATALOG_PRICE,
                     font_size=sp(12.5 * text_scale),
@@ -792,13 +791,15 @@ class DataBundleScreen(ActionScreen):
             self._selected_bundle_price = price_value
 
         if self.show_agent_pricing and isinstance(price_value, float):
-            agent_discount = round(float(self.agent_discount_ghs or 0.0), 2)
-            agent_price = round(max(float(price_value or 0.0) - agent_discount, 0.0), 2)
+            commission_estimate = round(
+                float(price_value) * min(max(float(self.agent_commission_percentage or 0.0), 0.0), 1.0),
+                2,
+            )
             self.bundle_helper_text = (
-                f"Selected bundle: {code} | User price GHS {price_value:,.2f} | Agent price GHS {agent_price:,.2f}"
+                f"Catalog price GHS {price_value:,.2f} | 10% commission GHS {commission_estimate:,.2f}"
             )
             self._set_feedback(
-                f"Selected {code}. Agent price GHS {agent_price:,.2f} after the GHS {agent_discount:.2f} discount.",
+                f"Selected {code}. Commission is credited after successful delivery.",
                 "info",
             )
         else:
@@ -837,7 +838,7 @@ class DataBundleScreen(ActionScreen):
             codes = [code for code in codes if code]
             if self.show_agent_pricing:
                 self.catalog_hint = "Tap a live iData bundle to auto-fill the code."
-                self.bundle_helper_text = "Tap a bundle card to compare user and agent prices."
+                self.bundle_helper_text = "Tap a bundle card to view its catalog price and 10% commission."
             else:
                 self.catalog_hint = "Tap a bundle to auto-fill the code."
                 self.bundle_helper_text = "Tap a bundle card to auto-fill the code."
@@ -912,15 +913,10 @@ class DataBundleScreen(ActionScreen):
                 self._show_popup("Missing Price", detail)
                 return
 
-            agent_discount = round(float(self.agent_discount_ghs or 0.0), 2)
-            agent_price = round(max(float(price_value) - agent_discount, 0.0), 2)
-            if agent_price <= 0:
-                detail = "This bundle price is too low to apply the agent discount."
-                self._set_feedback(detail, "error")
-                self._set_order_status("cancelled")
-                self._show_popup("Invalid Price", detail)
-                return
-
+            commission_estimate = round(
+                float(price_value) * min(max(float(self.agent_commission_percentage or 0.0), 0.0), 1.0),
+                2,
+            )
             self._set_feedback("Submitting live iData bundle...", "info")
             self._set_order_status("ordered")
             ok, payload = self._submit_purchase_request(
@@ -929,9 +925,10 @@ class DataBundleScreen(ActionScreen):
             if ok and isinstance(payload, dict):
                 order = payload.get("order") if isinstance(payload.get("order"), dict) else {}
                 provider_response = payload.get("provider_response") if isinstance(payload.get("provider_response"), dict) else {}
-                charged_amount = float(order.get("amount") or agent_price)
-                user_price = float(price_value)
-                saved_amount = max(user_price - charged_amount, 0.0)
+                charged_amount = float(order.get("amount") or price_value)
+                commission_amount = float(payload.get("commission_earned") or 0.0)
+                commission_balance_raw = payload.get("commission_balance")
+                commission_balance = float(commission_balance_raw) if commission_balance_raw is not None else None
                 order_status_raw = ""
                 if isinstance(provider_response, dict):
                     order_status_raw = str(provider_response.get("status") or "").strip()
@@ -941,15 +938,27 @@ class DataBundleScreen(ActionScreen):
                     order_status_raw,
                     fallback="Complete",
                 )
+                effective_price_raw = payload.get("effective_price")
+                effective_price = (
+                    float(effective_price_raw)
+                    if effective_price_raw is not None
+                    else max(charged_amount - commission_amount, 0.0)
+                )
                 self._set_order_status(status_label or order_status_raw, fallback="Complete")
                 if status_label in {"Pending", "Ordered"}:
-                    msg = "Your data bundle order is processing. Check its status before trying again."
+                    msg = "Your order is processing. The 10% commission will be credited after iData confirms delivery."
                     self._set_feedback(msg, "warning")
                     self._show_popup("Order Processing", msg)
                 else:
+                    commission_balance_text = (
+                        f" New commission balance: GHS {commission_balance:,.2f}."
+                        if commission_balance is not None
+                        else ""
+                    )
                     msg = (
-                        f"{status_label}. Live iData bundle sold successfully. User price GHS {user_price:,.2f}; "
-                        f"agent price GHS {charged_amount:,.2f}; save GHS {saved_amount:,.2f}."
+                        f"{status_label}. Bundle delivered at GHS {charged_amount:,.2f}. "
+                        f"GHS {commission_amount:,.2f} commission was added to your Agent balance "
+                        f"(effective cost GHS {effective_price:,.2f}).{commission_balance_text}"
                     )
                     self._set_feedback(msg, "success")
                     self._show_popup("Sale Successful", msg)

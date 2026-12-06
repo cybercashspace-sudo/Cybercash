@@ -5,7 +5,7 @@ import json
 import pytest
 
 from backend.core.security import create_access_token
-from backend.models import Agent, BundleCatalog, DataOrder, Payment, Transaction, User, Wallet
+from backend.models import Agent, BundleCatalog, Commission, DataOrder, Payment, Transaction, User, Wallet
 
 
 @pytest.mark.asyncio
@@ -44,9 +44,11 @@ async def test_agent_can_purchase_idata_bundle(client, db_session, monkeypatch):
     db_session.refresh(agent)
     db_session.refresh(bundle)
 
-    # Patch iData provider call.
+    # The rate is explicitly set so this regression is independent of deploy env.
+    from backend.core.config import settings
     from backend.routes import data_orders as data_orders_route
 
+    monkeypatch.setattr(settings, "AGENT_DATA_BUNDLE_COMMISSION_PERCENTAGE", 0.10, raising=False)
     data_orders_route.idata_service.api_key = "test_idata_key"
     data_orders_route.idata_service.base_url = "https://idatagh.test/wp-json/custom/v1"
 
@@ -79,10 +81,15 @@ async def test_agent_can_purchase_idata_bundle(client, db_session, monkeypatch):
     assert payload["order"]["status_label"] == "Complete"
     assert payload["order"]["provider"] == "idata"
     assert payload["provider_response"]["order_id"] == "IDATA_ORDER_123"
-    assert float(payload["order"]["amount"]) == 4.5
+    assert float(payload["order"]["amount"]) == 5.0
+    assert float(payload["commission_earned"]) == 0.5
+    assert float(payload["commission_balance"]) == 0.5
+    assert float(payload["effective_price"]) == 4.5
 
     db_session.refresh(wallet)
-    assert wallet.balance == 45.5
+    db_session.refresh(agent)
+    assert wallet.balance == 45.0
+    assert agent.commission_balance == 0.5
 
     # Order + transaction persisted.
     order_row = db_session.query(DataOrder).filter(DataOrder.id == payload["order"]["id"]).first()
@@ -93,6 +100,12 @@ async def test_agent_can_purchase_idata_bundle(client, db_session, monkeypatch):
     tx_row = db_session.query(Transaction).filter(Transaction.id == payload["transaction_id"]).first()
     assert tx_row is not None
     assert tx_row.provider == "idata"
+    assert float(tx_row.amount) == 5.0
+    assert float(tx_row.commission_earned) == 0.5
+
+    commission_row = db_session.query(Commission).filter(Commission.transaction_id == tx_row.id).one()
+    assert float(commission_row.amount) == 0.5
+    assert commission_row.status == "accrued"
 
     payment_row = db_session.query(Payment).filter(Payment.id == payload["payment_id"]).first()
     assert payment_row is not None
@@ -165,6 +178,13 @@ async def test_agent_idata_order_status_label_shows_ordered_when_provider_report
     assert payload["order"]["status"] == "pending"
     assert payload["order"]["status_label"] == "Ordered"
     assert payload["provider_response"]["status"] == "ordered"
+    assert float(payload["commission_earned"]) == 0.0
+    assert float(payload["commission_balance"]) == 0.0
+    assert float(payload["effective_price"]) == 5.0
+    db_session.refresh(wallet)
+    db_session.refresh(agent)
+    assert wallet.balance == 45.0
+    assert agent.commission_balance == 0.0
 
 
 def test_non_agent_cannot_purchase_idata_bundle(client, db_session):
@@ -229,7 +249,7 @@ async def test_agent_cannot_repeat_matching_pending_idata_order(client, db_sessi
         network="mtn",
         phone="0241234567",
         bundle_id=5,
-        amount=4.5,
+        amount=5.0,
         currency="GHS",
         status="pending",
         provider="idata",

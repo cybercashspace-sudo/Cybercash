@@ -193,8 +193,12 @@ async def purchase_data_as_agent(
         selling_price = float(bundle.amount or 0.0)
         if selling_price <= 0:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Bundle price is not configured.")
-        discount_amount = round(float(getattr(settings, "AGENT_DATA_BUNDLE_DISCOUNT_GHS", 0.50) or 0.0), 2)
-        amount_to_deduct = round(max(selling_price - discount_amount, 0.0), 2)
+        commission_rate = float(getattr(settings, "AGENT_DATA_BUNDLE_COMMISSION_PERCENTAGE", 0.10) or 0.0)
+        commission_rate = min(max(commission_rate, 0.0), 1.0)
+        discount_amount = round(min(selling_price, selling_price * commission_rate), 2)
+        # Charge the catalog price once. The 10% discount is credited to the
+        # agent commission balance only after iData confirms successful delivery.
+        amount_to_deduct = round(selling_price, 2)
         if amount_to_deduct <= 0:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Bundle price is not configured.")
 
@@ -203,8 +207,7 @@ async def purchase_data_as_agent(
         if not user_wallet:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Wallet not found for current user.")
 
-        commission_rate = float(getattr(agent, "commission_rate", 0.0) or 0.0)
-        commission_earned = round(selling_price * commission_rate, 2)
+        commission_earned = discount_amount
 
         funding_source = "agent_float"
         if float(getattr(agent, "float_balance", 0.0) or 0.0) >= amount_to_deduct:
@@ -434,6 +437,9 @@ async def purchase_data_as_agent(
             transaction_id=transaction.id,
             payment_id=payment.id,
             provider_response=provider_receipt,
+            commission_earned=commission_to_accrue,
+            commission_balance=round(float(getattr(agent, "commission_balance", 0.0) or 0.0), 2),
+            effective_price=round(max(amount_to_deduct - commission_to_accrue, 0.0), 2),
         )
     finally:
         await db.close()
