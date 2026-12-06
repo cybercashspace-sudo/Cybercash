@@ -29,6 +29,7 @@ from backend.routes import (
     transactions,
     bundles,
     airtime,
+    bills,
     sms,
     payouts,
     settings_routes,
@@ -448,6 +449,9 @@ async def startup_background_tasks():
         from backend.services.airtime_order_email_outbox import run_airtime_order_email_outbox_worker
 
         asyncio.create_task(run_airtime_order_email_outbox_worker())
+        from backend.services.bill_order_email_outbox import run_bill_order_email_outbox_worker
+
+        asyncio.create_task(run_bill_order_email_outbox_worker())
         from backend.services.transaction_email_outbox import run_transaction_email_outbox_worker
 
         asyncio.create_task(run_transaction_email_outbox_worker())
@@ -493,6 +497,7 @@ app.include_router(loans.router)
 app.include_router(transactions.router)
 app.include_router(bundles.router)
 app.include_router(airtime.router)
+app.include_router(bills.router)
 app.include_router(data_orders.router)
 app.include_router(sms.router)
 app.include_router(payouts.router)
