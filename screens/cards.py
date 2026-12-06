@@ -377,7 +377,9 @@ KV = """
 
                         MDBoxLayout:
                             orientation: "vertical"
-                            adaptive_height: True
+                            size_hint_y: None
+                            height: dp(46 * root.layout_scale)
+                            spacing: dp(3 * root.layout_scale)
 
                             MDLabel:
                                 text: "CVV"
@@ -385,14 +387,19 @@ KV = """
                                 text_color: TEXT_SUB
                                 font_size: sp(11 * root.text_scale)
                                 size_hint_y: None
-                                height: dp(15)
+                                height: dp(15 * root.layout_scale)
 
                             MDLabel:
                                 text: root.cvv
                                 theme_text_color: "Custom"
                                 text_color: TEXT_MAIN
                                 bold: True
-                                font_size: sp(19 * root.text_scale)
+                                font_size: sp(17 * root.text_scale)
+                                size_hint_y: None
+                                height: dp(24 * root.layout_scale)
+                                shorten: True
+                                shorten_from: "right"
+                                text_size: (self.width, None)
 
                 MDCard:
                     radius: [dp(24)]
@@ -481,7 +488,8 @@ KV = """
 
                         MDBoxLayout:
                             size_hint_y: None
-                            height: dp(24 * root.layout_scale)
+                            height: dp(48 * root.layout_scale)
+                            spacing: dp(8 * root.layout_scale)
 
                             MDLabel:
                                 text: "Transactions"
@@ -489,11 +497,16 @@ KV = """
                                 text_color: GOLD
                                 bold: True
                                 font_size: sp(18 * root.text_scale)
+                                size_hint_y: None
+                                height: dp(24 * root.layout_scale)
+                                valign: "middle"
 
                             MDIconButton:
                                 icon: "refresh"
                                 theme_text_color: "Custom"
                                 text_color: GOLD
+                                size_hint: None, None
+                                size: dp(44 * root.layout_scale), dp(44 * root.layout_scale)
                                 on_release: root.refresh_data(notify_popup=True)
 
                         MDBoxLayout:
@@ -879,11 +892,48 @@ class VirtualCardScreen(ActionScreen):
             return f"+{currency} {amount:,.2f}", [0.54, 0.82, 0.67, 1]
         return f"{currency} {amount:,.2f}", [0.95, 0.95, 0.95, 1]
 
+    @staticmethod
+    def _transaction_display_value(value, fallback: str, limit: int = 64) -> str:
+        text = " ".join(str(value or "").split())
+        return text[:limit] if text else fallback
+
+    def _show_transaction_details(self, item: dict) -> None:
+        metadata = self._parse_metadata(item.get("metadata_json"))
+        tx_type = str(item.get("type") or "").strip()
+        title = self._friendly_transaction_title(metadata, tx_type)
+        amount, _color = self._format_transaction_amount(
+            tx_type,
+            safe_float(item.get("amount")),
+            str(item.get("currency") or self.card_currency or "USD"),
+        )
+        timestamp = self._format_transaction_timestamp(item.get("timestamp")) or "Date unavailable"
+        status = self._transaction_display_value(
+            item.get("status") or metadata.get("status"), "Status unavailable", 32
+        )
+        reference = self._transaction_display_value(
+            item.get("reference") or item.get("ref") or metadata.get("reference"),
+            "Reference unavailable",
+            64,
+        )
+        show_message_dialog(
+            self,
+            title="Transaction details",
+            message=(
+                f"Type: {title}\\n"
+                f"Amount: {amount}\\n"
+                f"Date: {timestamp}\\n"
+                f"Status: {status}\\n"
+                f"Reference: {reference}"
+            ),
+            close_label="Close",
+        )
+
     def _render_transactions(self, items):
         container = self.ids.transaction_list
         container.clear_widgets()
 
-        if not items:
+        records = [item for item in items if isinstance(item, dict)] if isinstance(items, list) else []
+        if not records:
             container.add_widget(
                 MDLabel(
                     text="No transactions yet.",
@@ -896,11 +946,11 @@ class VirtualCardScreen(ActionScreen):
             )
             return
 
-        for item in [item for item in items if isinstance(item, dict)][:10]:
+        for item in records[:10]:
             metadata = self._parse_metadata(item.get("metadata_json"))
             tx_type = str(item.get("type") or "").strip()
             title = self._friendly_transaction_title(metadata, tx_type)
-            subtitle = self._format_transaction_timestamp(item.get("timestamp"))
+            subtitle = self._format_transaction_timestamp(item.get("timestamp")) or "Date unavailable"
             amount_text, amount_color = self._format_transaction_amount(
                 tx_type,
                 safe_float(item.get("amount")),
@@ -908,44 +958,72 @@ class VirtualCardScreen(ActionScreen):
             )
 
             card = MDCard(
-                adaptive_height=True,
+                size_hint_y=None,
+                height=dp(68 * self.layout_scale),
                 md_bg_color=[1, 1, 1, 0.03],
                 radius=[16],
-                padding=dp(16),
+                padding=dp(10 * self.layout_scale),
                 elevation=0,
             )
-            row = MDBoxLayout(orientation="horizontal", spacing=dp(12), adaptive_height=True)
-            left = MDBoxLayout(orientation="vertical", adaptive_height=True, spacing=dp(2))
-            left.add_widget(
-                MDLabel(
-                    text=title,
-                    shorten=True,
-                    shorten_from="right",
-                    theme_text_color="Custom",
-                    text_color=[1, 1, 1, 0.92],
-                    bold=True,
-                    font_size=sp(14 * self.text_scale),
-                )
+            card.bind(on_release=lambda *_args, record=dict(item): self._show_transaction_details(record))
+            row = MDBoxLayout(
+                orientation="horizontal",
+                spacing=dp(8 * self.layout_scale),
+                size_hint_y=None,
+                height=dp(44 * self.layout_scale),
             )
-            left.add_widget(
-                MDLabel(
-                    text=subtitle or "Date unavailable",
-                    theme_text_color="Custom",
-                    text_color=[1, 1, 1, 0.56],
-                    font_size=sp(11 * self.text_scale),
-                )
+            left = MDBoxLayout(
+                orientation="vertical",
+                size_hint_x=1,
+                size_hint_y=None,
+                height=dp(40 * self.layout_scale),
+                spacing=dp(2 * self.layout_scale),
             )
+            title_label = MDLabel(
+                text=title,
+                shorten=True,
+                shorten_from="right",
+                theme_text_color="Custom",
+                text_color=[1, 1, 1, 0.92],
+                bold=True,
+                font_size=sp(13 * self.text_scale),
+                size_hint_y=None,
+                height=dp(21 * self.layout_scale),
+                max_lines=1,
+            )
+            title_label.bind(width=lambda label, width: setattr(label, "text_size", (width, None)))
+            left.add_widget(title_label)
+            date_label = MDLabel(
+                text=subtitle,
+                shorten=True,
+                shorten_from="right",
+                theme_text_color="Custom",
+                text_color=[1, 1, 1, 0.56],
+                font_size=sp(10 * self.text_scale),
+                size_hint_y=None,
+                height=dp(16 * self.layout_scale),
+                max_lines=1,
+            )
+            date_label.bind(width=lambda label, width: setattr(label, "text_size", (width, None)))
+            left.add_widget(date_label)
             row.add_widget(left)
-            row.add_widget(
-                MDLabel(
-                    text=amount_text,
-                    halign="right",
-                    bold=True,
-                    theme_text_color="Custom",
-                    text_color=amount_color,
-                    font_size=sp(14 * self.text_scale),
-                )
+            amount_label = MDLabel(
+                text=amount_text,
+                halign="right",
+                shorten=True,
+                shorten_from="left",
+                bold=True,
+                theme_text_color="Custom",
+                text_color=amount_color,
+                font_size=sp(12 * self.text_scale),
+                size_hint_x=None,
+                width=dp(118 * self.layout_scale),
+                size_hint_y=None,
+                height=dp(24 * self.layout_scale),
+                max_lines=1,
             )
+            amount_label.bind(width=lambda label, width: setattr(label, "text_size", (width, None)))
+            row.add_widget(amount_label)
             card.add_widget(row)
             container.add_widget(card)
 
