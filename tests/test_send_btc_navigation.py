@@ -178,27 +178,26 @@ def test_cards_bottom_nav_opens_registered_screen_without_router(monkeypatch):
     assert calls == ["virtual_card"]
 
 def test_cards_bottom_nav_hit_target_includes_icon_and_label():
+    import inspect
     from kivy.uix.behaviors import ButtonBehavior
-    from core.bottom_nav import _BottomNavItem, _BottomNavIconCard
+    from core.bottom_nav import BottomNavBar, _BottomNavItem, _BottomNavIconCard
     from components.notification_badge import NotificationBadge
     from kivymd.uix.card import MDCard
     from kivymd.uix.label import MDIcon
 
     assert ButtonBehavior in _BottomNavItem.__mro__
-    # The background card owns the icon tap; its visual MDIcon is passive, so
-    # it cannot swallow touches before the card's on_release handler.
     assert ButtonBehavior in MDCard.__mro__
+    assert ButtonBehavior in _BottomNavIconCard.__mro__
     assert ButtonBehavior not in MDIcon.__mro__
-    # The icon tile is visual only, so its ButtonBehavior cannot intercept the
-    # parent nav item's click before the shared Cards callback receives it.
-    assert _BottomNavIconCard.on_touch_down(None, None) is False
-    assert _BottomNavIconCard.on_touch_move(None, None) is False
-    assert _BottomNavIconCard.on_touch_up(None, None) is False
+
+    # Both the full nav item and its icon tile dispatch to the same destination,
+    # so the icon does not depend on the parent row receiving its touch.
+    rebuild = inspect.getsource(BottomNavBar._rebuild)
+    assert 'on_release=lambda _item, item_target=target: self._navigate(item_target)' in rebuild
+    assert 'on_release=lambda _icon, item_target=target: self._navigate(item_target)' in rebuild
     assert NotificationBadge.on_touch_down(None, None) is False
     assert NotificationBadge.on_touch_move(None, None) is False
     assert NotificationBadge.on_touch_up(None, None) is False
-
-
 def test_every_bottom_navigation_variant_uses_four_apk_buttons():
     assert BottomNavBar._variants
     assert all(len(items) == 4 for items in BottomNavBar._variants.values())
