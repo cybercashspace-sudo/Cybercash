@@ -565,7 +565,7 @@ class VirtualCardScreen(ActionScreen):
         show_confirm_dialog(
             self,
             title="Request Virtual Card",
-            message="The card fee will be charged to your wallet. Continue?",
+            message="The configured card issuance fee will be charged to your wallet. Continue?",
             confirm_label="Request Card",
             cancel_label="Not Now",
             on_confirm=self._request_card_worker,
@@ -603,7 +603,7 @@ class VirtualCardScreen(ActionScreen):
             self.card_loaded = False
             self._show_popup(
                 "Card Requested",
-                "Card ready. Open Show Details to save its one-time security code.",
+                "Card ready. The security code is shown once; open Show Details to save it.",
             )
             self.refresh_data(notify_popup=False)
             return
@@ -1024,7 +1024,7 @@ class VirtualCardScreen(ActionScreen):
             self._pending_one_time_cvv = str(_payload.get("cvv") or "") if isinstance(_payload, dict) else ""
             self._show_popup(
                 "Card Replaced",
-                "Card replaced. Open Show Details to save its one-time security code.",
+                "Card replaced. The security code is shown once; open Show Details to save it.",
             )
             self.refresh_data()
 
