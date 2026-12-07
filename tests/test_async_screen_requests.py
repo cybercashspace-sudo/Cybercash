@@ -26,5 +26,10 @@ def test_refresh_and_purchase_paths_do_not_call_request_synchronously():
     for path, methods in paths.items():
         for method in methods:
             source = _method_source(path, method)
-            assert "self._request_async(" in source, f"{path}:{method} must dispatch requests off the UI thread"
+            async_dispatch = (
+                "self._submit_purchase_request_async("
+                if method == "purchase_bundle"
+                else "self._request_async("
+            )
+            assert async_dispatch in source, f"{path}:{method} must dispatch requests off the UI thread"
             assert "self._request(" not in source, f"{path}:{method} must not block the UI thread"
