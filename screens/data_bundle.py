@@ -577,13 +577,25 @@ class DataBundleScreen(ActionScreen):
             self.catalog_hint = "Tap Refresh Catalog to load live iData bundles."
             self.bundle_helper_text = "Select a live iData bundle to see the agent price."
             return
+
+        # iData is the source of truth for available bundles and prices. Never
+        # show sample/offline prices in a live purchase flow; those values could
+        # differ from the amount charged by the provider.
+        if str(self.catalog_provider or "").strip().lower() == "idata":
+            self._catalog_items = []
+            self._render_catalog([])
+            self.catalog_hint = "Loading live iData bundles..."
+            self.bundle_helper_text = "Choose a live package to see its current price."
+            self.load_catalog()
+            return
+
         static_payload = STATIC_BUNDLE_CATALOG.get(catalog_key, [])
         self._catalog_items = list(static_payload)
         self._render_catalog(static_payload)
         if static_payload:
             display_name = "Telecel" if catalog_key == "TELECEL" else catalog_key
             self.catalog_hint = f"{display_name} sample bundles loaded. Tap Refresh Catalog for live bundles."
-            self.bundle_helper_text = "Tap a bundle card to auto-fill the code."
+            self.bundle_helper_text = "Tap a bundle to auto-fill the code."
             bundle_input = self.ids.get("bundle_input")
             if static_payload and bundle_input is not None and not bundle_input.text.strip():
                 bundle_input.text = static_payload[0].get("bundle_code", "")
