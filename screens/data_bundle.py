@@ -314,6 +314,7 @@ class DataBundleScreen(ActionScreen):
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
         self._catalog_items: list[dict] = []
+        self._catalog_loading = False
         self._selected_bundle_id: int | None = None
         self._selected_bundle_price: float = 0.0
         self._suspend_network_sync = False
@@ -334,6 +335,33 @@ class DataBundleScreen(ActionScreen):
         finally:
             self._purchase_in_flight = False
             self._purchase_blocked_until = time.monotonic() + 1.25
+
+    def _submit_purchase_request_async(self, payload: dict, on_complete) -> bool:
+        if self._purchase_in_flight or time.monotonic() < self._purchase_blocked_until:
+            on_complete(False, {"detail": "This order was just submitted. Check its status before trying again."})
+            return False
+        self._purchase_in_flight = True
+        options = {}
+        if not self.show_agent_pricing and self._purchase_idempotency_key:
+            options["extra_headers"] = {"Idempotency-Key": self._purchase_idempotency_key}
+
+        def _finish(ok, response):
+            self._purchase_in_flight = False
+            self._purchase_blocked_until = time.monotonic() + 1.25
+            on_complete(ok, response)
+
+        started = self._request_async(
+            "POST",
+            self.purchase_path,
+            payload=payload,
+            on_complete=_finish,
+            **options,
+        )
+        if not started:
+            self._purchase_in_flight = False
+            self._purchase_blocked_until = time.monotonic() + 1.25
+            on_complete(False, {"detail": "Could not start your order. Please try again."})
+        return started
 
     def _ensure_purchase_idempotency_key(self, network: str, phone: str, bundle_code: str) -> None:
         fingerprint = (str(network).upper(), str(phone), str(bundle_code).upper())
@@ -819,8 +847,9 @@ class DataBundleScreen(ActionScreen):
             self._set_feedback(f"Selected {code}. Tap Purchase Bundle to continue.", "info")
 
     def load_catalog(self):
+        if self._catalog_loading:
+            return
         phone_input = self.ids.get("phone_input")
-        bundle_input = self.ids.get("bundle_input")
         phone = normalize_ghana_number(phone_input.text.strip() if phone_input is not None else "")
         network = self._resolve_network(phone)
         if network not in {"MTN", "VODAFONE", "AIRTELTIGO"}:
@@ -833,7 +862,22 @@ class DataBundleScreen(ActionScreen):
         params = {"network": network}
         if self.catalog_provider:
             params["provider"] = self.catalog_provider
-        ok, payload = self._request("GET", "/api/bundles/catalog", params=params)
+        self._catalog_loading = True
+        started = self._request_async(
+            "GET",
+            "/api/bundles/catalog",
+            params=params,
+            on_complete=lambda ok, payload: self._apply_catalog_response(network, catalog_key, ok, payload),
+        )
+        if not started:
+            self._catalog_loading = False
+            self._set_feedback("Could not refresh the catalog. Please try again.", "error")
+            self._finish_pull_refresh()
+
+    def _apply_catalog_response(self, network, catalog_key, ok, payload):
+        self._catalog_loading = False
+        self._finish_pull_refresh()
+        bundle_input = self.ids.get("bundle_input")
         if ok and isinstance(payload, list):
             self._catalog_items = payload
             self._render_catalog(payload)
@@ -931,62 +975,10 @@ class DataBundleScreen(ActionScreen):
             )
             self._set_feedback("Submitting live iData bundle...", "info")
             self._set_order_status("ordered")
-            ok, payload = self._submit_purchase_request(
-                {"network": network, "phone": phone, "bundle_id": int(bundle_id)}
+            self._submit_purchase_request_async(
+                {"network": network, "phone": phone, "bundle_id": int(bundle_id)},
+                lambda ok, payload, price=price_value: self._finish_agent_bundle_purchase(ok, payload, price),
             )
-            if ok and isinstance(payload, dict):
-                order = payload.get("order") if isinstance(payload.get("order"), dict) else {}
-                provider_response = payload.get("provider_response") if isinstance(payload.get("provider_response"), dict) else {}
-                charged_amount = float(order.get("amount") or price_value)
-                commission_amount = float(payload.get("commission_earned") or 0.0)
-                commission_balance_raw = payload.get("commission_balance")
-                commission_balance = float(commission_balance_raw) if commission_balance_raw is not None else None
-                order_status_raw = ""
-                if isinstance(provider_response, dict):
-                    order_status_raw = str(provider_response.get("status") or "").strip()
-                if not order_status_raw and isinstance(order, dict):
-                    order_status_raw = str(order.get("status") or "").strip()
-                status_label = self._extract_status_label(order, provider_response) or self._friendly_order_status(
-                    order_status_raw,
-                    fallback="Complete",
-                )
-                effective_price_raw = payload.get("effective_price")
-                effective_price = (
-                    float(effective_price_raw)
-                    if effective_price_raw is not None
-                    else max(charged_amount - commission_amount, 0.0)
-                )
-                self._set_order_status(status_label or order_status_raw, fallback="Complete")
-                if status_label in {"Pending", "Ordered"}:
-                    msg = "Your order is processing. The 10% commission will be credited after iData confirms delivery."
-                    self._set_feedback(msg, "warning")
-                    self._show_popup("Order Processing", msg)
-                else:
-                    commission_balance_text = (
-                        f" New commission balance: GHS {commission_balance:,.2f}."
-                        if commission_balance is not None
-                        else ""
-                    )
-                    msg = (
-                        f"{status_label}. Bundle delivered at GHS {charged_amount:,.2f}. "
-                        f"GHS {commission_amount:,.2f} commission was added to your Agent balance "
-                        f"(effective cost GHS {effective_price:,.2f}).{commission_balance_text}"
-                    )
-                    self._set_feedback(msg, "success")
-                    self._show_popup("Sale Successful", msg)
-                return
-
-            detail = self._extract_detail(payload) or "Unable to complete live iData bundle sale."
-            detail_lc = detail.lower()
-            if "bundle not found" in detail_lc:
-                detail = "That live bundle is no longer available. Refresh the catalog and choose another one."
-            elif "idata provider is not configured" in detail_lc:
-                detail = "Live iData bundles are temporarily unavailable. Please try again shortly."
-            elif "missing idata package id" in detail_lc:
-                detail = "This bundle is not ready yet. Tap Refresh Catalog and choose another live bundle."
-            self._set_order_status("cancelled")
-            self._set_feedback(detail, "error")
-            self._show_popup("Sale Failed", detail)
             return
 
         if not bundle_code:
@@ -998,9 +990,72 @@ class DataBundleScreen(ActionScreen):
         self._set_feedback("Submitting bundle purchase...", "info")
         self._set_order_status("ordered")
         self._ensure_purchase_idempotency_key(network, phone, bundle_code)
-        ok, payload = self._submit_purchase_request(
-            {"network": network, "bundle_code": bundle_code, "phone": phone}
+        self._submit_purchase_request_async(
+            {"network": network, "bundle_code": bundle_code, "phone": phone},
+            self._finish_user_bundle_purchase,
         )
+        return
+
+    def _finish_agent_bundle_purchase(self, ok, payload, price_value):
+        self._finish_pull_refresh()
+        if ok and isinstance(payload, dict):
+            order = payload.get("order") if isinstance(payload.get("order"), dict) else {}
+            provider_response = payload.get("provider_response") if isinstance(payload.get("provider_response"), dict) else {}
+            charged_amount = float(order.get("amount") or price_value)
+            commission_amount = float(payload.get("commission_earned") or 0.0)
+            commission_balance_raw = payload.get("commission_balance")
+            commission_balance = float(commission_balance_raw) if commission_balance_raw is not None else None
+            order_status_raw = ""
+            if isinstance(provider_response, dict):
+                order_status_raw = str(provider_response.get("status") or "").strip()
+            if not order_status_raw and isinstance(order, dict):
+                order_status_raw = str(order.get("status") or "").strip()
+            status_label = self._extract_status_label(order, provider_response) or self._friendly_order_status(
+                order_status_raw,
+                fallback="Complete",
+            )
+            effective_price_raw = payload.get("effective_price")
+            effective_price = (
+                float(effective_price_raw)
+                if effective_price_raw is not None
+                else max(charged_amount - commission_amount, 0.0)
+            )
+            self._set_order_status(status_label or order_status_raw, fallback="Complete")
+            if status_label in {"Pending", "Ordered"}:
+                msg = "Your order is processing. The 10% commission will be credited after iData confirms delivery."
+                self._set_feedback(msg, "warning")
+                self._show_popup("Order Processing", msg)
+            else:
+                commission_balance_text = (
+                    f" New commission balance: GHS {commission_balance:,.2f}."
+                    if commission_balance is not None
+                    else ""
+                )
+                msg = (
+                    f"{status_label}. Bundle delivered at GHS {charged_amount:,.2f}. "
+                    f"GHS {commission_amount:,.2f} commission was added to your Agent balance "
+                    f"(effective cost GHS {effective_price:,.2f}).{commission_balance_text}"
+                )
+                self._set_feedback(msg, "success")
+                self._show_popup("Sale Successful", msg)
+            return
+
+        detail = self._extract_detail(payload) or "Unable to complete live iData bundle sale."
+        detail_lc = detail.lower()
+        if "bundle not found" in detail_lc:
+            detail = "That live bundle is no longer available. Refresh the catalog and choose another one."
+        elif "idata provider is not configured" in detail_lc:
+            detail = "Live iData bundles are temporarily unavailable. Please try again shortly."
+        elif "missing idata package id" in detail_lc:
+            detail = "This bundle is not ready yet. Tap Refresh Catalog and choose another live bundle."
+        self._set_order_status("cancelled")
+        self._set_feedback(detail, "error")
+        self._show_popup("Sale Failed", detail)
+        return
+
+
+    def _finish_user_bundle_purchase(self, ok, payload):
+        self._finish_pull_refresh()
         if ok and isinstance(payload, dict):
             tx_id = payload.get("id")
             order_status_raw = ""
@@ -1049,6 +1104,7 @@ class DataBundleScreen(ActionScreen):
         status_code = int(payload.get("_status_code", 0) or 0) if isinstance(payload, dict) else 0
         if (400 <= status_code < 500 and status_code != 409) or status_code == 502:
             self._clear_purchase_idempotency_key()
+
 
 
 Builder.load_string(KV)

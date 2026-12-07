@@ -268,8 +268,24 @@ class TransactionScreen(ActionScreen):
         return card
 
     def load_transactions(self):
+        if getattr(self, "_transactions_loading", False):
+            return
+        self._transactions_loading = True
         self._set_feedback("Refreshing transactions...", "info")
-        ok, payload = self._request("GET", "/wallet/transactions/me", params={"limit": 50})
+        started = self._request_async(
+            "GET",
+            "/wallet/transactions/me",
+            params={"limit": 50},
+            on_complete=self._apply_transactions_response,
+        )
+        if not started:
+            self._transactions_loading = False
+            self._set_feedback("Could not start refresh. Please try again.", "error")
+            self._finish_pull_refresh()
+
+    def _apply_transactions_response(self, ok, payload):
+        self._transactions_loading = False
+        self._finish_pull_refresh()
         container = self.ids.tx_list
         container.clear_widgets()
 

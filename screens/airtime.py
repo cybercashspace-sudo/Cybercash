@@ -369,15 +369,20 @@ class AirtimeScreen(ActionScreen):
 
         self.submitting = True
         self._set_feedback("Sending your order securely to the airtime provider...", "info")
-        try:
-            ok, payload = self._request(
-                "POST",
-                "/api/airtime/purchase",
-                payload={"network": network, "phone": phone, "amount": amount},
-                extra_headers={"Idempotency-Key": self._order_request_key},
-            )
-        finally:
+        started = self._request_async(
+            "POST",
+            "/api/airtime/purchase",
+            payload={"network": network, "phone": phone, "amount": amount},
+            extra_headers={"Idempotency-Key": self._order_request_key},
+            on_complete=self._finish_airtime_purchase,
+        )
+        if not started:
             self.submitting = False
+            self._set_feedback("Could not start your order. Please try again.", "error")
+            self._show_popup("Purchase Failed", "Could not start your order. Please try again.")
+
+    def _finish_airtime_purchase(self, ok, payload):
+        self.submitting = False
         if ok and isinstance(payload, dict):
             tx_id = payload.get("id")
             raw_meta = payload.get("metadata_json", "")
@@ -399,11 +404,13 @@ class AirtimeScreen(ActionScreen):
             self._order_request_key = uuid.uuid4().hex
             self._set_feedback(msg, "success")
             self._show_popup("Airtime Update", msg)
+            self._finish_pull_refresh()
             return
 
         detail = self._extract_detail(payload) or "Unable to complete airtime purchase."
         self._set_feedback(detail, "error")
         self._show_popup("Purchase Failed", detail)
+        self._finish_pull_refresh()
 
 
 Builder.load_string(KV)

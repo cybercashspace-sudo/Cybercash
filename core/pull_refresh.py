@@ -93,7 +93,7 @@ class PullToRefreshMixin:
             return
         self._pull_refresh_busy = True
         self._pull_refresh_done_callback = done if callable(done) else None
-        self._pull_refresh_event = Clock.schedule_once(self._finish_pull_refresh, 8.0)
+        self._pull_refresh_event = Clock.schedule_once(self._finish_pull_refresh, 20.0)
         try:
             started = self.refresh_content_from_pull()
         except Exception:

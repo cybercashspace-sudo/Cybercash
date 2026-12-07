@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import math
+import threading
 
 from kivy.clock import Clock
 from kivy.properties import ColorProperty, StringProperty
@@ -190,6 +191,41 @@ class ActionScreen(ResponsiveScreen):
                     0,
                 )
         return succeeded, payload
+
+    def _request_async(
+        self,
+        method: str,
+        path: str,
+        *,
+        on_complete,
+        callback_args: tuple = (),
+        **request_kwargs,
+    ) -> bool:
+        """Run network I/O off the Kivy thread and return results on the UI thread."""
+        if not callable(on_complete):
+            raise TypeError("on_complete must be callable")
+
+        def _worker():
+            try:
+                result = self._request(method, path, **request_kwargs)
+                if not isinstance(result, tuple) or len(result) != 2:
+                    result = (False, {"detail": "The server returned an invalid response. Please try again."})
+            except Exception:
+                result = (False, {"detail": "Connection issue. Check your internet and try again."})
+
+            try:
+                Clock.schedule_once(
+                    lambda _dt, response=result, args=callback_args: on_complete(*response, *args),
+                    0,
+                )
+            except Exception:
+                return
+
+        try:
+            threading.Thread(target=_worker, name="cybercash-api-request", daemon=True).start()
+            return True
+        except Exception:
+            return False
 
     @staticmethod
     def _confirmed_wallet_balance(payload: object, *, method: str = "", path: str = "") -> float | None:
