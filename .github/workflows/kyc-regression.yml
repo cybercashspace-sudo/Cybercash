@@ -67,4 +67,4 @@ jobs:
       - name: Run KYC and API connectivity regression tests
         env:
           RUNNING_TESTS: "true"
-        run: xvfb-run -a python -m pytest -q backend/tests/test_agent_kyc_flow.py backend/tests/test_api_client_url_resolution.py backend/tests/test_agent_idata_data_orders.py backend/tests/test_user_idata_bundle_purchase.py backend/tests/test_bill_manual_orders.py tests/test_idata_service.py tests/test_send_btc_navigation.py tests/test_card_screen_flows.py tests/test_transactions_click_details.py
+        run: xvfb-run -a python -m pytest -q backend/tests/test_agent_kyc_flow.py backend/tests/test_api_client_url_resolution.py backend/tests/test_agent_idata_data_orders.py backend/tests/test_user_idata_bundle_purchase.py backend/tests/test_bill_manual_orders.py backend/tests/test_airtime_purchase.py tests/test_idata_service.py tests/test_send_btc_navigation.py tests/test_card_screen_flows.py tests/test_transactions_click_details.py
