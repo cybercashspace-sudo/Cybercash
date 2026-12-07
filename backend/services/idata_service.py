@@ -4,6 +4,7 @@ from typing import Any
 from urllib.parse import quote
 
 import httpx
+import time
 
 from backend.core.config import settings
 
@@ -30,6 +31,8 @@ class IDataService:
         if self.base_url.lower().endswith("/place-order"):
             self.base_url = self.base_url[: -len("/place-order")]
         self.timeout_seconds = float(getattr(settings, "IDATA_TIMEOUT_SECONDS", 12.0) or 12.0)
+        self._airtime_info_cache = None
+        self._airtime_info_cached_at = 0.0
 
     def is_configured(self) -> bool:
         return bool(self.api_key and self.base_url)
@@ -96,6 +99,58 @@ class IDataService:
                 outcome_unknown=True,
             )
 
+        return data
+
+    async def airtime_info(self) -> dict[str, Any]:
+        if self._airtime_info_cache is not None and time.monotonic() - self._airtime_info_cached_at < 45:
+            return dict(self._airtime_info_cache)
+        data = await self._get("airtime-info")
+        if not isinstance(data, dict) or not isinstance(data.get("networks"), list):
+            raise IDataApiError("Live airtime options are temporarily unavailable.")
+        self._airtime_info_cache = dict(data)
+        self._airtime_info_cached_at = time.monotonic()
+        return data
+
+    async def place_airtime_order(self, *, network: str, beneficiary: str, amount: float, client_reference: str) -> dict[str, Any]:
+        if not self.is_configured():
+            raise IDataApiError("Airtime purchases are temporarily unavailable.")
+        payload = {
+            "network": str(network or "").strip().lower(),
+            "beneficiary": str(beneficiary or "").strip(),
+            "amount": round(float(amount), 2),
+            "client_reference": str(client_reference or "").strip()[:100],
+        }
+        if not payload["client_reference"]:
+            raise IDataApiError("An order reference could not be created.")
+        headers = {"Authorization": f"Bearer {self.api_key}", "Content-Type": "application/json"}
+        try:
+            async with httpx.AsyncClient(timeout=httpx.Timeout(self.timeout_seconds)) as client:
+                response = await client.post(f"{self.base_url}/airtime-order", json=payload, headers=headers)
+        except httpx.ConnectTimeout as exc:
+            raise IDataApiError("The airtime provider is unavailable. Please try shortly.") from exc
+        except (httpx.TimeoutException, httpx.HTTPError) as exc:
+            raise IDataApiError("Your order is being confirmed. Check its status before retrying.", outcome_unknown=True) from exc
+        try:
+            data = response.json()
+        except ValueError:
+            data = None
+        if response.status_code >= 500:
+            raise IDataApiError("Your order is being confirmed. Check its status before retrying.", status_code=response.status_code, outcome_unknown=True)
+        if response.status_code >= 400:
+            raise IDataApiError("The airtime provider could not accept this order.", status_code=response.status_code)
+        if not isinstance(data, dict) or str(data.get("status", "")).lower() != "success":
+            raise IDataApiError("The provider response is incomplete. Check the order status.", outcome_unknown=True)
+        return data
+
+    async def airtime_status(self, *, reference: str | None = None, client_reference: str | None = None) -> dict[str, Any]:
+        if reference:
+            data = await self._get(f"airtime-status/{quote(str(reference).strip(), safe='')}")
+        elif client_reference:
+            data = await self._get("airtime-status", params={"client_reference": str(client_reference).strip()})
+        else:
+            raise IDataApiError("An airtime order reference is required.")
+        if not isinstance(data, dict):
+            raise IDataApiError("The provider returned an unreadable status.")
         return data
 
     async def _get(self, endpoint: str, *, params: dict[str, Any] | None = None) -> Any:

@@ -1812,10 +1812,9 @@ class AgentScreen(ResponsiveScreen):
             card.add_widget(body)
             return card
 
-        commission_rate = float(self.agent_commission_rate_value or 0.0)
-        commission_rate_text = str(self.agent_commission_rate_display or "").strip()
-        if not commission_rate_text or commission_rate_text == "--":
-            commission_rate_text = f"{commission_rate * 100:.1f}%"
+        commission_rate = 0.10
+        commission_rate_text = "10%"
+        
 
         content.add_widget(
             MDLabel(
@@ -1829,7 +1828,7 @@ class AgentScreen(ResponsiveScreen):
         )
         content.add_widget(
             MDLabel(
-                text="Sell airtime for a registered number.",
+                text="Sell airtime to a customer with live provider delivery.",
                 theme_text_color="Custom",
                 text_color=[0.72, 0.74, 0.78, 1],
                 font_size="11.5sp",
@@ -1843,7 +1842,7 @@ class AgentScreen(ResponsiveScreen):
                 [
                     "1. Enter the customer phone number.",
                     "2. Add the network and airtime amount.",
-                    "3. Commission is credited after success.",
+                    "3. Customer receives 90% of the amount paid. 10% is credited after provider acceptance.",
                 ],
                 bg_color=[0.10, 0.17, 0.15, 0.92],
                 line_color=[0.31, 0.48, 0.41, 0.36],
@@ -1967,7 +1966,7 @@ class AgentScreen(ResponsiveScreen):
         )
         summary_body.add_widget(commission_label)
         detail_label = MDLabel(
-            text=f"Sale amount: {_format_money(0.0)} | Commission: {_format_money(0.0)}",
+            text=f"Customer gets: {_format_money(0.0)} | Commission: {_format_money(0.0)}",
             theme_text_color="Custom",
             text_color=[0.86, 0.88, 0.91, 1],
             font_size="11sp",
@@ -1998,9 +1997,9 @@ class AgentScreen(ResponsiveScreen):
             amount = _parse_amount(amount_field.text)
             commission = round(amount * commission_rate, 2)
             commission_label.text = _format_money(commission)
-            detail_label.text = f"Sale amount: {_format_money(amount)} | Commission: {_format_money(commission)}"
+            detail_label.text = f"Customer gets: {_format_money(max(amount - commission, 0.0))} | Commission: {_format_money(commission)}"
             summary_note.text = (
-                "Airtime is sold instantly after confirmation."
+                "Customer receives 90% airtime; 10% commission is credited after provider acceptance."
                 if amount > 0
                 else "Enter an amount to preview the commission."
             )
@@ -2036,7 +2035,7 @@ class AgentScreen(ResponsiveScreen):
                     "currency": "GHS",
                     "network_provider": network,
                 },
-                success_message="Airtime order submitted. Funds are reserved while our team completes it manually.",
+                success_message="Airtime order submitted. Delivery is processing; 10% commission is credited after provider acceptance.",
                 request_key=request_key,
             )
 

@@ -75,6 +75,9 @@ class Settings:
     AGENT_DATA_BUNDLE_COMMISSION_PERCENTAGE: float = float(
         os.getenv("AGENT_DATA_BUNDLE_COMMISSION_PERCENTAGE", 0.10)
     )
+    AGENT_AIRTIME_COMMISSION_PERCENTAGE: float = float(
+        os.getenv("AGENT_AIRTIME_COMMISSION_PERCENTAGE", 0.10)
+    )
 
     # Google OAuth Credentials
     GOOGLE_CLIENT_ID: str = os.getenv("GOOGLE_CLIENT_ID", "")

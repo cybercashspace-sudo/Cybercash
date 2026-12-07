@@ -82,7 +82,8 @@ async def _deliver_one(outbox_id: int) -> None:
             recipient = str(settings.AIRTIME_ORDER_EMAIL or "").strip()
             if not recipient:
                 raise ValueError("missing recipient")
-            amount = Decimal(str(transaction.amount)).quantize(Decimal("0.01"))
+            amount = Decimal(str(metadata.get("recipient_amount") or transaction.amount)).quantize(Decimal("0.01"))
+            paid_amount = Decimal(str(transaction.amount)).quantize(Decimal("0.01"))
             network = html.escape(str(metadata.get("network") or "Unknown"))
             phone = html.escape(str(metadata.get("phone") or metadata.get("phone_number") or metadata.get("beneficiary") or "Unavailable"))
             name = html.escape(str(user.full_name or "CyberCash user"))
@@ -93,14 +94,16 @@ async def _deliver_one(outbox_id: int) -> None:
             subject = f"Manual airtime order {reference}"
             body = (
                 "<h2>Manual airtime order</h2>"
-                "<p>An airtime order is waiting for manual completion.</p>"
+                "<p>The airtime provider reported a failed, refunded order. Please complete this order manually.</p>"
                 f"<p><strong>Customer:</strong> {name}<br>"
                 f"<strong>Account email:</strong> {user_email}<br>"
                 f"<strong>Network:</strong> {network}<br>"
                 f"<strong>Recipient number:</strong> {phone}<br>"
-                f"<strong>Amount:</strong> {html.escape(str(transaction.currency or 'GHS'))} {amount:.2f}<br>"
+                f"<strong>Recipient airtime:</strong> {html.escape(str(transaction.currency or 'GHS'))} {amount:.2f}<br>"
+                f"<strong>Amount paid:</strong> {html.escape(str(transaction.currency or 'GHS'))} {paid_amount:.2f}<br>"
                 f"<strong>Reference:</strong> {reference}<br>"
-                f"<strong>Order status:</strong> Pending manual completion<br>"
+                f"<strong>Provider failure:</strong> {html.escape(str(metadata.get('failure_reason') or 'Failed and refunded'))}<br>"
+                f"<strong>Order status:</strong> Manual completion required<br>"
                 f"<strong>Funding source:</strong> {html.escape(str(metadata.get('funding_source') or 'wallet'))}<br>"
                 f"<strong>Submitted:</strong> {html.escape(created_text)}</p>"
                 "<p>Complete the airtime order, then update its transaction status through the authorized operations process.</p>"

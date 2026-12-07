@@ -205,3 +205,44 @@ async def test_order_status_encodes_path_parameter(monkeypatch):
     await service.order_status(order_id="ref/with spaces")
 
     assert captured["url"].endswith("/order-status/ref%2Fwith%20spaces")
+
+
+@pytest.mark.asyncio
+async def test_airtime_order_posts_documented_body_and_bearer_key(monkeypatch):
+    captured={}
+    class Response:
+        status_code=201
+        @staticmethod
+        def json(): return {"status":"success","reference":"ANT-1","order_status":"processing"}
+    class Client:
+        def __init__(self,**_kwargs): pass
+        async def __aenter__(self): return self
+        async def __aexit__(self,*_args): return False
+        async def post(self,url,*,json,headers):
+            captured.update(url=url,json=json,headers=headers);return Response()
+    monkeypatch.setattr("backend.services.idata_service.httpx.AsyncClient",Client)
+    service=IDataService();service.api_key="test-key";service.base_url="https://idatagh.com/wp-json/custom/v1"
+    result=await service.place_airtime_order(network="telecel",beneficiary="0201111111",amount=9,client_reference="cc-air-123")
+    assert captured["url"].endswith("/airtime-order")
+    assert captured["json"]=={"network":"telecel","beneficiary":"0201111111","amount":9.0,"client_reference":"cc-air-123"}
+    assert captured["headers"]["Authorization"]=="Bearer test-key"
+    assert result["reference"]=="ANT-1"
+
+
+@pytest.mark.asyncio
+async def test_airtime_status_uses_encoded_provider_reference(monkeypatch):
+    captured={}
+    class Response:
+        status_code=200
+        @staticmethod
+        def json(): return {"status":"success","order_status":"delivered"}
+    class Client:
+        def __init__(self,**_kwargs): pass
+        async def __aenter__(self): return self
+        async def __aexit__(self,*_args): return False
+        async def get(self,url,*,params,headers): captured.update(url=url,params=params);return Response()
+    monkeypatch.setattr("backend.services.idata_service.httpx.AsyncClient",Client)
+    service=IDataService();service.api_key="test-key";service.base_url="https://idatagh.com/wp-json/custom/v1"
+    result=await service.airtime_status(reference="ANT/123")
+    assert captured["url"].endswith("/airtime-status/ANT%2F123")
+    assert result["order_status"]=="delivered"

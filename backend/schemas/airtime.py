@@ -7,7 +7,7 @@ from pydantic import BaseModel, ConfigDict, Field
 class AirtimePurchaseRequest(BaseModel):
     network: str = Field(..., min_length=2, max_length=20)
     phone: str = Field(..., min_length=6, max_length=20)
-    amount: float = Field(..., ge=1)
+    amount: float = Field(..., gt=0)
 
 
 class AirtimeCashQuoteRequest(BaseModel):

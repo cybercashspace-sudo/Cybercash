@@ -22,6 +22,8 @@ from backend.schemas.transaction_operations import (
 )
 from backend.services.transaction_engine import TransactionEngine, get_transaction_engine
 from backend.services.manual_airtime import create_manual_airtime_order, schedule_manual_airtime_email
+from backend.services.idata_service import IDataApiError
+from decimal import Decimal
 from backend.services.otp_service import OTPService, get_otp_service
 from backend.routes.otp import _enforce_rate_limit
 from backend.core.transaction_types import TransactionType
@@ -155,35 +157,24 @@ async def purchase_airtime(
     current_user: User = Depends(get_current_user),
     transaction_engine: TransactionEngine = Depends(get_transaction_engine),
 ):
+    phone = normalize_ghana_number(request.phone_number)
+    if not phone or len(phone) != 10 or not phone.isdigit():
+        raise HTTPException(status_code=400, detail="Enter a valid 10-digit phone number.")
+    network = str(request.network or "").strip().upper()
+    if network not in {"MTN","TELECEL","VODAFONE","AIRTELTIGO"}:
+        raise HTTPException(status_code=400, detail="Choose MTN, Telecel, or AirtelTigo.")
+    key = str(idempotency_key or __import__("uuid").uuid4().hex).strip()
+    if len(key) > 200:
+        raise HTTPException(status_code=400, detail="Invalid order request key.")
+    stable = hashlib.sha256(f"airtime:{current_user.id}:{key}".encode()).hexdigest()
     try:
-        phone = normalize_ghana_number(request.phone_number)
-        if not phone or len(phone) != 10 or not phone.isdigit():
-            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Enter a valid 10-digit phone number.")
-        network = str(request.network or "").strip().upper()
-        if network == "TELECEL":
-            network = "VODAFONE"
-        if network not in {"MTN", "VODAFONE", "AIRTELTIGO"}:
-            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Choose MTN, Telecel, or AirtelTigo.")
-        wallet = (await db.execute(
-            select(Wallet).where(Wallet.user_id == current_user.id).with_for_update()
-        )).scalars().first()
-        if wallet is None:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Wallet not found.")
-        transaction, outbox_id = await create_manual_airtime_order(
-            db,
-            user=current_user,
-            wallet=wallet,
-            amount=request.amount,
-            phone=phone,
-            network=network,
-            idempotency_key=idempotency_key,
-        )
-        await db.commit()
-        await db.refresh(transaction)
-        schedule_manual_airtime_email(outbox_id)
-        return transaction
-    except ValueError as exc:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
+        from backend.routes.airtime import _submit_idata_airtime
+        from backend.routes.airtime import _airtime_transaction_response
+        tx = await _submit_idata_airtime(db,current_user,network=network,phone=phone,
+            amount=Decimal(str(request.amount)).quantize(Decimal("0.01")),idempotency_key=stable)
+        return _airtime_transaction_response(tx)
+    except IDataApiError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
     finally:
         await db.close()
 
