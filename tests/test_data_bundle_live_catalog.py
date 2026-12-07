@@ -10,6 +10,7 @@ def test_user_data_catalog_loads_live_idata_prices_not_static_samples():
         _catalog_items = None
         rendered = None
         loaded = False
+        _catalog_key = staticmethod(DataBundleScreen._catalog_key)
 
         def _render_catalog(self, items):
             self.rendered = items
