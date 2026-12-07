@@ -748,6 +748,9 @@ class WalletScreen(ActionScreen):
     def __init__(self, **kwargs):
         self._setting_withdraw_quick_amount = False
         self._wallet_event_bus = None
+        self._paystack_recovery_busy = False
+        self._deposit_status_busy = False
+        self._deposit_success_popup_references = set()
         super().__init__(**kwargs)
         self._dashboard_sequence = 0
 
@@ -1349,11 +1352,19 @@ class WalletScreen(ActionScreen):
         self._show_popup("Deposit Failed", detail)
 
     def _recover_paystack_deposits_async(self, show_idle: bool = False) -> None:
-        threading.Thread(
-            target=self._recover_paystack_deposits_worker,
-            args=(show_idle,),
-            daemon=True,
-        ).start()
+        if self._paystack_recovery_busy:
+            return
+        self._paystack_recovery_busy = True
+        try:
+            threading.Thread(
+                target=self._recover_paystack_deposits_worker,
+                args=(show_idle,),
+                daemon=True,
+            ).start()
+        except Exception:
+            self._paystack_recovery_busy = False
+            if show_idle:
+                self._set_feedback("Deposit status could not refresh. Try again shortly.", "warning")
 
     def _recover_paystack_deposits_worker(self, show_idle: bool) -> None:
         ok, payload = self._request(
@@ -1365,6 +1376,7 @@ class WalletScreen(ActionScreen):
         Clock.schedule_once(lambda _dt: self._handle_recover_paystack_result(ok, payload, show_idle))
 
     def _handle_recover_paystack_result(self, ok: bool, payload: object, show_idle: bool) -> None:
+        self._paystack_recovery_busy = False
         if not ok or not isinstance(payload, dict):
             if show_idle:
                 detail = self._extract_detail(payload) or "Unable to check pending Paystack deposits right now."
@@ -1382,7 +1394,18 @@ class WalletScreen(ActionScreen):
 
         if status_value == "success":
             self._set_feedback(message, "success")
-            self._show_popup("Deposit Recovered", message)
+            try:
+                recovered_count = int(payload.get("recovered_count") or 0)
+            except (TypeError, ValueError):
+                recovered_count = 0
+            new_references = [
+                str(reference or "").strip()
+                for reference in references
+                if str(reference or "").strip() and str(reference or "").strip() not in self._deposit_success_popup_references
+            ]
+            if recovered_count > 0 and new_references:
+                self._deposit_success_popup_references.update(new_references)
+                self._show_popup("Deposit Recovered", message)
         elif show_idle and status_value in {"pending", "idle"}:
             self._set_feedback(message, "info" if status_value == "idle" else "warning")
 
@@ -1447,6 +1470,11 @@ class WalletScreen(ActionScreen):
             self.wallet_status = "Wallet credited via Paystack"
             self._refresh_wallet_balance_async("Wallet credited via Paystack")
         self._set_feedback(friendly_message, "success")
+        reference = str(payload.get("reference") or self.last_paystack_reference or "").strip() if isinstance(payload, dict) else str(self.last_paystack_reference or "").strip()
+        if reference and reference in self._deposit_success_popup_references:
+            return
+        if reference:
+            self._deposit_success_popup_references.add(reference)
         self._show_popup("Deposit Successful", friendly_message)
 
     def _on_paystack_failed(self, message: str) -> None:
@@ -1473,6 +1501,8 @@ class WalletScreen(ActionScreen):
         )
 
     def check_last_deposit_status(self) -> None:
+        if self._deposit_status_busy:
+            return
         reference = str(self.last_paystack_reference or "").strip()
         if not reference:
             self._set_feedback("Checking recent Paystack deposits...", "info")
@@ -1480,6 +1510,7 @@ class WalletScreen(ActionScreen):
             return
 
         self._set_feedback("Checking Paystack payment status...", "info")
+        self._deposit_status_busy = True
         threading.Thread(target=self._check_last_deposit_status_worker, args=(reference,), daemon=True).start()
 
     def _check_last_deposit_status_worker(self, reference: str) -> None:
@@ -1492,6 +1523,7 @@ class WalletScreen(ActionScreen):
         Clock.schedule_once(lambda _dt: self._handle_last_deposit_status(ok, payload))
 
     def _handle_last_deposit_status(self, ok: bool, payload: object) -> None:
+        self._deposit_status_busy = False
         if ok and isinstance(payload, dict):
             status_value = str(payload.get("status", "")).strip().lower()
             message = self._extract_detail(payload) or "Payment status retrieved."

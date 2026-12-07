@@ -287,7 +287,13 @@ class TransactionEngine:
         Executes Ledger and Wallet updates.
         """
         result = await self.db.execute(
-            select(Transaction).filter(Transaction.id == transaction_id).with_for_update()
+            select(Transaction)
+            .filter(Transaction.id == transaction_id)
+            .with_for_update()
+            # The caller may have read this row before waiting on the lock.
+            # Refresh its state under the lock so a second webhook/poll cannot
+            # apply a stale pending status and credit the wallet twice.
+            .execution_options(populate_existing=True)
         )
         transaction = result.scalars().first()
         

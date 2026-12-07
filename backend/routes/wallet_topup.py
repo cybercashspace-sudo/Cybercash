@@ -13,8 +13,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from backend.core.config import settings
 from backend.database import get_db
 from backend.dependencies.auth import get_current_user
-from backend.models import Payment, Transaction, User, Wallet
+from backend.core.transaction_types import TransactionType
+from backend.models import JournalEntry, Payment, Transaction, User, Wallet
 from backend.services.reconciliation_service import log_wallet_audit
+from backend.services.ledger_service import LedgerService
+from backend.services.transaction_engine import TransactionEngine
 
 
 router = APIRouter(prefix="/api/wallet/topup/paystack", tags=["Wallet Top-up"])
@@ -134,94 +137,149 @@ async def _verify_paystack(reference: str) -> dict[str, Any]:
 
 
 async def _credit_wallet_from_verified_payment(db: AsyncSession, *, reference: str, current_user: User | None = None) -> dict[str, Any]:
+    reference = str(reference or "").strip()
+    if not reference:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Payment reference is required.")
+
+    payment_result = await db.execute(
+        select(Payment).where(Payment.our_transaction_id == reference)
+    )
+    payment = payment_result.scalars().first()
+    if not payment or str(payment.processor or "").strip().lower() != "paystack" or str(payment.type or "").strip().lower() != "wallet_topup":
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Wallet deposit reference was not found.")
+    if current_user and int(payment.user_id) != int(current_user.id):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="This payment belongs to another account.")
+
+    user_id = int(payment.user_id)
+    existing_result = await db.execute(
+        select(Transaction).where(
+            Transaction.user_id == user_id,
+            or_(Transaction.idempotency_key == reference, Transaction.provider_reference == reference),
+        )
+    )
+    existing = existing_result.scalars().first()
+    if existing and existing.status == "completed":
+        if existing.type not in {TransactionType.FUNDING, "wallet_topup"}:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="This reference is already used by another transaction.")
+        wallet = await _get_or_create_wallet(db, user_id)
+        metadata = _metadata(payment.metadata_json)
+        if existing.type == "wallet_topup" and payment.status == "successful" and metadata.get("wallet_credited") is True:
+            journal_result = await db.execute(select(JournalEntry).where(JournalEntry.transaction_id == existing.id).limit(1))
+            if journal_result.scalars().first() is None:
+                ledger_service = LedgerService(db)
+                amount = round(float(existing.amount or 0.0), 2)
+                await ledger_service.create_journal_entry(
+                    description=f"Confirmed Paystack wallet deposit for user {user_id}",
+                    ledger_entries_data=[
+                        {"account_name": "Cash (External Bank)", "debit": amount, "credit": 0.0},
+                        {"account_name": "Customer Wallets (Liability)", "debit": 0.0, "credit": amount},
+                    ],
+                    transaction=existing,
+                    payment=payment,
+                    auto_commit=False,
+                )
+                await db.commit()
+        metadata.update({"wallet_credited": True, "wallet_credit_amount": round(float(existing.amount or 0.0), 2)})
+        payment.status = "successful"
+        payment.metadata_json = json.dumps(metadata)
+        db.add(payment)
+        await db.commit()
+        return {
+            "status": "success",
+            "message": "Your deposit is already confirmed.",
+            "reference": reference,
+            "amount": round(float(existing.amount or 0.0), 2),
+            "wallet_balance": round(float(wallet.balance or 0.0), 2),
+        }
+
     verify_payload = await _verify_paystack(reference)
     paystack_data = verify_payload.get("data") if isinstance(verify_payload.get("data"), dict) else {}
     paid_status = str(paystack_data.get("status") or "").strip().lower()
     if paid_status != "success":
-        return {
-            "status": "pending",
-            "message": "Payment has not been completed yet.",
-            "reference": reference,
-            "provider_response": verify_payload,
-        }
-
-    result = await db.execute(select(Payment).filter(Payment.our_transaction_id == reference))
-    payment = result.scalars().first()
-
-    user_id = getattr(current_user, "id", None)
-    if payment:
-        user_id = payment.user_id
-    if not user_id:
-        provider_meta = paystack_data.get("metadata") if isinstance(paystack_data.get("metadata"), dict) else {}
-        try:
-            user_id = int(provider_meta.get("user_id"))
-        except Exception:
-            user_id = None
-    if not user_id:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Unable to match payment to a CyberCash user.")
-    if current_user and int(user_id) != int(current_user.id):
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="This payment belongs to another account.")
-
-    amount = round(float(paystack_data.get("amount") or 0) / 100.0, 2)
-    if amount <= 0 and payment:
-        amount = round(float(payment.amount or 0.0), 2)
-    if amount <= 0:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Paystack returned an invalid amount.")
-
-    processor_reference = str(paystack_data.get("reference") or reference)
-    metadata = _metadata(getattr(payment, "metadata_json", None)) if payment else {}
-    if metadata.get("wallet_credited") is True:
-        wallet = await _get_or_create_wallet(db, int(user_id))
-        return {
-            "status": "success",
-            "message": "Wallet was already credited.",
-            "reference": reference,
-            "wallet_balance": round(float(wallet.balance or 0.0), 2),
-            "provider_response": verify_payload,
-        }
-
-    existing_tx_result = await db.execute(
-        select(Transaction).filter(
-            or_(
-                Transaction.provider_reference == processor_reference,
-                Transaction.idempotency_key == reference,
-            )
-        )
-    )
-    existing_tx = existing_tx_result.scalars().first()
-    if existing_tx:
-        wallet = await _get_or_create_wallet(db, int(user_id))
-        if payment and metadata.get("wallet_credited") is not True:
-            metadata["wallet_credited"] = True
-            metadata["wallet_credit_amount"] = amount
-            metadata["paystack_reference"] = processor_reference
-            payment.metadata_json = json.dumps(metadata)
-            payment.status = "successful"
+        if paid_status in {"failed", "reversed", "cancelled"}:
+            payment.status = "failed"
             db.add(payment)
             await db.commit()
+            return {
+                "status": "failed",
+                "message": "Paystack did not complete this deposit. Your wallet was not changed.",
+                "reference": reference,
+            }
+        return {
+            "status": "pending",
+            "message": "Paystack is still confirming this deposit. Your wallet will update after confirmation.",
+            "reference": reference,
+        }
+
+    processor_reference = str(paystack_data.get("reference") or "").strip()
+    if processor_reference != reference:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Paystack reference did not match this deposit.")
+    provider_currency = str(paystack_data.get("currency") or "").strip().upper()
+    if provider_currency != "GHS":
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Paystack currency did not match GHS.")
+    try:
+        amount = round(float(paystack_data.get("amount") or 0) / 100.0, 2)
+        expected_amount = round(float(payment.amount or 0.0), 2)
+    except (TypeError, ValueError, OverflowError):
+        amount = expected_amount = 0.0
+    if amount <= 0 or amount != expected_amount:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Paystack amount did not match this deposit.")
+
+    # Serialize concurrent callback/refresh attempts on the payment record,
+    # then recheck whether another request already completed it.
+    locked_result = await db.execute(
+        select(Payment).where(Payment.id == payment.id).with_for_update().execution_options(populate_existing=True)
+    )
+    payment = locked_result.scalars().first()
+    if payment is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Wallet deposit reference was not found.")
+    existing_result = await db.execute(
+        select(Transaction).where(
+            Transaction.user_id == user_id,
+            Transaction.type == TransactionType.FUNDING,
+            or_(Transaction.idempotency_key == reference, Transaction.provider_reference == processor_reference),
+        ).with_for_update().execution_options(populate_existing=True)
+    )
+    transaction = existing_result.scalars().first()
+    wallet = await _get_or_create_wallet(db, int(user_id))
+    if transaction and transaction.status == "completed":
+        payment.status = "successful"
+        metadata = _metadata(payment.metadata_json)
+        metadata.update({"wallet_credited": True, "wallet_credit_amount": amount, "paystack_reference": processor_reference})
+        payment.metadata_json = json.dumps(metadata)
+        payment.processor_transaction_id = processor_reference
+        await db.commit()
         return {
             "status": "success",
-            "message": "Wallet was already credited.",
+            "message": "Your deposit is already confirmed.",
             "reference": reference,
             "amount": amount,
             "wallet_balance": round(float(wallet.balance or 0.0), 2),
-            "provider_response": verify_payload,
         }
 
-    wallet = await _get_or_create_wallet(db, int(user_id))
-    wallet.balance = round(float(wallet.balance or 0.0) + amount, 2)
-
-    if not payment:
-        payment = Payment(
-            user_id=int(user_id),
-            processor="paystack",
-            type="wallet_topup",
+    if transaction and (transaction.user_id != user_id or transaction.wallet_id != wallet.id):
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="This deposit is already linked to a different wallet.")
+    if transaction is None:
+        transaction = Transaction(
+            user_id=user_id,
+            wallet_id=wallet.id,
+            type=TransactionType.FUNDING,
+            entry_type="credit",
             amount=amount,
             currency="GHS",
-            status="successful",
-            our_transaction_id=reference,
-            processor_transaction_id=processor_reference,
+            status="pending",
+            provider="paystack",
+            provider_reference=processor_reference,
+            idempotency_key=reference,
+            metadata_json=json.dumps({"payment_id": payment.id, "paystack_reference": processor_reference}),
         )
+        db.add(transaction)
+        await db.flush()
+    elif transaction.status == "failed":
+        transaction.status = "pending"
+        db.add(transaction)
+
+    metadata = _metadata(payment.metadata_json)
     payment.status = "successful"
     payment.processor_transaction_id = processor_reference
     metadata.update(
@@ -230,60 +288,34 @@ async def _credit_wallet_from_verified_payment(db: AsyncSession, *, reference: s
             "wallet_credit_amount": amount,
             "paystack_status": paid_status,
             "paystack_reference": processor_reference,
-            "paystack_verify_response": verify_payload,
         }
     )
     payment.metadata_json = json.dumps(metadata)
-
     db.add(payment)
     await db.flush()
 
-    transaction = Transaction(
-        user_id=int(user_id),
-        wallet_id=wallet.id,
-        type="wallet_topup",
-        entry_type="credit",
-        amount=amount,
-        currency="GHS",
-        status="completed",
-        provider="paystack",
-        provider_reference=processor_reference,
-        idempotency_key=reference,  # Use payment reference as idempotency key
-        metadata_json=json.dumps({"payment_id": payment.id, "paystack_reference": processor_reference}),
-    )
-
-    db.add(wallet)
-    db.add(transaction)
-    await db.flush()
-    
-    # Log audit entry for wallet topup
-    wallet_before_balance = round(float(wallet.balance or 0.0) - amount, 2)  # Balance before this topup
-    wallet_after_balance = round(float(wallet.balance or 0.0), 2)  # Balance after this topup
     await log_wallet_audit(
         db,
-        user_id=int(user_id),
+        user_id=user_id,
         action="WALLET_TOPUP",
         transaction_id=transaction.id,
-        before_balance=wallet_before_balance,
-        after_balance=wallet_after_balance,
+        before_balance=round(float(wallet.balance or 0.0), 2),
+        after_balance=round(float(wallet.balance or 0.0) + amount, 2),
         amount_changed=amount,
         description=f"Wallet topped up via Paystack: {amount} GHS",
-        metadata_json=json.dumps({
-            "processor": "paystack",
-            "processor_reference": processor_reference,
-            "payment_id": payment.id,
-        }),
+        metadata_json=json.dumps({"processor": "paystack", "processor_reference": processor_reference, "payment_id": payment.id}),
     )
-    
-    await db.commit()
+
+    engine = TransactionEngine(db, LedgerService(db))
+    await engine.confirm_transaction(transaction.id)
+    await db.refresh(wallet)
 
     return {
         "status": "success",
-        "message": "Wallet credited successfully.",
+        "message": "Deposit confirmed and added to your wallet.",
         "reference": reference,
         "amount": amount,
         "wallet_balance": round(float(wallet.balance or 0.0), 2),
-        "provider_response": verify_payload,
     }
 
 

@@ -539,6 +539,18 @@ def test_paystack_deposit_idempotent_after_verify_then_webhook(test_db: Session,
     test_db.expire_all()
     updated_wallet = test_db.query(Wallet).filter(Wallet.user_id == user.id).first()
     assert updated_wallet.balance == 30.0
+    completed_transactions = test_db.query(Transaction).filter(
+        Transaction.provider_reference == "idem_ref",
+        Transaction.user_id == user.id,
+    ).all()
+    assert len(completed_transactions) == 1
+    journals = test_db.query(JournalEntry).filter(
+        JournalEntry.transaction_id == completed_transactions[0].id,
+    ).all()
+    assert len(journals) == 1
+    assert test_db.query(LedgerEntry).filter(
+        LedgerEntry.journal_entry_id == journals[0].id,
+    ).count() == 2
 
     webhook_payload = {
         "event": "charge.success",
@@ -566,6 +578,16 @@ def test_paystack_deposit_idempotent_after_verify_then_webhook(test_db: Session,
     test_db.expire_all()
     updated_wallet = test_db.query(Wallet).filter(Wallet.user_id == user.id).first()
     assert updated_wallet.balance == 30.0
+    assert test_db.query(Transaction).filter(
+        Transaction.provider_reference == "idem_ref",
+        Transaction.user_id == user.id,
+    ).count() == 1
+    assert test_db.query(JournalEntry).filter(
+        JournalEntry.transaction_id == completed_transactions[0].id,
+    ).count() == 1
+    assert test_db.query(LedgerEntry).filter(
+        LedgerEntry.journal_entry_id == journals[0].id,
+    ).count() == 2
 
 
 def test_recover_paystack_deposits_credits_verified_pending_payment(test_db: Session, client: TestClient):

@@ -253,6 +253,13 @@ def _expected_transaction_amount(transaction: Transaction) -> Decimal:
 
 
 def _validate_successful_paystack_payload(transaction: Transaction, verification_data: dict) -> Decimal:
+    provider_reference = str(verification_data.get("reference") or "").strip()
+    if provider_reference and provider_reference != str(transaction.provider_reference or "").strip():
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Payment verification failed due to reference mismatch.",
+        )
+
     expected_amount = _expected_transaction_amount(transaction)
     paystack_amount = _kobo_to_ghs(verification_data.get("amount"))
     if paystack_amount != expected_amount:

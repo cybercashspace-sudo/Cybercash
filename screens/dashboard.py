@@ -718,6 +718,7 @@ class DashboardScreen(PullToRefreshMixin, MDScreen):
         self._is_loading = False
         self._load_sequence = 0
         self._session_fingerprint = ""
+        self._welcome_popup_fingerprint = ""
         self._recent_activity_rows = []
         self._last_warning_popup = ""
         self._more_actions_dialog = None
@@ -1363,6 +1364,18 @@ class DashboardScreen(PullToRefreshMixin, MDScreen):
                 self.dashboard_status = error_text
         if not error_text:
             self._last_warning_popup = ""
+            app = MDApp.get_running_app()
+            active_token = str(getattr(app, "access_token", "") or "").strip() if app else ""
+            fingerprint = hashlib.sha256(active_token.encode("utf-8")).hexdigest() if active_token else ""
+            if wallet_loaded and tx_loaded and fingerprint and fingerprint != self._welcome_popup_fingerprint:
+                self._welcome_popup_fingerprint = fingerprint
+                welcome_name = self._safe_first_name(greeting_name) or "back"
+                show_message_dialog(
+                    self,
+                    title="Welcome Back",
+                    message=f"Welcome {welcome_name}. Your dashboard is up to date and your live wallet balance is GHS {balance:,.2f}.",
+                    close_label="Continue",
+                )
         else:
             self._show_warning_popup(self._friendly_sync_message(error_text, "Dashboard sync is temporarily unavailable."))
         self._finish_pull_refresh()
