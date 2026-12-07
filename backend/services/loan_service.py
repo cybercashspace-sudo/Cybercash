@@ -1,6 +1,7 @@
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, func, and_, or_
-from datetime import datetime, timedelta
+from sqlalchemy.exc import IntegrityError
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal, ROUND_HALF_UP
 from typing import Any
 
@@ -21,6 +22,8 @@ LOAN_FEE_BASE_PERIOD_DAYS = 30
 LATE_LOAN_FEE_PERCENTAGE = Decimal("20.00")
 LATE_FEE_GRACE_HOURS = 24
 OPEN_LOAN_STATUSES = ("active", "overdue")
+USER_LOAN_MAX_AMOUNT = Decimal("200.00")
+USER_LOAN_MIN_30D_VOLUME = Decimal("500.00")
 
 
 def _money(value: Any) -> Decimal:
@@ -75,6 +78,141 @@ async def get_allowed_periods_for_user(db: AsyncSession, user: models.User) -> t
     return allowed_periods, active_agent
 
 
+async def get_user_loan_eligibility(db: AsyncSession, user_id: int) -> dict:
+    """Return authoritative KYC and completed GHS activity eligibility."""
+    profile_result = await db.execute(
+        select(models.AgentProfile).where(models.AgentProfile.user_id == user_id)
+    )
+    profile = profile_result.scalars().first()
+    user_result = await db.execute(select(models.User.kyc_tier).where(models.User.id == user_id))
+    kyc_tier = user_result.scalar_one_or_none()
+    kyc_approved = bool(
+        int(kyc_tier or 0) >= 3
+        and profile
+        and str(profile.kyc_status or "").strip().lower() == "approved"
+    )
+
+    cutoff = datetime.now(timezone.utc) - timedelta(days=30)
+    volume_result = await db.execute(
+        select(func.coalesce(func.sum(models.Transaction.amount), 0)).where(
+            models.Transaction.user_id == user_id,
+            models.Transaction.currency == "GHS",
+            models.Transaction.status == "completed",
+            models.Transaction.timestamp >= cutoff,
+            models.Transaction.type.notin_((
+                TransactionType.LOAN_DISBURSE,
+                TransactionType.LOAN_REPAY,
+            )),
+        )
+    )
+    volume = _money(volume_result.scalar_one())
+    return {
+        "kyc_approved": kyc_approved,
+        "transactions_30d": volume,
+        "transaction_eligible": volume > USER_LOAN_MIN_30D_VOLUME,
+        "loan_eligible": kyc_approved and volume > USER_LOAN_MIN_30D_VOLUME,
+    }
+
+
+async def get_available_loan_funding(db: AsyncSession, *, lock: bool = False) -> Decimal:
+    """Calculate uncommitted revenue and serialize self-service disbursements.
+
+    Revenue and expense ledger rows are authoritative. Active principal is held
+    back from capacity until repaid, so simultaneous applications cannot spend
+    the same revenue twice.
+    """
+    account_stmt = select(models.Account).where(
+        models.Account.type.in_(("Revenue", "Expense"))
+    ).order_by(models.Account.id)
+    if lock:
+        account_stmt = account_stmt.with_for_update()
+    accounts_result = await db.execute(account_stmt)
+    accounts = accounts_result.scalars().all()
+    revenue_ids = [account.id for account in accounts if account.type == "Revenue"]
+    expense_ids = [account.id for account in accounts if account.type == "Expense"]
+
+    revenue = Decimal("0.00")
+    if revenue_ids:
+        result = await db.execute(
+            select(func.coalesce(func.sum(models.LedgerEntry.credit - models.LedgerEntry.debit), 0))
+            .where(models.LedgerEntry.account_id.in_(revenue_ids))
+        )
+        revenue = Decimal(str(result.scalar_one() or 0))
+    expenses = Decimal("0.00")
+    if expense_ids:
+        result = await db.execute(
+            select(func.coalesce(func.sum(models.LedgerEntry.debit - models.LedgerEntry.credit), 0))
+            .where(models.LedgerEntry.account_id.in_(expense_ids))
+        )
+        expenses = Decimal(str(result.scalar_one() or 0))
+
+    result = await db.execute(
+        select(func.coalesce(func.sum(models.Loan.amount), 0)).where(
+            models.Loan.status.in_(OPEN_LOAN_STATUSES)
+        )
+    )
+    committed_principal = Decimal(str(result.scalar_one() or 0))
+    return _money(max(Decimal("0.00"), revenue - expenses - committed_principal))
+
+
+async def _mark_funded_applications_ready(
+    db: AsyncSession,
+    user_id: int,
+    available_funding: Decimal,
+) -> bool:
+    eligibility = await get_user_loan_eligibility(db, user_id)
+    if not eligibility["loan_eligible"]:
+        return False
+    result = await db.execute(
+        select(models.LoanApplication).where(
+            models.LoanApplication.user_id == user_id,
+            models.LoanApplication.status == "waiting_for_funds",
+        ).order_by(models.LoanApplication.application_date.asc(), models.LoanApplication.id.asc())
+    )
+    changed = False
+    for application in result.scalars().all():
+        if _money(application.amount) > available_funding:
+            continue
+        application.status = "reapply_available"
+        application.review_note = "Funds are available for this request. Please submit again to apply."
+        db.add(application)
+        notification = models.UserNotification(
+            user_id=user_id,
+            notification_type="loan",
+            title="Loan funds available",
+            message=(
+                f"Funds are now available for your GHS {_money(application.amount):,.2f} loan request. "
+                "Please open Loans and submit again. No loan was created automatically."
+            ),
+            dedupe_key=f"loan-funds-ready:{application.id}",
+        )
+        try:
+            async with db.begin_nested():
+                db.add(notification)
+                await db.flush()
+        except IntegrityError:
+            pass
+        changed = True
+    return changed
+
+
+async def notify_ready_loan_applications(db: AsyncSession) -> bool:
+    """Notify qualifying applicants when settled revenue covers their request."""
+    available_funding = await get_available_loan_funding(db)
+    if available_funding <= 0:
+        return False
+    result = await db.execute(
+        select(models.LoanApplication.user_id)
+        .where(models.LoanApplication.status == "waiting_for_funds")
+        .distinct()
+    )
+    changed = False
+    for user_id in result.scalars().all():
+        if user_id is not None:
+            changed = await _mark_funded_applications_ready(db, user_id, available_funding) or changed
+    return changed
+
+
 def get_allowed_periods_text(allowed_periods: tuple[int, ...] | list[int]) -> str:
     labels = []
     for period in allowed_periods:
@@ -84,9 +222,49 @@ def get_allowed_periods_text(allowed_periods: tuple[int, ...] | list[int]) -> st
 
 async def get_loan_policy_for_user(db: AsyncSession, user: models.User) -> dict:
     allowed_periods, active_agent = await get_allowed_periods_for_user(db, user)
+    eligibility = await get_user_loan_eligibility(db, user.id)
+    available_funding = await get_available_loan_funding(db)
+    ready_changed = await _mark_funded_applications_ready(db, user.id, available_funding)
+    if ready_changed:
+        await db.commit()
+    ready_result = await db.execute(
+        select(models.LoanApplication.id).where(
+            models.LoanApplication.user_id == user.id,
+            models.LoanApplication.status == "reapply_available",
+        ).limit(1)
+    )
+    reapply_available = ready_result.scalar_one_or_none() is not None
+    waiting_result = await db.execute(
+        select(models.LoanApplication.id).where(
+            models.LoanApplication.user_id == user.id,
+            models.LoanApplication.status == "waiting_for_funds",
+        ).limit(1)
+    )
+    request_waiting_for_funds = waiting_result.scalar_one_or_none() is not None
+    can_request = bool(eligibility["loan_eligible"])
+    if not eligibility["kyc_approved"]:
+        eligibility_message = "Complete KYC and wait for approval before applying for a loan."
+    elif not eligibility["transaction_eligible"]:
+        remaining = max(Decimal("0.00"), USER_LOAN_MIN_30D_VOLUME - eligibility["transactions_30d"] + Decimal("0.01"))
+        eligibility_message = f"Complete more than GHS 500 in transactions over the last 30 days. About GHS {remaining:,.2f} more is needed."
+    elif request_waiting_for_funds:
+        eligibility_message = "Your request is saved. We will notify you when funds are available for that amount; please apply again then."
+    elif available_funding <= 0:
+        eligibility_message = "You meet the loan checks, but funds are temporarily limited. Submit a request to be notified when that amount is available."
+    else:
+        eligibility_message = "You may request up to GHS 200, subject to available loan funds."
     return {
         "allowed_periods": [int(period) for period in allowed_periods],
         "is_agent_eligible": bool(active_agent),
+        "kyc_approved": eligibility["kyc_approved"],
+        "transactions_30d": eligibility["transactions_30d"],
+        "minimum_transaction_volume": USER_LOAN_MIN_30D_VOLUME,
+        "max_loan_amount": USER_LOAN_MAX_AMOUNT if can_request else Decimal("0.00"),
+        "loan_eligible": can_request,
+        "funding_available": available_funding > 0,
+        "reapply_available": bool(reapply_available),
+        "request_waiting_for_funds": request_waiting_for_funds,
+        "eligibility_message": eligibility_message,
         "auto_deduction_enabled": True,
         "base_fee_percentage": BASE_LOAN_FEE_PERCENTAGE,
         "fee_rate_base_period_days": LOAN_FEE_BASE_PERIOD_DAYS,
@@ -276,6 +454,7 @@ async def repay_loan_for_user(
         db_loan.status = "active"
 
     db.add(db_loan)
+    await notify_ready_loan_applications(db)
     await sync_wallet_loan_balance(
         db,
         user.id,
@@ -349,6 +528,27 @@ async def create_self_service_loan(
     amount = _money(application.amount)
     if amount <= 0:
         raise ValueError("Loan amount must be greater than zero.")
+    if amount > USER_LOAN_MAX_AMOUNT:
+        raise ValueError("The maximum self-service loan request is GHS 200.00.")
+
+    # Ensure shared ledger rows exist before taking the serialization lock.
+    ledger_service = LedgerService(db)
+    await ledger_service._initialize_standard_accounts()
+
+    # Re-read and lock the account so a stale token/session cannot bypass a
+    # KYC state change while this request is being evaluated.
+    user_result = await db.execute(
+        select(models.User).where(models.User.id == user.id).with_for_update()
+    )
+    user = user_result.scalars().first()
+    if user is None:
+        raise ValueError("Your account could not be verified. Sign in again and retry.")
+
+    eligibility = await get_user_loan_eligibility(db, user.id)
+    if not eligibility["kyc_approved"]:
+        raise ValueError("Your identity check must be approved before you can apply for a loan.")
+    if not eligibility["transaction_eligible"]:
+        raise ValueError("You need more than GHS 500 in completed GHS transactions over the last 30 days to qualify.")
 
     allowed_periods, active_agent = await get_allowed_periods_for_user(db, user)
     duration = int(application.repayment_duration or 0)
@@ -361,6 +561,9 @@ async def create_self_service_loan(
     if active_agent and active_agent.is_borrowing_frozen:
         raise ValueError("Loan access is temporarily paused for this agent profile.")
 
+    available_funding = await get_available_loan_funding(db, lock=True)
+    await _mark_funded_applications_ready(db, user.id, available_funding)
+
     existing_loan = await get_open_loan_for_user(db, user.id, active_agent.id if active_agent else None)
     if existing_loan:
         raise ValueError("You already have an active loan. Repay it before requesting another one.")
@@ -368,12 +571,30 @@ async def create_self_service_loan(
     result = await db.execute(
         select(models.LoanApplication).filter(
             _loan_owner_filter(models.LoanApplication, user.id, active_agent.id if active_agent else None),
-            models.LoanApplication.status.in_(["pending_admin_approval", "approved"]),
+            models.LoanApplication.status.in_(["pending_admin_approval", "approved", "waiting_for_funds"]),
         )
     )
     pending_application = result.scalars().first()
     if pending_application:
         raise ValueError("You already have a loan request being processed. Complete that loan first.")
+
+    if available_funding < amount:
+        waiting_application = models.LoanApplication(
+            user_id=user.id,
+            agent_id=active_agent.id if active_agent else None,
+            amount=amount,
+            repayment_duration=duration,
+            purpose=application.purpose,
+            status="waiting_for_funds",
+            review_note=(
+                "Loan funds are temporarily limited. We will notify you in the app when "
+                "funds are available for this amount. Please reapply; no funds were charged."
+            ),
+        )
+        db.add(waiting_application)
+        await db.commit()
+        await db.refresh(waiting_application)
+        return waiting_application
 
     fee_percentage = loan_fee_percentage_for_duration(duration)
     base_fee_amount = _money(amount * (fee_percentage / Decimal("100.00")))
@@ -417,7 +638,6 @@ async def create_self_service_loan(
     db.add(db_loan)
     await db.flush()
 
-    ledger_service = LedgerService(db)
     transaction_engine = TransactionEngine(db, ledger_service)
     loan_metadata = dict(transaction_metadata or {})
     loan_metadata.update(

@@ -47,6 +47,15 @@ class LoanInDB(LoanBase):
 class LoanPolicyResponse(BaseModel):
     allowed_periods: list[int]
     is_agent_eligible: bool
+    kyc_approved: bool = False
+    transactions_30d: float = 0.0
+    minimum_transaction_volume: float = 500.0
+    max_loan_amount: float = 0.0
+    loan_eligible: bool = False
+    funding_available: bool = False
+    reapply_available: bool = False
+    request_waiting_for_funds: bool = False
+    eligibility_message: str = ""
     auto_deduction_enabled: bool = True
     base_fee_percentage: float
     fee_rate_base_period_days: int = 30

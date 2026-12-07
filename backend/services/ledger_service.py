@@ -139,6 +139,7 @@ class LedgerService:
         """
         total_debit = Decimal("0.00")
         total_credit = Decimal("0.00")
+        funding_capacity_increased = False
         
         # Create Journal Entry
         journal_entry = JournalEntry(
@@ -154,6 +155,10 @@ class LedgerService:
             account = await self.get_account_by_name(entry_data["account_name"])
             debit = Decimal(str(entry_data.get("debit", 0.0) or 0.0))
             credit = Decimal(str(entry_data.get("credit", 0.0) or 0.0))
+            if (account.type == "Revenue" and credit > debit) or (
+                account.type == "Expense" and credit > debit
+            ):
+                funding_capacity_increased = True
 
             if not (debit > Decimal("0.00") or credit > Decimal("0.00")):
                 raise ValueError("Ledger entry must have a positive debit or credit amount.")
@@ -184,6 +189,15 @@ class LedgerService:
                 total_debit,
                 total_credit,
             )
+
+        # Wake saved loan applications in the same transaction as new revenue
+        # or an expense reversal. The loan service only creates an in-app notice;
+        # it never disburses a loan without the customer applying again.
+        if funding_capacity_increased:
+            await self.db.flush()
+            from backend.services.loan_service import notify_ready_loan_applications
+
+            await notify_ready_loan_applications(self.db)
         
         if auto_commit:
             await self.db.commit()

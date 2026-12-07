@@ -1,4 +1,4 @@
-from datetime import datetime, timezone, timedelta
+from datetime import datetime
 from decimal import Decimal, ROUND_HALF_UP
 from threading import Thread
 
@@ -162,7 +162,7 @@ KV = """
 
                         MDTextField:
                             id: apply_amount
-                            hint_text: "Loan amount, e.g. 250"
+                            hint_text: "Loan amount, up to GHS 200"
                             mode: "rectangle"
                             input_filter: "float"
                             on_text: root.update_amount_preview(self.text)
@@ -276,7 +276,7 @@ KV = """
                         MDRaisedButton:
                             id: apply_loan_button
                             text: "Request Loan"
-                            disabled: root.loan_submit_busy
+                            disabled: root.loan_submit_busy or root.loan_refresh_busy
                             size_hint_y: None
                             height: dp(48 * root.layout_scale)
                             md_bg_color: GOLD_SOFT
@@ -321,6 +321,11 @@ class LoanScreen(ActionScreen):
     manual_repayment_enabled = BooleanProperty(False)
     transaction_volume_total = NumericProperty(0.0)
     eligible_amount_total = NumericProperty(0.0)
+    kyc_approved = BooleanProperty(False)
+    loan_eligible = BooleanProperty(False)
+    funding_available = BooleanProperty(False)
+    reapply_available = BooleanProperty(False)
+    request_waiting_for_funds = BooleanProperty(False)
     eligibility_status_text = StringProperty("Checking eligibility...")
     eligibility_line = StringProperty("Checking your loan limit...")
     eligibility_hint_text = StringProperty(
@@ -330,6 +335,7 @@ class LoanScreen(ActionScreen):
     transaction_volume_text = StringProperty("GHS 0.00")
     eligible_amount_text = StringProperty("GHS 0.00")
     loan_refresh_busy = BooleanProperty(False)
+    loan_policy_loaded = BooleanProperty(False)
     loan_submit_busy = BooleanProperty(False)
     repayment_busy = BooleanProperty(False)
 
@@ -414,13 +420,12 @@ class LoanScreen(ActionScreen):
         self.loan_refresh_busy = True
         self._loan_refresh_generation += 1
         generation = self._loan_refresh_generation
-        self._loan_refresh_pending = 3
+        self._loan_refresh_pending = 2
         self._loan_refresh_show_popup = not silent
         self._loan_refresh_errors = []
 
         requests = (
             ("policy", "GET", "/loans/my-policy", None),
-            ("eligibility", "GET", "/wallet/transactions/me", {"limit": 1000}),
             ("active", "GET", "/loans/my-active-loan", None),
         )
         for kind, method, path, params in requests:
@@ -458,7 +463,6 @@ class LoanScreen(ActionScreen):
             if not ok:
                 fallback_by_kind = {
                     "policy": "Loan options are temporarily unavailable.",
-                    "eligibility": "We could not refresh your loan limit.",
                     "active": "We could not refresh your loan balance.",
                 }
                 message = self._friendly_loan_error(
@@ -469,7 +473,6 @@ class LoanScreen(ActionScreen):
                     self._loan_refresh_errors.append(message)
             if kind == "policy":
                 self.load_policy(result)
-            elif kind == "eligibility":
                 self.load_eligibility(result)
             else:
                 self.view_active_loan(show_popup=False, response=result)
@@ -523,6 +526,7 @@ class LoanScreen(ActionScreen):
             response = self._request("GET", "/loans/my-policy")
         ok, payload = response
         if ok and isinstance(payload, dict):
+            self.loan_policy_loaded = True
             raw_periods = payload.get("allowed_periods")
             if not isinstance(raw_periods, list):
                 raw_periods = [1, 7, 14, 30]
@@ -539,11 +543,17 @@ class LoanScreen(ActionScreen):
                     and self._parse_float(str(value)) >= 0
                 }
             self.is_agent_eligible = bool(payload.get("is_agent_eligible", False))
+            self.kyc_approved = bool(payload.get("kyc_approved", False))
+            self.loan_eligible = bool(payload.get("loan_eligible", False))
+            self.funding_available = bool(payload.get("funding_available", False))
+            self.reapply_available = bool(payload.get("reapply_available", False))
+            self.request_waiting_for_funds = bool(payload.get("request_waiting_for_funds", False))
             self._ensure_selected_duration()
             self.update_amount_preview(self.ids.apply_amount.text if "apply_amount" in self.ids else "")
             return
 
         self.allowed_periods = [1, 7, 14, 30]
+        self.loan_policy_loaded = False
         self.period_fee_percentages = {}
         self.is_agent_eligible = False
         self._ensure_selected_duration()
@@ -552,57 +562,54 @@ class LoanScreen(ActionScreen):
         self.eligibility_status_text = "Calculating eligibility..."
         self.eligibility_status_color = [0.74, 0.76, 0.80, 1]
         if response is None:
-            response = self._request("GET", "/wallet/transactions/me", params={"limit": 1000})
+            response = self._request("GET", "/loans/my-policy")
         ok, payload = response
-        if ok and isinstance(payload, list):
-            total_volume = 0.0
-            unknown_count = 0
-            cutoff = datetime.now(timezone.utc) - timedelta(days=30)
-            for item in payload:
-                if not isinstance(item, dict):
-                    continue
-                raw_ts = item.get("timestamp") or item.get("created_at") or item.get("date") or ""
-                if raw_ts:
-                    try:
-                        parsed = datetime.fromisoformat(str(raw_ts).replace("Z", "+00:00"))
-                        if parsed.tzinfo is None:
-                            parsed = parsed.replace(tzinfo=timezone.utc)
-                    except Exception:
-                        parsed = None
-                else:
-                    parsed = None
-
-                if parsed is None:
-                    unknown_count += 1
-                    continue
-                if parsed < cutoff:
-                    continue
-                amount = safe_float(item.get("amount"))
-                total_volume += abs(amount)
-
+        if ok and isinstance(payload, dict):
+            total_volume = safe_float(payload.get("transactions_30d", 0.0))
             self.transaction_volume_total = round(total_volume, 2)
             self.transaction_volume_text = f"GHS {self.transaction_volume_total:,.2f}"
-
-            suffix = f" ({unknown_count} undated transaction(s) excluded)" if unknown_count else ""
-            if self.transaction_volume_total >= 200.0:
-                self.eligible_amount_total = round(self.transaction_volume_total * 0.25, 2)
+            self.kyc_approved = bool(payload.get("kyc_approved", False))
+            self.loan_eligible = bool(payload.get("loan_eligible", False))
+            self.funding_available = bool(payload.get("funding_available", False))
+            self.reapply_available = bool(payload.get("reapply_available", False))
+            self.request_waiting_for_funds = bool(payload.get("request_waiting_for_funds", False))
+            if self.loan_eligible and self.reapply_available:
+                self.eligible_amount_total = safe_float(payload.get("max_loan_amount", 200.0))
                 self.eligible_amount_text = f"GHS {self.eligible_amount_total:,.2f}"
-                self.eligibility_status_text = "Eligible for a wallet loan"
-                self.eligibility_line = f"Available loan limit: GHS {self.eligible_amount_total:,.2f}"
+                self.eligibility_line = str(payload.get("eligibility_message") or "Eligible to request up to GHS 200.00.")
+                self.eligibility_status_text = "Loan funds available — reapply"
                 self.eligibility_status_color = [0.60, 0.88, 0.72, 1]
-                self.eligibility_hint_text = (
-                    "You can request up to 25% of your last 30 days total transactions." + suffix
-                )
-            else:
-                remaining = max(0.0, round(200.0 - self.transaction_volume_total, 2))
+                self.eligibility_hint_text = "Funds are now available for your previous request. Submit again to apply; a loan is never created automatically."
+            elif self.loan_eligible:
+                self.eligible_amount_total = safe_float(payload.get("max_loan_amount", 200.0))
+                self.eligible_amount_text = f"GHS {self.eligible_amount_total:,.2f}"
+                self.eligibility_line = str(payload.get("eligibility_message") or "Eligible to request up to GHS 200.00.")
+                if self.request_waiting_for_funds:
+                    self.eligibility_status_text = "Waiting for loan funds"
+                    self.eligibility_status_color = [0.98, 0.72, 0.35, 1]
+                    self.eligibility_hint_text = "Your request is saved. No money was taken. We will notify you in the app when this amount is available; apply again then."
+                elif self.funding_available:
+                    self.eligibility_status_text = "Eligible to apply"
+                    self.eligibility_status_color = [0.60, 0.88, 0.72, 1]
+                    self.eligibility_hint_text = "Requests are limited to GHS 200 and are subject to available loan funds."
+                else:
+                    self.eligibility_status_text = "Eligible — funds temporarily limited"
+                    self.eligibility_status_color = [0.98, 0.72, 0.35, 1]
+                    self.eligibility_hint_text = "You may submit a request. If funds are insufficient, no money is charged and we will notify you when to reapply."
+            elif not self.kyc_approved:
                 self.eligible_amount_total = 0.0
                 self.eligible_amount_text = "GHS 0.00"
-                self.eligibility_status_text = "Not eligible yet"
-                self.eligibility_line = "No loan limit is available yet."
+                self.eligibility_status_text = "KYC approval required"
+                self.eligibility_line = "Complete KYC and wait for approval before applying."
                 self.eligibility_status_color = [0.98, 0.48, 0.41, 1]
-                self.eligibility_hint_text = (
-                    f"Complete at least GHS 200 in the last 30 days total transactions. Remaining: GHS {remaining:,.2f}.{suffix}"
-                )
+                self.eligibility_hint_text = str(payload.get("eligibility_message") or self.eligibility_line)
+            else:
+                self.eligible_amount_total = 0.0
+                self.eligible_amount_text = "GHS 0.00"
+                self.eligibility_status_text = "More transactions required"
+                self.eligibility_line = "Complete more than GHS 500 in eligible transactions in the last 30 days."
+                self.eligibility_status_color = [0.98, 0.48, 0.41, 1]
+                self.eligibility_hint_text = str(payload.get("eligibility_message") or self.eligibility_line)
             return
 
         self.transaction_volume_total = 0.0
@@ -613,6 +620,11 @@ class LoanScreen(ActionScreen):
         self.eligibility_line = "Loan limit unavailable. Refresh to try again."
         self.eligibility_status_color = [0.98, 0.48, 0.41, 1]
         self.eligibility_hint_text = "We could not load transactions. Please refresh later."
+        self.kyc_approved = False
+        self.loan_eligible = False
+        self.funding_available = False
+        self.reapply_available = False
+        self.request_waiting_for_funds = False
 
     def update_amount_preview(self, raw_amount: str) -> None:
         amount = self._parse_float(raw_amount)
@@ -656,13 +668,24 @@ class LoanScreen(ActionScreen):
     def apply_loan(self):
         if self.loan_submit_busy:
             return
+        if not self.loan_policy_loaded:
+            self._show_popup("Please Wait", "Loan eligibility is still loading. Try again in a moment.")
+            return
         amount = self._parse_float(self.ids.apply_amount.text)
         duration = int(self.selected_duration or 0)
         purpose = str(self.ids.apply_purpose.text or "").strip()
 
-        if self.transaction_volume_total < 200.0:
+        if not self.kyc_approved:
+            self._set_feedback("KYC approval is required before you can apply.", "error")
+            self._show_popup("KYC Approval Required", "Complete identity verification and wait for approval before requesting a loan.")
+            return
+        if self.transaction_volume_total <= 500.0 or not self.loan_eligible:
             self._set_feedback("You are not eligible for a loan yet.", "error")
-            self._show_popup("Not Eligible", "At least GHS 200 in recent transactions is required.")
+            self._show_popup("More Transactions Required", "Complete more than GHS 500 in completed GHS transactions over the last 30 days.")
+            return
+        if amount > 200.0:
+            self._set_feedback("The maximum loan request is GHS 200.00.", "error")
+            self._show_popup("Amount Too High", "Enter an amount up to GHS 200.00.")
             return
         if self.eligible_amount_total > 0 and amount > self.eligible_amount_total:
             self._set_feedback("Requested amount exceeds your eligible limit.", "error")
@@ -712,6 +735,16 @@ class LoanScreen(ActionScreen):
         if ok and isinstance(payload, dict):
             app_id = payload.get("id")
             status = str(payload.get("status") or "").strip().lower()
+            if status == "waiting_for_funds":
+                message = (
+                    "Loan funds are temporarily limited for this amount. Your wallet was not charged. "
+                    "We will notify you in the app when funds are available; please submit again then."
+                )
+                self._set_feedback(message, "warning")
+                self.feedback_hint = "Your request is saved for a funding reminder. No loan has been disbursed."
+                self.refresh_loans(silent=True)
+                self._show_popup("Funds Temporarily Limited", message)
+                return
             message = (
                 "Your loan request was approved and credited to your wallet."
                 if status == "disbursed"
