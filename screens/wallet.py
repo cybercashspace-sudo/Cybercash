@@ -519,14 +519,14 @@ KV = """
                                         halign: "right"
 
                                 MDLabel:
-                                    text: "Your amount goes to an active agent's float for cash payout. The 1% fee and total are shown before you confirm."
+                                    text: "Send funds to an active agent number. We add a 1% fee and show the total before you confirm."
                                     theme_text_color: "Custom"
                                     text_color: TEXT_SUB
                                     font_size: sp(12 * root.text_scale)
                                     adaptive_height: True
 
                                 MDLabel:
-                                    text: "Use the agent's registered MoMo number and confirm the cash handover with them."
+                                    text: "Tip: Use the agent's registered 10-digit MoMo number."
                                     theme_text_color: "Custom"
                                     text_color: TEXT_SUB
                                     font_size: sp(11.5 * root.text_scale)
