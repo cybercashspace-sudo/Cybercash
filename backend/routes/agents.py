@@ -451,7 +451,12 @@ async def agent_deposit_cash(
         status_code=status.HTTP_403_FORBIDDEN,
         detail=(
             "Agent cash deposit is disabled. "
-            "Use Paystack deposit instead and enter any amount from GHS 1.00@router.post("/me/sell-airtime", response_model=TransactionResponse, status_code=status.HTTP_201_CREATED)
+            "Use Paystack deposit instead and enter any amount from GHS 1.00."
+        ),
+    )
+
+
+@router.post("/me/sell-airtime", response_model=TransactionResponse, status_code=status.HTTP_201_CREATED)
 async def agent_sell_airtime(
     airtime_request: AgentAirtimeSaleRequest,
     idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
@@ -469,25 +474,25 @@ async def agent_sell_airtime(
         network = detect_network(phone)
     if network == "VODAFONE":
         network = "TELECEL"
-    if network not in {"MTN","TELECEL","AIRTELTIGO"}:
+    if network not in {"MTN", "TELECEL", "AIRTELTIGO"}:
         raise HTTPException(status_code=400, detail="Choose MTN, Telecel, or AirtelTigo.")
     key = str(idempotency_key or uuid.uuid4().hex).strip()
     if len(key) > 200:
         raise HTTPException(status_code=400, detail="Invalid order request key.")
     import hashlib
-    key = hashlib.sha256(f"agent-airtime:{current_user.id}:{key}".encode()).hexdigest()
+    stable_key = hashlib.sha256(f"agent-airtime:{current_user.id}:{key}".encode("utf-8")).hexdigest()
     try:
-        from backend.routes.airtime import _submit_idata_airtime
-        from backend.routes.airtime import _airtime_transaction_response
-        tx = await _submit_idata_airtime(db,current_user,network=network,phone=phone,
-            amount=amount,idempotency_key=key,agent_sale=True)
+        from backend.routes.airtime import _airtime_transaction_response, _submit_idata_airtime
+        tx = await _submit_idata_airtime(
+            db, current_user, network=network, phone=phone,
+            amount=amount, idempotency_key=stable_key, agent_sale=True,
+        )
         return _airtime_transaction_response(tx)
     except IDataApiError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     finally:
         await db.close()
 
-t.scalars().first()
 
 @router.post("/me/sell-data-bundle", response_model=AgentResponse)
 async def agent_sell_data_bundle(
