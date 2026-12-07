@@ -1,5 +1,6 @@
 import json
 import hashlib
+from concurrent.futures import ThreadPoolExecutor
 import math
 import os
 import threading
@@ -1199,62 +1200,68 @@ class DashboardScreen(PullToRefreshMixin, MDScreen):
         greeting_name = full_name.split()[0] if full_name else ""
         user_is_agent = bool(getattr(app, "is_agent_active", False))
 
+        # These reads are independent. Fetch them together from this worker so a
+        # slow profile endpoint does not hold back the live balance and activity.
+        with ThreadPoolExecutor(max_workers=4, thread_name_prefix="dashboard-read") as executor:
+            profile_future = executor.submit(api_client.get, "/auth/me", headers=headers, timeout=(4, 8))
+            agent_future = executor.submit(api_client.get, "/agents/me", headers=headers, timeout=(4, 8))
+            wallet_future = executor.submit(api_client.get, "/wallet/me", headers=headers, timeout=(4, 8))
+            tx_future = executor.submit(
+                api_client.get,
+                "/wallet/transactions/me",
+                params={"limit": 8},
+                headers=headers,
+                timeout=(4, 8),
+            )
+
+            def result_or_failure(future, fallback):
+                try:
+                    return future.result()
+                except Exception:
+                    return {"ok": False, "data": fallback}
+
+            profile_result = result_or_failure(profile_future, {})
+            agent_result = result_or_failure(agent_future, {})
+            wallet_result = result_or_failure(wallet_future, {})
+            tx_result = result_or_failure(tx_future, [])
+
         # Login-time profile lookup can fail transiently. Recheck the authoritative
         # role on dashboard load so legitimate admins are not hidden by stale state.
-        try:
-            profile_result = api_client.get("/auth/me", headers=headers, timeout=(4, 8))
-            candidate = profile_result.get("data", {})
-            if profile_result.get("ok") and isinstance(candidate, dict):
-                profile_payload = candidate
-        except Exception:
-            profile_payload = None
+        candidate = profile_result.get("data", {})
+        if profile_result.get("ok") and isinstance(candidate, dict):
+            profile_payload = candidate
 
-        try:
-            agent_result = api_client.get("/agents/me", headers=headers, timeout=(4, 8))
-            agent_payload = agent_result.get("data", {})
-            if agent_result.get("ok") and isinstance(agent_payload, dict):
-                agent_status = str(agent_payload.get("status", "") or "").strip().lower()
-                is_agent_valid = agent_status == "active"
-            elif isinstance(agent_payload, dict):
-                detail = str(agent_payload.get("detail", "") or "").lower()
-                if "not found" in detail or "not registered" in detail:
-                    agent_status = "not_registered"
-                elif "not active" in detail:
-                    agent_status = "pending"
-                elif "forbidden" in detail:
-                    agent_status = "pending"
-        except Exception:
-            agent_status = agent_status or ""
+        agent_payload = agent_result.get("data", {})
+        if agent_result.get("ok") and isinstance(agent_payload, dict):
+            agent_status = str(agent_payload.get("status", "") or "").strip().lower()
+            is_agent_valid = agent_status == "active"
+        elif isinstance(agent_payload, dict):
+            detail = str(agent_payload.get("detail", "") or "").lower()
+            if "not found" in detail or "not registered" in detail:
+                agent_status = "not_registered"
+            elif "not active" in detail:
+                agent_status = "pending"
+            elif "forbidden" in detail:
+                agent_status = "pending"
 
         if user_is_agent and is_agent_valid:
             agent_status = "active"
 
-        try:
-            wallet_result = api_client.get("/wallet/me", headers=headers, timeout=(4, 8))
-            wallet_payload = wallet_result.get("data", {})
-            if wallet_result.get("ok") and isinstance(wallet_payload, dict) and "balance" in wallet_payload:
-                wallet_data = wallet_payload
-                wallet_loaded = True
-            else:
-                raw_detail = self._extract_detail(wallet_payload) or "Unable to load wallet balance."
-                error_text = self._friendly_sync_message(raw_detail, "Unable to load wallet balance right now.")
-        except Exception:
-            error_text = "Connection issue. Check internet and try again."
+        wallet_payload = wallet_result.get("data", {})
+        if wallet_result.get("ok") and isinstance(wallet_payload, dict) and "balance" in wallet_payload:
+            wallet_data = wallet_payload
+            wallet_loaded = True
+        else:
+            raw_detail = self._extract_detail(wallet_payload) or "Unable to load wallet balance."
+            error_text = self._friendly_sync_message(raw_detail, "Unable to load wallet balance right now.")
 
-        try:
-            tx_result = api_client.get(
-                "/wallet/transactions/me", params={"limit": 8}, headers=headers, timeout=(4, 8)
-            )
-            tx_payload = tx_result.get("data", [])
-            if tx_result.get("ok") and isinstance(tx_payload, list):
-                tx_rows = [row for row in tx_payload if isinstance(row, dict)]
-                tx_loaded = True
-            elif not error_text:
-                raw_detail = self._extract_detail(tx_payload) or "Unable to load activity."
-                error_text = self._friendly_sync_message(raw_detail, "Unable to load activity right now.")
-        except Exception:
-            if not error_text:
-                error_text = "Unable to load activity right now."
+        tx_payload = tx_result.get("data", [])
+        if tx_result.get("ok") and isinstance(tx_payload, list):
+            tx_rows = [row for row in tx_payload if isinstance(row, dict)]
+            tx_loaded = True
+        elif not error_text:
+            raw_detail = self._extract_detail(tx_payload) or "Unable to load activity."
+            error_text = self._friendly_sync_message(raw_detail, "Unable to load activity right now.")
 
         Clock.schedule_once(
             lambda _dt: self._apply_dashboard_data(

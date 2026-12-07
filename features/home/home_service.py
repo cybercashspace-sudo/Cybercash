@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
+
 from core.dashboard_cache import load_dashboard_cache, save_dashboard_cache
 from services.base_service import BaseApiService
 from services.transaction_service import TransactionService as AppTransactionService
@@ -49,10 +51,26 @@ class HomeService(BaseApiService):
         return {}
 
     def get_dashboard(self) -> dict:
-        profile = self.get_profile()
-        wallet = self.get_wallet()
-        transactions = self.get_transactions()
-        notifications = self.get_notifications()
+        # These independent reads run concurrently. HomeController calls this from
+        # its background worker, so the UI stays responsive while the slowest
+        # endpoint determines refresh time instead of summing every endpoint delay.
+        with ThreadPoolExecutor(max_workers=4, thread_name_prefix="dashboard-read") as executor:
+            profile_future = executor.submit(self.get_profile)
+            wallet_future = executor.submit(self.get_wallet)
+            transactions_future = executor.submit(self.get_transactions)
+            notifications_future = executor.submit(self.get_notifications)
+
+            def result_or(future, fallback):
+                try:
+                    return future.result()
+                except Exception:
+                    return fallback
+
+            profile = result_or(profile_future, {})
+            wallet = result_or(wallet_future, {})
+            transactions = result_or(transactions_future, [])
+            notifications = result_or(notifications_future, [])
+
         payload = {
             "profile": profile,
             "wallet": wallet,

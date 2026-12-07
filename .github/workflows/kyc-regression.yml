@@ -23,6 +23,8 @@ on:
       - "tests/test_card_screen_flows.py"
       - "tests/test_transactions_click_details.py"
       - "screens/dashboard.py"
+      - "screens/home.py"
+      - "features/home/home_service.py"
       - "screens/agent.py"
       - "screens/transactions.py"
       - "utils/transaction_details.py"

@@ -33,3 +33,17 @@ def test_refresh_and_purchase_paths_do_not_call_request_synchronously():
             )
             assert async_dispatch in source, f"{path}:{method} must dispatch requests off the UI thread"
             assert "self._request(" not in source, f"{path}:{method} must not block the UI thread"
+
+
+def test_dashboard_live_reads_run_concurrently_in_background_workers():
+    home_service = Path("features/home/home_service.py").read_text(encoding="utf-8")
+    home_method = _method_source("features/home/home_service.py", "get_dashboard")
+    assert "ThreadPoolExecutor" in home_method
+    for read in ("self.get_profile", "self.get_wallet", "self.get_transactions", "self.get_notifications"):
+        assert f"executor.submit({read})" in home_method
+
+    dashboard_method = _method_source("screens/dashboard.py", "_load_dashboard_worker")
+    assert "ThreadPoolExecutor" in dashboard_method
+    for path in ("/auth/me", "/agents/me", "/wallet/me", "/wallet/transactions/me"):
+        assert f'"{path}"' in dashboard_method
+    assert "Clock.schedule_once" in dashboard_method
