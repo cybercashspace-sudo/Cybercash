@@ -144,14 +144,21 @@ def _queue_row(session: Session, transaction: Transaction, user_id: int, event_k
     if marker in queued:
         return
     queued.add(marker)
+    suffix = "airtime_processing" if event_kind == "airtime_processing" else "success"
     session.add(
         TransactionEmailOutbox(
             transaction_id=int(transaction.id),
             user_id=int(user_id),
             event_kind=event_kind,
-            idempotency_key=f"transaction:{transaction.id}:user:{user_id}:success",
+            idempotency_key=f"transaction:{transaction.id}:user:{user_id}:{suffix}",
         )
     )
+
+
+def queue_airtime_processing_email(session: Session, transaction: Transaction) -> None:
+    """Queue one quick receipt when iData accepts an airtime order for processing."""
+    _queue_row(session, transaction, int(transaction.user_id), "airtime_processing")
+    session.info["transaction_email_outbox_pending"] = True
 
 
 def _queue_crypto_row(session: Session, transaction: CryptoTransaction) -> None:
@@ -407,7 +414,29 @@ async def _deliver_one(outbox_id: int) -> None:
             return
         transaction = await db.get(Transaction, row.transaction_id)
         user = await db.get(User, row.user_id)
-        if transaction is None or user is None or str(transaction.status or "").lower() not in _COMPLETED_STATUSES:
+        transaction_status = str(transaction.status or "").lower() if transaction else ""
+        if transaction is None or user is None:
+            row.status = "failed"
+            row.last_error = "transaction_record_unavailable"
+            row.locked_until = None
+            await db.commit()
+            return
+        if row.event_kind == "airtime_processing":
+            if transaction_status in _COMPLETED_STATUSES:
+                # The final-delivery receipt supersedes an older queued processing note.
+                row.status = "sent"
+                row.sent_at = datetime.now(timezone.utc)
+                row.locked_until = None
+                row.last_error = None
+                await db.commit()
+                return
+            if transaction_status not in {"pending", "processing"}:
+                row.status = "failed"
+                row.last_error = "airtime_order_no_longer_processing"
+                row.locked_until = None
+                await db.commit()
+                return
+        elif transaction_status not in _COMPLETED_STATUSES:
             row.status = "failed"
             row.last_error = "transaction_record_unavailable"
             row.locked_until = None
@@ -416,6 +445,9 @@ async def _deliver_one(outbox_id: int) -> None:
 
         data = _metadata(transaction)
         notification_type, subject, direction = _transaction_email_presentation(transaction, data)
+        if row.event_kind == "airtime_processing":
+            notification_type = "airtime"
+            subject = "Airtime order received"
         reference = str(data.get("reference") or transaction.provider_reference or f"TRX-{transaction.id}")
         fee = data.get("transfer_fee", data.get("fee", data.get("transaction_fee")))
         notification = NotificationService()
@@ -452,7 +484,11 @@ async def _deliver_one(outbox_id: int) -> None:
                     receiver_number=data.get("receiver_number") or data.get("recipient_number") or data.get("recipient_wallet_id"),
                     fee=fee,
                     reference=reference,
-                    details=_transaction_email_details(transaction, data, notification_type),
+                    details={
+                        **_transaction_email_details(transaction, data, notification_type),
+                        **({"Order status": "Processing"} if row.event_kind == "airtime_processing" else {}),
+                    },
+                    **({"status": "processing"} if row.event_kind == "airtime_processing" else {}),
                     idempotency_key=row.idempotency_key,
                 )
         except Exception as exc:

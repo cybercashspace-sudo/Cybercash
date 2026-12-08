@@ -245,6 +245,7 @@ class NotificationService:
         fee: Decimal | float | int | str | None = None,
         reference: str | None = None,
         details: dict[str, str] | None = None,
+        status: str | None = None,
         idempotency_key: str | None = None,
     ) -> dict:
         try:
@@ -256,7 +257,13 @@ class NotificationService:
         precision = 8 if currency.upper() == "BTC" else (6 if currency.upper() in {"USDT", "USDC"} else 2)
         amount_value = Decimal(str(amount or 0)).quantize(Decimal(1).scaleb(-precision))
         amount_text = f"{currency.upper()} {abs(amount_value):.{precision}f}"
-        if label == "deposit":
+        normalized_status = str(status or "").strip().lower()
+        if label == "airtime purchase" and normalized_status in {"processing", "pending"}:
+            message = (
+                f"Cyber Cash: Your airtime order for {amount_text} was accepted and is being processed. "
+                "We’ll send another email when delivery is confirmed."
+            )
+        elif label == "deposit":
             message = f"CyberCash: Your {label} of {amount_text} was completed successfully."
         elif label == "transfer received":
             message = f"CyberCash: You received {amount_text} via transfer."

@@ -1,7 +1,7 @@
 import asyncio
 from unittest.mock import AsyncMock, patch
 
-from backend.models import Agent, AirtimeOrderEmailOutbox, Commission, Transaction, User, Wallet
+from backend.models import Agent, AirtimeOrderEmailOutbox, Commission, Transaction, TransactionEmailOutbox, User, Wallet
 
 
 def _airtime_user(db_session, email="airtime_user@test.com", balance=100.0):
@@ -49,6 +49,11 @@ def test_user_airtime_calls_idata_and_does_not_queue_manual_email(client, db_ses
     assert tx.provider == "idata"
     assert tx.provider_reference == "ANT-TEST-REF"
     assert db_session.query(AirtimeOrderEmailOutbox).count() == 0
+    receipt = db_session.query(TransactionEmailOutbox).filter_by(
+        transaction_id=tx.id, user_id=user.id, event_kind="airtime_processing"
+    ).one()
+    assert receipt.status == "pending"
+    assert receipt.idempotency_key.endswith(":airtime_processing")
     schedule.assert_not_called()
 
 

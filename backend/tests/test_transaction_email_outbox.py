@@ -203,3 +203,56 @@ def test_transaction_receipt_subjects_match_service_and_never_mislabel_withdrawa
         )
         assert label == expected_label
         assert subject == expected_subject
+
+
+
+def test_pending_airtime_processing_email_is_sent_with_accurate_status(db_session, monkeypatch):
+    user = User(
+        email="airtime-processing@example.com",
+        full_name="Airtime Customer",
+        password_hash="test-hash",
+        is_active=True,
+        is_verified=True,
+    )
+    db_session.add(user)
+    db_session.commit()
+    wallet = Wallet(user_id=user.id, balance=0, currency="GHS")
+    db_session.add(wallet)
+    db_session.commit()
+    transaction = Transaction(
+        user_id=user.id,
+        wallet_id=wallet.id,
+        type="AIRTIME",
+        entry_type="debit",
+        amount=10,
+        currency="GHS",
+        status="pending",
+        provider_reference="ANT-PENDING-123",
+        metadata_json='{"network":"mtn","phone":"0240000000","reference":"ANT-PENDING-123"}',
+    )
+    db_session.add(transaction)
+    db_session.commit()
+    job = TransactionEmailOutbox(
+        transaction_id=transaction.id,
+        user_id=user.id,
+        event_kind="airtime_processing",
+        idempotency_key=f"transaction:{transaction.id}:user:{user.id}:airtime_processing",
+    )
+    db_session.add(job)
+    db_session.commit()
+
+    send_mock = AsyncMock(return_value={"status": "queued", "provider": "resend"})
+    monkeypatch.setattr(
+        "backend.services.transaction_email_outbox.NotificationService.send_transaction_notification",
+        send_mock,
+    )
+
+    assert asyncio.run(process_transaction_email_outbox(outbox_ids=[job.id])) == 1
+    db_session.refresh(job)
+    assert job.status == "sent"
+    _, kwargs = send_mock.await_args
+    assert kwargs["subject"] == "Airtime order received"
+    assert kwargs["status"] == "processing"
+    assert kwargs["details"]["Order status"] == "Processing"
+    assert kwargs["reference"] == "ANT-PENDING-123"
+    assert kwargs["idempotency_key"] == job.idempotency_key
