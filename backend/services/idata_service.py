@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 from typing import Any
 from urllib.parse import quote
 
@@ -7,6 +8,23 @@ import httpx
 import time
 
 from backend.core.config import settings
+
+
+_logger = logging.getLogger(__name__)
+_PROVIDER_ERROR_CODES = {
+    "invalid_request",
+    "invalid_network",
+    "invalid_beneficiary",
+    "invalid_amount",
+    "no_key",
+    "invalid_key",
+    "access_denied",
+    "low_balance",
+    "network_disabled",
+    "duplicate_order",
+    "request_in_progress",
+    "api_paused",
+}
 
 
 class IDataApiError(RuntimeError):
@@ -17,11 +35,37 @@ class IDataApiError(RuntimeError):
         status_code: int | None = None,
         response: Any | None = None,
         outcome_unknown: bool = False,
+        provider_code: str | None = None,
     ) -> None:
         super().__init__(message)
         self.status_code = status_code
         self.response = response
         self.outcome_unknown = bool(outcome_unknown)
+        self.provider_code = provider_code if provider_code in _PROVIDER_ERROR_CODES else None
+
+    def public_order_rejection(self, *, refunded: bool) -> str:
+        """Return safe, actionable text without exposing provider response details."""
+        messages = {
+            "invalid_request": "Please refresh the bundle list and try again.",
+            "invalid_network": "Bundles for this network are temporarily unavailable.",
+            "invalid_beneficiary": "Check the recipient phone number and try again.",
+            "invalid_amount": "This bundle price is unavailable. Refresh the list and choose another bundle.",
+            "no_key": "Data purchases are temporarily unavailable. Please try again later.",
+            "invalid_key": "Data purchases are temporarily unavailable. Please try again later.",
+            "access_denied": "Data purchases are temporarily unavailable. Please try again later.",
+            "low_balance": "The data provider is temporarily unable to complete purchases. Please try again later.",
+            "network_disabled": "Bundles for this network are temporarily unavailable.",
+            "duplicate_order": "A matching request was declined. Check your transactions before trying again.",
+            "request_in_progress": "The data provider is busy. Please wait a moment before trying again.",
+            "api_paused": "The data provider is undergoing maintenance. Please try again later.",
+        }
+        message = messages.get(
+            self.provider_code,
+            "We couldn't submit this data order. Please try again shortly.",
+        )
+        if refunded:
+            return f"{message} Your balance has been refunded."
+        return message
 
 
 class IDataService:
@@ -84,12 +128,24 @@ class IDataService:
             data = None
 
         if response.status_code >= 400:
+            code = None
+            if isinstance(data, dict):
+                raw_code = data.get("code") or data.get("error_code") or data.get("error")
+                if isinstance(raw_code, str) and raw_code.strip().lower() in _PROVIDER_ERROR_CODES:
+                    code = raw_code.strip().lower()
+            if response.status_code < 500:
+                _logger.warning(
+                    "iData bundle order rejected (HTTP %s, provider code %s)",
+                    response.status_code,
+                    code or "unclassified",
+                )
             raise IDataApiError(
                 "The data provider could not accept this order. No bundle was purchased."
                 if response.status_code < 500
                 else "The provider is still confirming this order. Check its status before retrying.",
                 status_code=response.status_code,
                 outcome_unknown=response.status_code >= 500,
+                provider_code=code,
             )
 
         if not isinstance(data, dict):

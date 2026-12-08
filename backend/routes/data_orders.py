@@ -271,7 +271,7 @@ async def purchase_data_as_agent(
                 await db.commit()
                 raise HTTPException(
                     status_code=status.HTTP_502_BAD_GATEWAY,
-                    detail="We couldn't submit this data order. Your balance has been refunded. Please try again shortly.",
+                    detail=exc.public_order_rejection(refunded=True),
                 ) from exc
 
         provider_reference = None

@@ -663,7 +663,7 @@ async def purchase_data_bundle(
                 await db.commit()
                 raise HTTPException(
                     status_code=status.HTTP_502_BAD_GATEWAY,
-                    detail="We couldn't submit this data order. Your wallet has been refunded. Please try again shortly.",
+                    detail=exc.public_order_rejection(refunded=True),
                 ) from exc
 
         provider_status = str(provider_response.get("status", "") or "").strip().lower()

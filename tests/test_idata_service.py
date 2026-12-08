@@ -80,7 +80,7 @@ async def test_place_order_does_not_expose_provider_error_body(monkeypatch):
 
         @staticmethod
         def json():
-            return {"message": "secret provider diagnostic"}
+            return {"code": "invalid_key", "message": "secret provider diagnostic"}
 
     class FakeClient:
         def __init__(self, **_kwargs):
@@ -105,6 +105,11 @@ async def test_place_order_does_not_expose_provider_error_body(monkeypatch):
 
     assert "secret provider diagnostic" not in str(error.value)
     assert error.value.response is None
+    assert error.value.provider_code == "invalid_key"
+    public_message = error.value.public_order_rejection(refunded=True)
+    assert "temporarily unavailable" in public_message
+    assert "balance has been refunded" in public_message
+    assert "secret provider diagnostic" not in public_message
 
 
 @pytest.mark.asyncio
