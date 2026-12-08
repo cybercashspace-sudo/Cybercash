@@ -53,6 +53,7 @@ async def test_otp_service_emails_new_and_resent_codes_once(monkeypatch):
     assert "cyber_cash_shield_logo.png" in sent[0][2]
     assert "expires in" in sent[0][2]
     assert "Never share this code" in sent[0][2]
+    assert f"<strong>{otp_code}</strong>" in sent[0][2]
 
     resent_code, resend_result = await service.resend_otp(
         "0247000101",
