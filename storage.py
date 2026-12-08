@@ -288,6 +288,23 @@ def get_loan_terms_acceptance(user_key: str) -> str:
         return ""
 
 
+def save_force_login_next_start(required: bool) -> None:
+    """Persist a one-shot request to open the login screen on next launch."""
+    try:
+        data = _read_secure_data()
+        data["force_login_next_start"] = bool(required)
+        _write_secure_data(data)
+    except Exception:
+        return
+
+
+def get_force_login_next_start() -> bool:
+    try:
+        return bool(_read_secure_data().get("force_login_next_start", False))
+    except Exception:
+        return False
+
+
 def save_app_run_marker(is_running: bool) -> None:
     """Persist whether a process is active so an unclean restart requires login."""
     try:

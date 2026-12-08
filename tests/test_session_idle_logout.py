@@ -6,6 +6,7 @@ from core.session_lifecycle import (
     SESSION_IDLE_TIMEOUT_SECONDS,
     background_idle_expired,
     previous_process_was_unclean,
+    login_required_after_restart,
 )
 
 
@@ -89,3 +90,15 @@ def test_app_wires_timeout_to_pause_resume_and_unclean_startup():
     assert "get_app_run_marker" in call_names(methods["build"])
     assert "clear_auth" in call_names(methods["build"])
     assert "reset_session_state" in call_names(methods["on_stop"])
+    assert "save_force_login_next_start" in call_names(methods["on_stop"])
+    assert "login_required_after_restart" in call_names(methods["build"])
+    assert "request_startup_route" in call_names(methods["on_start"])
+
+
+def test_restart_requires_login_only_for_force_close_or_expired_background():
+    paused_at = 20_000.0
+    assert login_required_after_restart(True, None, now=paused_at)
+    assert not login_required_after_restart(True, paused_at, now=paused_at + 299.9)
+    assert login_required_after_restart(True, paused_at, now=paused_at + 300)
+    assert not login_required_after_restart(False, None, now=paused_at)
+

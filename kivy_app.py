@@ -31,7 +31,7 @@ from core.logger import get_logger
 from core.session import session
 from core.session_lifecycle import (
     background_idle_expired,
-    previous_process_was_unclean,
+    login_required_after_restart,
     SESSION_IDLE_TIMEOUT_SECONDS,
 )
 from core.event_bus import EventBus
@@ -250,8 +250,9 @@ class CyberCashApp(MDApp):
             pass
 
     def on_start(self) -> None:
-        # Kick off startup routing only after the first frame has been scheduled.
-        self.request_startup_route()
+        # Skip the splash wait when a prior session must reauthenticate.
+        delay = 0.0 if getattr(self, "_startup_fast_login", False) else None
+        self.request_startup_route(delay=delay)
 
     def request_startup_route(self, delay: float | None = None) -> None:
         if self._startup_complete:
@@ -489,16 +490,19 @@ class CyberCashApp(MDApp):
             self.start_background_services()
 
     def on_stop(self):
-        # Process exit ends an authenticated session so a later launch starts
-        # at sign-in with fresh live data. OTP verification has no access token,
-        # so stopping background services here does not invalidate an OTP flow
-        # while the app remains open or paused.
-        if str(getattr(self, "access_token", "") or "").strip():
+        # Process exit ends an authenticated session. OTP verification has no
+        # access token and remains unaffected while the app is open or paused.
+        had_authenticated_session = bool(str(getattr(self, "access_token", "") or "").strip())
+        if had_authenticated_session:
             self.reset_session_state(clear_wallet_state=False)
+            app_storage.save_force_login_next_start(True)
         else:
             self.stop_background_services()
+            app_storage.save_force_login_next_start(False)
         save_app_backgrounded_at(None)
-        save_app_run_marker(False)
+        # Keep a marker for authenticated exits so the next launch routes
+        # directly to login; clear it for exits from unauthenticated screens.
+        save_app_run_marker(had_authenticated_session)
 
     def _show_session_ended_notice(self, *_args) -> None:
         if self.access_token:
@@ -844,10 +848,19 @@ class CyberCashApp(MDApp):
         # Persisted auth is not restored after an unclean process exit (for
         # example, a force close). Remember Me stores only the account hint, so
         # the user can sign in again without retaining their PIN.
-        previous_run_was_unclean = previous_process_was_unclean(get_app_run_marker())
-        self._auto_logout_notice_pending = bool(previous_run_was_unclean and get_token())
-        if previous_run_was_unclean:
+        previous_run_marker = get_app_run_marker()
+        backgrounded_at = get_app_backgrounded_at()
+        forced_login = app_storage.get_force_login_next_start()
+        startup_requires_login = bool(forced_login) or login_required_after_restart(
+            previous_run_marker,
+            backgrounded_at,
+            now=time.time(),
+        )
+        self._startup_fast_login = startup_requires_login
+        self._auto_logout_notice_pending = bool(startup_requires_login and get_token())
+        if startup_requires_login:
             self.session_manager.clear_auth()
+        app_storage.save_force_login_next_start(False)
         save_app_run_marker(True)
         save_app_backgrounded_at(None)
         snapshot = self.session_manager.restore()

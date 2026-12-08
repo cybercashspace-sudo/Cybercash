@@ -28,3 +28,18 @@ def previous_process_was_unclean(run_marker) -> bool:
     return bool(run_marker)
 
 
+
+
+def login_required_after_restart(run_marker, backgrounded_at, *, now=None, timeout=SESSION_IDLE_TIMEOUT_SECONDS) -> bool:
+    """Require login after a process exit or an expired background interval.
+
+    A process reclaimed by Android during a short background interval may
+    resume its authenticated session. A missing timestamp means the previous
+    process ended while foregrounded (or could not record a pause), so login is
+    required as a safe default.
+    """
+    if not previous_process_was_unclean(run_marker):
+        return False
+    if backgrounded_at in {None, ""}:
+        return True
+    return background_idle_expired(backgrounded_at, now=now, timeout=timeout)
