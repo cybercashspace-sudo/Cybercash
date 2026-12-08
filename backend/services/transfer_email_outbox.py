@@ -130,6 +130,8 @@ async def _deliver_one(outbox_id: int) -> None:
                 fee=fee,
                 reference=reference,
                 idempotency_key=row.idempotency_key,
+                occurred_at=transaction.timestamp,
+                status="completed",
             )
         except Exception as exc:
             # Release the claim on unexpected transport errors instead of waiting for the lock to expire.

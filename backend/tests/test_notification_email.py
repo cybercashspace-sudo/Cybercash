@@ -101,9 +101,13 @@ async def test_send_transaction_notification_sends_for_completed_transaction(mon
     assert result["status"] == "queued"
     assert len(sends) == 1
     assert sends[0][0] == "Transaction update"
+    assert "Cyber Cash" in sends[0][2]
     assert "deposit" in sends[0][2].lower()
-    assert "250" in sends[0][2]
-    assert "ghs" in sends[0][2].lower()
+    assert "250.00" in sends[0][2]
+    assert "GHS" in sends[0][2]
+    assert "Transaction receipt" in sends[0][2]
+    assert "Status" in sends[0][2] and "Completed" in sends[0][2]
+    assert "cyber_cash_shield_logo.png" in sends[0][2]
 
 
 @pytest.mark.asyncio
@@ -134,10 +138,11 @@ async def test_transfer_email_includes_both_party_names_and_numbers_safely(monke
     assert result["status"] == "queued"
     assert len(sends) == 1
     body = sends[0][2]
-    assert "Sender: Ama Mensah (0241234567)" in body
-    assert "Receiver: Kojo &lt;Test&gt; (0207654321)" in body
-    assert "Fees: GHS 1.25" in body
-    assert "Reference: TRX-42" in body
+    assert "Ama Mensah (0241234567)" in body
+    assert "Kojo &lt;Test&gt; (0207654321)" in body
+    assert "GHS 1.25" in body
+    assert "TRX-42" in body
+    assert "Cyber Cash" in body
     assert sends[0][3]["idempotency_key"] == "transaction:8:user:8:success"
 
 
@@ -173,11 +178,39 @@ async def test_transfer_received_email_has_registered_parties_amount_reference_a
     assert subject == "Transfer received"
     assert recipients == ["receiver@example.com"]
     assert "received GHS 75.50" in body
-    assert "Sender: Kwame Sender (0241112233)" in body
-    assert "Receiver: Ama Receiver (0204445566)" in body
-    assert "Fees: GHS 0.38" in body
-    assert "Reference: TRX-98765" in body
+    assert "Kwame Sender (0241112233)" in body
+    assert "Ama Receiver (0204445566)" in body
+    assert "GHS 0.38" in body
+    assert "TRX-98765" in body
+    assert "Completed" in body
     assert options["idempotency_key"] == "transaction:99:user:9:success"
+
+
+@pytest.mark.asyncio
+async def test_crypto_receipt_keeps_coin_precision_and_fee(monkeypatch):
+    sends = []
+
+    async def fake_send_email(subject, recipients, body, **kwargs):
+        sends.append((subject, recipients, body, kwargs))
+        return {"status": "queued", "provider": "email"}
+
+    monkeypatch.setattr(notification, "send_email", fake_send_email)
+    user = SimpleNamespace(id=10, email="crypto@example.com", full_name="Crypto User")
+
+    await notification.NotificationService().send_transaction_notification(
+        user,
+        "BTC withdrawal",
+        "0.00123456",
+        currency="BTC",
+        fee="0.00005000",
+        reference="BTC-WITHDRAW-42",
+    )
+
+    body = sends[0][2]
+    assert "BTC 0.00123456" in body
+    assert "BTC 0.00005000" in body
+    assert "BTC-WITHDRAW-42" in body
+    assert "Crypto Withdrawal" in body
 
 
 @pytest.mark.parametrize(

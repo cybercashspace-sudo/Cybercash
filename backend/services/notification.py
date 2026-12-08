@@ -3,6 +3,7 @@ import html
 import logging
 import re
 from collections.abc import Iterable
+from datetime import datetime, timezone
 from decimal import Decimal
 from typing import Sequence
 
@@ -10,6 +11,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.core.mailer import send_email
+from backend.core.config import settings
 from backend.models.user import User
 
 
@@ -49,6 +51,7 @@ def _humanize_transaction_type(value: str | None, *, direction: str | None = Non
         "virtual card issuance fee": "virtual card setup",
         "btc deposit": "crypto deposit",
         "btc withdraw": "crypto withdrawal",
+        "btc withdrawal": "crypto withdrawal",
     }
     label = labels.get(normalized, normalized or "transaction")
     if direction == "receive" and label == "transfer":
@@ -62,7 +65,70 @@ def _format_transfer_party(name: str | None, number: str | None, role: str) -> s
     clean_name = " ".join(str(name or "").split())[:100] or role
     clean_number = " ".join(str(number or "").split())[:32]
     identity = f"{clean_name} ({clean_number})" if clean_number else clean_name
-    return f"{role}: {identity}."
+    return identity
+
+
+def _transaction_receipt_html(
+    user: User,
+    *,
+    message: str,
+    label: str,
+    amount_text: str,
+    reference: str | None,
+    fee_text: str | None,
+    occurred_at: datetime | None,
+    status: str,
+    sender: str | None,
+    receiver: str | None,
+) -> str:
+    """Render an app-branded receipt; escape all user/provider supplied values."""
+    name = " ".join(str(getattr(user, "full_name", "") or "").split())
+    greeting = html.escape(name.split(" ", 1)[0] if name else "there")
+    logo_url = str(getattr(settings, "MAIL_LOGO_URL", "") or "").strip()
+    logo = (
+        f'<img src="{html.escape(logo_url, quote=True)}" width="58" alt="Cyber Cash" '
+        'style="display:block;max-width:58px;max-height:52px;width:auto;height:auto;border:0">'
+        if logo_url.startswith("https://")
+        else '<span style="font-size:20px;font-weight:700;color:#ffffff">CC</span>'
+    )
+    rows = [("Transaction", label.title()), ("Amount", amount_text), ("Status", status.title())]
+    if fee_text is not None:
+        rows.append(("Fee", fee_text))
+    if sender:
+        rows.append(("Sender", sender))
+    if receiver:
+        rows.append(("Recipient", receiver))
+    if reference:
+        rows.append(("Reference", reference))
+    if occurred_at:
+        try:
+            date_value = occurred_at.astimezone(timezone.utc) if occurred_at.tzinfo else occurred_at
+            rows.append(("Date", date_value.strftime("%d %b %Y, %H:%M UTC")))
+        except (AttributeError, OverflowError, ValueError):
+            pass
+    details = "".join(
+        '<tr><td style="padding:11px 0;color:#64748b;border-bottom:1px solid #edf1f5">'
+        f'{html.escape(key)}</td><td align="right" style="padding:11px 0;color:#10233f;'
+        f'font-weight:600;border-bottom:1px solid #edf1f5">{html.escape(str(value))}</td></tr>'
+        for key, value in rows
+    )
+    return (
+        '<!doctype html><html><body style="margin:0;background:#f3f6fa;font-family:Arial,Helvetica,sans-serif;color:#10233f">'
+        '<table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background:#f3f6fa;padding:28px 12px">'
+        '<tr><td align="center"><table role="presentation" width="100%" cellspacing="0" cellpadding="0" '
+        'style="max-width:560px;background:#ffffff;border:1px solid #e7edf4;border-radius:16px;overflow:hidden">'
+        '<tr><td style="background:#10233f;padding:20px 24px"><table role="presentation" cellspacing="0" cellpadding="0">'
+        f'<tr><td style="width:62px;height:52px;vertical-align:middle">{logo}</td>'
+        '<td style="vertical-align:middle"><div style="font-size:20px;font-weight:700;color:#ffffff">Cyber Cash</div>'
+        '<div style="font-size:12px;color:#cbd6e5;margin-top:4px">Transaction receipt</div></td></tr></table></td></tr>'
+        '<tr><td style="padding:24px"><p style="margin:0 0 8px;font-size:16px;font-weight:600">'
+        f'Hello {greeting},</p><p style="margin:0 0 20px;color:#52647b;line-height:1.55">{html.escape(message)}</p>'
+        f'<table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="font-size:14px">{details}</table>'
+        '<p style="margin:20px 0 0;color:#728197;font-size:12px;line-height:1.5">Keep this receipt for your records. '
+        'Cyber Cash will never ask you to share your PIN or OTP by email.</p></td></tr>'
+        '<tr><td style="padding:15px 24px;background:#f8fafc;color:#8290a3;font-size:11px">Cyber Cash Technologies Ltd.</td></tr>'
+        '</table></td></tr></table></body></html>'
+    )
 
 
 class NotificationService:
@@ -120,7 +186,7 @@ class NotificationService:
         amount: Decimal | float | int | str,
         *,
         currency: str = "GHS",
-        subject: str = "Transaction update",
+        subject: str | None = None,
         direction: str | None = None,
         sender_name: str | None = None,
         sender_number: str | None = None,
@@ -129,44 +195,79 @@ class NotificationService:
         fee: Decimal | float | int | str | None = None,
         reference: str | None = None,
         idempotency_key: str | None = None,
+        occurred_at: datetime | None = None,
+        status: str = "completed",
     ) -> dict:
+        currency_code = str(currency or "GHS").upper()
+        digits = 8 if currency_code == "BTC" else 6 if currency_code.startswith(("USDT", "USDC")) else 2
+        precision = Decimal(1).scaleb(-digits)
         try:
-            amount_value = Decimal(str(amount or 0)).quantize(Decimal("0.01"))
+            amount_value = Decimal(str(amount or 0)).quantize(precision)
         except Exception:
             logger.warning("Transaction notification skipped for user_id=%s: invalid amount", user.id)
             return {"status": "error", "provider": "email", "detail": "Invalid transaction amount."}
         label = _humanize_transaction_type(transaction_type, direction=direction)
-        amount_text = f"{currency.upper()} {abs(amount_value):.2f}"
+        subject = subject or f"{label.title()} receipt | Cyber Cash"
+        amount_text = f"{currency_code} {abs(amount_value):.{digits}f}"
         if label == "deposit":
-            message = f"CyberCash: Your {label} of {amount_text} was completed successfully."
+            message = f"Your {label} of {amount_text} was completed successfully."
         elif label == "transfer received":
-            message = f"CyberCash: You received {amount_text} via transfer."
+            message = f"You received {amount_text} via transfer."
         elif label == "transfer sent":
-            message = f"CyberCash: Your transfer of {amount_text} was sent successfully."
+            message = f"Your transfer of {amount_text} was sent successfully."
         elif label == "withdrawal":
-            message = f"CyberCash: Your withdrawal of {amount_text} was processed successfully."
+            message = f"Your withdrawal of {amount_text} was processed successfully."
         else:
-            message = f"CyberCash: Your {label} of {amount_text} was completed successfully."
+            message = f"Your {label} of {amount_text} was completed successfully."
         if label in {"deposit", "withdrawal", "wallet top up"}:
-            message = f"CyberCash: Your {label} of {amount_text} was completed successfully."
+            message = f"Your {label} of {amount_text} was completed successfully."
+        sender_text = None
+        receiver_text = None
         if label in {"transfer sent", "transfer received"} and any(
             (sender_name, sender_number, receiver_name, receiver_number)
         ):
-            sender = _format_transfer_party(sender_name, sender_number, "Sender")
-            receiver = _format_transfer_party(receiver_name, receiver_number, "Receiver")
-            message = f"{message} {sender} {receiver}"
+            sender_text = _format_transfer_party(sender_name, sender_number, "Sender")
+            receiver_text = _format_transfer_party(receiver_name, receiver_number, "Receiver")
+        fee_text = None
         if fee is not None:
             try:
-                fee_value = Decimal(str(fee)).quantize(Decimal("0.01"))
+                fee_value = Decimal(str(fee)).quantize(precision)
                 if fee_value < 0:
                     raise ValueError("fee cannot be negative")
-                message = f"{message} Fees: {currency.upper()} {fee_value:.2f}."
+                fee_text = f"{currency_code} {fee_value:.{digits}f}"
             except Exception:
                 logger.warning("Transaction notification fee omitted for user_id=%s: invalid fee", user.id)
         clean_reference = " ".join(str(reference or "").split())[:100]
-        if clean_reference:
-            message = f"{message} Reference: {clean_reference}."
-        return await self.send_to_user(user, message, subject=subject, idempotency_key=idempotency_key)
+        body = _transaction_receipt_html(
+            user,
+            message=message,
+            label=label,
+            amount_text=amount_text,
+            reference=clean_reference or None,
+            fee_text=fee_text,
+            occurred_at=occurred_at,
+            status=status,
+            sender=sender_text,
+            receiver=receiver_text,
+        )
+        email = str(getattr(user, "email", "") or "").strip().lower()
+        if not email or not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", email):
+            return await self.send_to_user(user, message, subject=subject, idempotency_key=idempotency_key)
+        try:
+            if idempotency_key:
+                return await send_email(subject, [email], body, idempotency_key=idempotency_key)
+            return await send_email(subject, [email], body)
+        except Exception as exc:
+            logger.warning(
+                "Transaction receipt email failed for user_id=%s (error_type=%s)",
+                user.id,
+                type(exc).__name__,
+            )
+            return {
+                "status": "error",
+                "provider": "email",
+                "detail": "Email is temporarily unavailable. Please try again shortly.",
+            }
 
     async def send_to_user_id(
         self,

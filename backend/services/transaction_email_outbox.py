@@ -74,11 +74,13 @@ def _queue_crypto_row(session: Session, transaction: CryptoTransaction) -> None:
     if marker in queued:
         return
     queued.add(marker)
+    transaction_kind = str(transaction.type or "deposit").strip().lower()
+    key_kind = "deposit" if transaction_kind == "deposit" else "withdrawal"
     session.add(
         CryptoTransactionEmailOutbox(
             crypto_transaction_id=int(transaction.id),
             user_id=int(transaction.user_id),
-            idempotency_key=f"crypto-deposit:{transaction.id}:user:{transaction.user_id}:success",
+            idempotency_key=f"crypto-{key_kind}:{transaction.id}:user:{transaction.user_id}:success",
         )
     )
 
@@ -121,7 +123,7 @@ def _enqueue_completed_transaction_emails(session: Session, _flush_context) -> N
             is_confirmation = history.has_changes() and any(
                 str(value).lower() == "confirmed" for value in history.added
             )
-        if str(transaction.type or "").strip().lower() == "deposit" and is_confirmation:
+        if str(transaction.type or "").strip().lower() in {"deposit", "withdrawal", "withdraw"} and is_confirmation:
             _queue_crypto_row(session, transaction)
             session.info["transaction_email_outbox_pending"] = True
 
@@ -278,7 +280,7 @@ async def _deliver_crypto_one(outbox_id: int) -> None:
             transaction is None
             or user is None
             or str(transaction.status or "").lower() != "confirmed"
-            or str(transaction.type or "").lower() != "deposit"
+            or str(transaction.type or "").strip().lower() not in {"deposit", "withdrawal", "withdraw"}
         ):
             row.status = "failed"
             row.last_error = "transaction_record_unavailable"
@@ -288,13 +290,15 @@ async def _deliver_crypto_one(outbox_id: int) -> None:
         try:
             result = await NotificationService().send_transaction_notification(
                 user,
-                f"{transaction.coin_type} deposit",
+                f"{transaction.coin_type} {str(transaction.type or 'deposit').lower()}",
                 transaction.amount,
                 currency=str(transaction.coin_type or "BTC"),
-                subject=f"{transaction.coin_type} deposit successful",
+                subject=f"{transaction.coin_type} {str(transaction.type or 'deposit').title()} receipt | Cyber Cash",
                 reference=transaction.transaction_hash or f"CRYPTO-{transaction.id}",
                 fee=transaction.fee,
                 idempotency_key=row.idempotency_key,
+                occurred_at=transaction.created_at,
+                status="completed",
             )
         except Exception as exc:
             logger.warning("Crypto transaction email attempt failed (outbox_id=%s, error_type=%s)", outbox_id, type(exc).__name__)
@@ -346,17 +350,24 @@ async def _deliver_one(outbox_id: int) -> None:
                     "escrow release",
                     amount,
                     currency=str(transaction.currency or "GHS"),
-                    subject="Escrow payment released",
+                    subject="Escrow release receipt | Cyber Cash",
                     reference=reference,
                     idempotency_key=row.idempotency_key,
+                    occurred_at=transaction.timestamp,
+                    status="completed",
                 )
             else:
+                direction = str(data.get("direction") or "") or None
+                if row.event_kind == "transfer_receive" and not direction:
+                    direction = "receive"
+                elif row.event_kind == "owner" and normalized_type == "TRANSFER" and not direction:
+                    direction = "send"
                 result = await notification.send_transaction_notification(
                     user,
                     normalized_type,
                     transaction.amount,
                     currency=str(transaction.currency or "GHS"),
-                    direction=str(data.get("direction") or "") or None,
+                    direction=direction,
                     sender_name=data.get("sender_name"),
                     sender_number=data.get("sender_number") or data.get("sender_wallet_id"),
                     receiver_name=data.get("receiver_name") or data.get("recipient_name"),
@@ -364,6 +375,8 @@ async def _deliver_one(outbox_id: int) -> None:
                     fee=fee,
                     reference=reference,
                     idempotency_key=row.idempotency_key,
+                    occurred_at=transaction.timestamp,
+                    status="completed",
                 )
         except Exception as exc:
             logger.warning("Transaction email attempt failed (outbox_id=%s, error_type=%s)", outbox_id, type(exc).__name__)
