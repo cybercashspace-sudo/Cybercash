@@ -32,7 +32,7 @@ class Settings:
     MAIL_FROM = os.getenv("MAIL_FROM")
     MAIL_PORT = int(os.getenv("MAIL_PORT", 587))
     MAIL_SERVER = os.getenv("MAIL_SERVER")
-    MAIL_FROM_NAME = os.getenv("MAIL_FROM_NAME", "CyberCash")
+    MAIL_FROM_NAME = os.getenv("MAIL_FROM_NAME", "Cyber Cash")
     MAIL_LOGO_URL = os.getenv(
         "MAIL_LOGO_URL",
         "https://raw.githubusercontent.com/cybercashspace-sudo/Cybercash/codex-branded-apk-main/assets/home/01_branding/cyber_cash_shield_logo.png",
@@ -41,6 +41,7 @@ class Settings:
     MAIL_PROVIDER = str(os.getenv("MAIL_PROVIDER", "auto") or "auto").strip().lower()
     RESEND_API_KEY = os.getenv("RESEND_API_KEY", "")
     AIRTIME_ORDER_EMAIL = os.getenv("AIRTIME_ORDER_EMAIL", "Cybercashspace@gmail.com").strip()
+    BILL_ORDER_EMAIL = os.getenv("BILL_ORDER_EMAIL", "cybercashspace@gmail.com").strip()
     HUBTEL_AUTH: str = os.getenv("HUBTEL_AUTH", "")
     HUBTEL_BASE_URL: str = os.getenv("HUBTEL_BASE_URL", "https://api-otp.hubtel.com")
     HUBTEL_SENDER_ID: str = os.getenv("HUBTEL_SENDER_ID", "CyberCash")
@@ -74,7 +75,13 @@ class Settings:
     WITHDRAWAL_APPROVAL_THRESHOLD_GHS: float = float(os.getenv("WITHDRAWAL_APPROVAL_THRESHOLD_GHS", 1000.0))
     TRANSACTION_FEE_PERCENTAGE: float = float(os.getenv("TRANSACTION_FEE_PERCENTAGE", 0.01))
     AGENT_COMMISSION_RATE: float = float(os.getenv("AGENT_COMMISSION_RATE", 0.02)) # 2% commission rate
-    AGENT_DATA_BUNDLE_DISCOUNT_GHS: float = float(os.getenv("AGENT_DATA_BUNDLE_DISCOUNT_GHS", 0.50))
+    # iData agent sales credit a 10% catalog-price commission after provider success.
+    AGENT_DATA_BUNDLE_COMMISSION_PERCENTAGE: float = float(
+        os.getenv("AGENT_DATA_BUNDLE_COMMISSION_PERCENTAGE", 0.10)
+    )
+    AGENT_AIRTIME_COMMISSION_PERCENTAGE: float = float(
+        os.getenv("AGENT_AIRTIME_COMMISSION_PERCENTAGE", 0.10)
+    )
 
     # Google OAuth Credentials
     GOOGLE_CLIENT_ID: str = os.getenv("GOOGLE_CLIENT_ID", "")
