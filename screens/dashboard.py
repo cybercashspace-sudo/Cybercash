@@ -1,6 +1,6 @@
 import json
 import hashlib
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import math
 import os
 import threading
@@ -1199,32 +1199,47 @@ class DashboardScreen(PullToRefreshMixin, MDScreen):
             or getattr(app, "user_name", "") or ""
         ).strip()
         greeting_name = full_name.split()[0] if full_name else ""
-        user_is_agent = bool(getattr(app, "is_agent_active", False))
+        user_role = str(getattr(app, "user_role", "") or "").strip().lower()
+        user_is_agent = bool(getattr(app, "is_agent_active", False) or user_role == "agent")
 
-        # These reads are independent. Fetch them together from this worker so a
-        # slow profile endpoint does not hold back the live balance and activity.
+        # Start independent reads together, but apply wallet and activity as soon
+        # as either arrives. Never make visible live balance wait behind a slow
+        # profile or agent lookup. Regular users do not need the agent-only route.
         with ThreadPoolExecutor(max_workers=4, thread_name_prefix="dashboard-read") as executor:
-            profile_future = executor.submit(api_client.get, "/auth/me", headers=headers, timeout=(4, 8))
-            agent_future = executor.submit(api_client.get, "/agents/me", headers=headers, timeout=(4, 8))
-            wallet_future = executor.submit(api_client.get, "/wallet/me", headers=headers, timeout=(4, 8))
-            tx_future = executor.submit(
-                api_client.get,
-                "/wallet/transactions/me",
-                params={"limit": 8},
-                headers=headers,
-                timeout=(4, 8),
-            )
+            futures = {
+                executor.submit(api_client.get, "/auth/me", headers=headers, timeout=(4, 8)): "profile",
+                executor.submit(api_client.get, "/wallet/me", headers=headers, timeout=(4, 8)): "wallet",
+                executor.submit(
+                    api_client.get,
+                    "/wallet/transactions/me",
+                    params={"limit": 8},
+                    headers=headers,
+                    timeout=(4, 8),
+                ): "transactions",
+            }
+            if user_is_agent:
+                futures[executor.submit(api_client.get, "/agents/me", headers=headers, timeout=(4, 8))] = "agent"
 
-            def result_or_failure(future, fallback):
+            results = {}
+            for future in as_completed(futures):
+                kind = futures[future]
                 try:
-                    return future.result()
+                    result = future.result()
                 except Exception:
-                    return {"ok": False, "data": fallback}
+                    result = {"ok": False, "data": [] if kind == "transactions" else {}}
+                results[kind] = result
+                if kind in {"wallet", "transactions"}:
+                    Clock.schedule_once(
+                        lambda _dt, result=result, kind=kind: self._apply_dashboard_progress(
+                            kind=kind, result=result, token=token, sequence=sequence
+                        ),
+                        0,
+                    )
 
-            profile_result = result_or_failure(profile_future, {})
-            agent_result = result_or_failure(agent_future, {})
-            wallet_result = result_or_failure(wallet_future, {})
-            tx_result = result_or_failure(tx_future, [])
+        profile_result = results.get("profile", {"ok": False, "data": {}})
+        agent_result = results.get("agent", {"ok": False, "data": {}})
+        wallet_result = results.get("wallet", {"ok": False, "data": {}})
+        tx_result = results.get("transactions", {"ok": False, "data": []})
 
         # Login-time profile lookup can fail transiently. Recheck the authoritative
         # role on dashboard load so legitimate admins are not hidden by stale state.
@@ -1279,6 +1294,32 @@ class DashboardScreen(PullToRefreshMixin, MDScreen):
                 sequence=sequence,
             )
         )
+
+    def _apply_dashboard_progress(self, *, kind: str, result: dict, token: str, sequence: int):
+        """Paint fast dashboard sections as soon as their live responses arrive."""
+        if sequence != self._load_sequence or not self.parent:
+            return
+        app = MDApp.get_running_app()
+        if app is None or str(getattr(app, "access_token", "") or "").strip() != token:
+            return
+        payload = result.get("data", {}) if isinstance(result, dict) else {}
+        if not result.get("ok"):
+            return
+
+        if kind == "wallet" and isinstance(payload, dict) and "balance" in payload:
+            try:
+                balance = float(payload.get("balance", 0.0) or 0.0)
+                if not math.isfinite(balance):
+                    return
+            except (TypeError, ValueError, OverflowError):
+                return
+            self.wallet_balance = balance
+            self.balance_loaded = True
+            self._update_balance_display()
+            self.dashboard_status = "Balance updated just now"
+        elif kind == "transactions" and isinstance(payload, list):
+            self._recent_activity_rows = [row for row in payload if isinstance(row, dict)]
+            self._render_recent_activity(self._recent_activity_rows)
 
     def _apply_dashboard_data(
         self,
