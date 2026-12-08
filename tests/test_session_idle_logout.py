@@ -88,3 +88,4 @@ def test_app_wires_timeout_to_pause_resume_and_unclean_startup():
     assert "_expire_background_session" in call_names(methods["on_resume"])
     assert "get_app_run_marker" in call_names(methods["build"])
     assert "clear_auth" in call_names(methods["build"])
+    assert "reset_session_state" in call_names(methods["on_stop"])

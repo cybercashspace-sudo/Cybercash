@@ -489,11 +489,16 @@ class CyberCashApp(MDApp):
             self.start_background_services()
 
     def on_stop(self):
-        # A clean shutdown lets the next launch restore the active session.
-        # Force closes and crashes skip this hook; the marker then forces login.
+        # Process exit ends an authenticated session so a later launch starts
+        # at sign-in with fresh live data. OTP verification has no access token,
+        # so stopping background services here does not invalidate an OTP flow
+        # while the app remains open or paused.
+        if str(getattr(self, "access_token", "") or "").strip():
+            self.reset_session_state(clear_wallet_state=False)
+        else:
+            self.stop_background_services()
         save_app_backgrounded_at(None)
         save_app_run_marker(False)
-        self.stop_background_services()
 
     def _show_session_ended_notice(self, *_args) -> None:
         if self.access_token:
