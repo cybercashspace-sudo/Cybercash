@@ -1,6 +1,10 @@
 import time
 import uuid
 
+# The backend can spend up to 12s on each iData request (catalog + order).
+# Keep bundle calls off the UI thread and allow enough time for both provider hops.
+IDATA_REQUEST_TIMEOUT = (5, 35)
+
 from kivy.lang import Builder
 from kivy.metrics import dp, sp
 from kivy.properties import BooleanProperty, ColorProperty, NumericProperty, StringProperty
@@ -331,7 +335,7 @@ class DataBundleScreen(ActionScreen):
             options = {}
             if not self.show_agent_pricing and self._purchase_idempotency_key:
                 options["extra_headers"] = {"Idempotency-Key": self._purchase_idempotency_key}
-            return self._request("POST", self.purchase_path, payload=payload, **options)
+            return self._request("POST", self.purchase_path, payload=payload, timeout=IDATA_REQUEST_TIMEOUT, **options)
         finally:
             self._purchase_in_flight = False
             self._purchase_blocked_until = time.monotonic() + 1.25
@@ -354,6 +358,7 @@ class DataBundleScreen(ActionScreen):
             "POST",
             self.purchase_path,
             payload=payload,
+            timeout=IDATA_REQUEST_TIMEOUT,
             on_complete=_finish,
             **options,
         )
@@ -867,6 +872,7 @@ class DataBundleScreen(ActionScreen):
             "GET",
             "/api/bundles/catalog",
             params=params,
+            timeout=IDATA_REQUEST_TIMEOUT,
             on_complete=lambda ok, payload: self._apply_catalog_response(network, catalog_key, ok, payload),
         )
         if not started:
@@ -996,8 +1002,25 @@ class DataBundleScreen(ActionScreen):
         )
         return
 
+    @staticmethod
+    def _purchase_result_is_ambiguous(payload) -> bool:
+        """A transport timeout cannot prove whether the backend/provider accepted an order."""
+        if not isinstance(payload, dict):
+            return True
+        try:
+            status_code = int(payload.get("_status_code", 0) or 0)
+        except (TypeError, ValueError):
+            status_code = 0
+        return status_code == 0
+
     def _finish_agent_bundle_purchase(self, ok, payload, price_value):
         self._finish_pull_refresh()
+        if not ok and self._purchase_result_is_ambiguous(payload):
+            self._set_order_status("Pending")
+            msg = "We haven't received final confirmation yet. Your order may still be processing. Check your order history shortly and don't submit it again."
+            self._set_feedback(msg, "warning")
+            self._show_popup("Order Processing", msg)
+            return
         if ok and isinstance(payload, dict):
             order = payload.get("order") if isinstance(payload.get("order"), dict) else {}
             provider_response = payload.get("provider_response") if isinstance(payload.get("provider_response"), dict) else {}
@@ -1056,6 +1079,12 @@ class DataBundleScreen(ActionScreen):
 
     def _finish_user_bundle_purchase(self, ok, payload):
         self._finish_pull_refresh()
+        if not ok and self._purchase_result_is_ambiguous(payload):
+            self._set_order_status("Pending")
+            msg = "We haven't received final confirmation yet. Your order may still be processing. Check Transactions shortly and don't submit it again."
+            self._set_feedback(msg, "warning")
+            self._show_popup("Order Processing", msg)
+            return
         if ok and isinstance(payload, dict):
             tx_id = payload.get("id")
             order_status_raw = ""
