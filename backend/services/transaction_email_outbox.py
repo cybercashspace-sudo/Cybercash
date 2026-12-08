@@ -143,16 +143,6 @@ def _queue_row(session: Session, transaction: Transaction, user_id: int, event_k
     queued = session.info.setdefault("transaction_email_events_queued", set())
     if marker in queued:
         return
-    existing = session.execute(
-        select(TransactionEmailOutbox.id).where(
-            TransactionEmailOutbox.transaction_id == int(transaction.id),
-            TransactionEmailOutbox.user_id == int(user_id),
-            TransactionEmailOutbox.event_kind == event_kind,
-        )
-    ).first()
-    if existing:
-        queued.add(marker)
-        return
     queued.add(marker)
     suffix = "airtime_processing" if event_kind == "airtime_processing" else "success"
     session.add(
@@ -165,10 +155,52 @@ def _queue_row(session: Session, transaction: Transaction, user_id: int, event_k
     )
 
 
-def queue_airtime_processing_email(session: Session, transaction: Transaction) -> None:
+async def queue_airtime_processing_email(db, transaction: Transaction) -> None:
     """Queue one quick receipt when iData accepts an airtime order for processing."""
-    _queue_row(session, transaction, int(transaction.user_id), "airtime_processing")
-    session.info["transaction_email_outbox_pending"] = True
+    if not transaction.id or not transaction.user_id:
+        return
+    event_kind = "airtime_processing"
+    session = db.sync_session
+    marker = (int(transaction.id), int(transaction.user_id), event_kind)
+    queued = session.info.setdefault("transaction_email_events_queued", set())
+    if marker in queued:
+        return
+    queued.add(marker)
+    values = {
+        "transaction_id": int(transaction.id),
+        "user_id": int(transaction.user_id),
+        "event_kind": event_kind,
+        "idempotency_key": f"transaction:{transaction.id}:user:{transaction.user_id}:airtime_processing",
+    }
+    dialect = db.get_bind().dialect.name
+    if dialect == "postgresql":
+        from sqlalchemy.dialects.postgresql import insert as dialect_insert
+
+        statement = dialect_insert(TransactionEmailOutbox).values(**values).on_conflict_do_nothing(
+            constraint="uq_transaction_email_outbox_event"
+        )
+        result = await db.execute(statement)
+    elif dialect == "sqlite":
+        from sqlalchemy.dialects.sqlite import insert as dialect_insert
+
+        statement = dialect_insert(TransactionEmailOutbox).values(**values).on_conflict_do_nothing(
+            index_elements=["transaction_id", "user_id", "event_kind"]
+        )
+        result = await db.execute(statement)
+    else:
+        existing = await db.execute(
+            select(TransactionEmailOutbox.id).where(
+                TransactionEmailOutbox.transaction_id == int(transaction.id),
+                TransactionEmailOutbox.user_id == int(transaction.user_id),
+                TransactionEmailOutbox.event_kind == event_kind,
+            )
+        )
+        if existing.first():
+            return
+        db.add(TransactionEmailOutbox(**values))
+        result = None
+    if result is None or result.rowcount:
+        session.info["transaction_email_outbox_pending"] = True
 
 
 def _queue_crypto_row(session: Session, transaction: CryptoTransaction) -> None:

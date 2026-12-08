@@ -96,12 +96,12 @@ def _parse_metadata_json(raw_metadata: str | None) -> dict:
         return {}
 
 
-def _queue_airtime_processing_notification(db: AsyncSession, tx: Transaction, receipt: dict) -> None:
+async def _queue_airtime_processing_notification(db: AsyncSession, tx: Transaction, receipt: dict) -> None:
     if str(receipt.get("order_status") or "").strip().lower() != "processing":
         return
     from backend.services.transaction_email_outbox import queue_airtime_processing_email
 
-    queue_airtime_processing_email(db.sync_session, tx)
+    await queue_airtime_processing_email(db, tx)
 
 
 def _airtime_transaction_response(tx: Transaction) -> TransactionResponse:
@@ -235,7 +235,7 @@ async def _submit_idata_airtime(db: AsyncSession, user: User, *, network: str, p
         if existing.provider_reference or existing.status in {"completed", "failed", "manual_review"}:
             prior_receipt = old.get("provider_response") if isinstance(old.get("provider_response"), dict) else {}
             if existing.status == "pending":
-                _queue_airtime_processing_notification(db, existing, prior_receipt)
+                await _queue_airtime_processing_notification(db, existing, prior_receipt)
                 await db.commit()
             return _airtime_transaction_response(existing)
         tx = existing
@@ -311,7 +311,7 @@ async def _submit_idata_airtime(db: AsyncSession, user: User, *, network: str, p
         await db.commit()
         raise HTTPException(status_code=400 if exc.status_code and exc.status_code < 500 else 502, detail=str(exc)) from exc
     outbox_id = await _apply_provider_airtime_status(db, tx, receipt)
-    _queue_airtime_processing_notification(db, tx, receipt)
+    await _queue_airtime_processing_notification(db, tx, receipt)
     await db.commit()
     await db.refresh(tx)
     if outbox_id:
@@ -371,7 +371,7 @@ async def check_airtime_purchase_status(transaction_id: int, db: AsyncSession = 
         receipt = await idata_service.airtime_status(reference=metadata.get("provider_reference") or tx.provider_reference,
             client_reference=metadata.get("client_reference"))
         outbox_id = await _apply_provider_airtime_status(db,tx,receipt)
-        _queue_airtime_processing_notification(db, tx, receipt)
+        await _queue_airtime_processing_notification(db, tx, receipt)
         await db.commit()
         await db.refresh(tx)
         if outbox_id:

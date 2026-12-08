@@ -37,7 +37,10 @@ def test_user_airtime_calls_idata_and_does_not_queue_manual_email(client, db_ses
     with patch("backend.services.airtime_order_email_outbox.schedule_airtime_order_email") as schedule:
         response = client.post("/api/airtime/purchase",
             json={"network":"MTN","phone":"0240000000","amount":20},headers=headers)
-    assert response.status_code == 201
+        retry = client.post("/api/airtime/purchase",
+            json={"network":"MTN","phone":"0240000000","amount":20},headers=headers)
+    assert response.status_code == retry.status_code == 201
+    assert retry.json()["id"] == response.json()["id"]
     assert response.json()["status"] == "pending"
     placed.assert_awaited_once()
     assert placed.await_args.kwargs["network"] == "mtn"
@@ -54,6 +57,9 @@ def test_user_airtime_calls_idata_and_does_not_queue_manual_email(client, db_ses
     ).one()
     assert receipt.status == "pending"
     assert receipt.idempotency_key.endswith(":airtime_processing")
+    assert db_session.query(TransactionEmailOutbox).filter_by(
+        transaction_id=tx.id, user_id=user.id, event_kind="airtime_processing"
+    ).count() == 1
     schedule.assert_not_called()
 
 
