@@ -232,3 +232,63 @@ async def test_crypto_receipt_preserves_currency_precision_and_escapes_dynamic_v
     assert "BTC 0.00000012" in body
     assert "BTC-REF-10" in body
     assert "&lt;Ari&gt;" in body
+
+
+@pytest.mark.asyncio
+async def test_plain_account_notification_uses_app_brand_logo_and_escaped_text(monkeypatch):
+    sends = []
+
+    async def capture_email(subject, recipients, body, **kwargs):
+        sends.append((subject, recipients, body, kwargs))
+        return {"status": "queued", "provider": "email"}
+
+    monkeypatch.setattr(notification, "send_email", capture_email)
+    monkeypatch.setattr(
+        notification.settings,
+        "MAIL_LOGO_URL",
+        "https://example.test/cyber-cash-logo.png",
+    )
+    user = SimpleNamespace(id=91, email="brand@example.com", full_name="Brand User")
+
+    result = await notification.NotificationService().send_to_user(
+        user,
+        "Your <b>request</b> is ready.",
+        subject="Request update",
+        idempotency_key="notice:91:request",
+    )
+
+    assert result["status"] == "queued"
+    subject, recipients, body, kwargs = sends[0]
+    assert subject == "Cyber Cash | Request update"
+    assert recipients == ["brand@example.com"]
+    assert "Cyber Cash" in body
+    assert "https://example.test/cyber-cash-logo.png" in body
+    assert "Your &lt;b&gt;request&lt;/b&gt; is ready." in body
+    assert kwargs["idempotency_key"] == "notice:91:request"
+
+
+@pytest.mark.asyncio
+async def test_transaction_receipt_includes_escaped_service_details(monkeypatch):
+    sends = []
+
+    async def capture_email(subject, recipients, body, **kwargs):
+        sends.append((subject, body))
+        return {"status": "queued", "provider": "email"}
+
+    monkeypatch.setattr(notification, "send_email", capture_email)
+    user = SimpleNamespace(id=92, email="receipt@example.com", full_name="Receipt User")
+
+    result = await notification.NotificationService().send_transaction_notification(
+        user,
+        "airtime",
+        "5",
+        reference="AIR-92",
+        details={"Network": "MTN", "Mobile number": "<script>0547000092</script>"},
+        idempotency_key="transaction:92:email:user:92:success",
+    )
+
+    assert result["status"] == "queued"
+    assert sends[0][0] == "Cyber Cash | Transaction update"
+    assert "Network" in sends[0][1] and "MTN" in sends[0][1]
+    assert "&lt;script&gt;0547000092&lt;/script&gt;" in sends[0][1]
+    assert "<script>" not in sends[0][1]

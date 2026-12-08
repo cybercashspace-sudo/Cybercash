@@ -25,7 +25,7 @@ async def test_otp_storage_fallback_does_not_log_phone_or_email(monkeypatch, cap
         async def set(self, key, value, ex):
             raise otp_service.RedisConnectionError("redis://private-host/session")
 
-    async def queue_email(subject, recipients, body):
+    async def queue_email(subject, recipients, body, **kwargs):
         return {"status": "queued", "provider": "email"}
 
     monkeypatch.setattr(otp_service, "send_email", queue_email)
@@ -48,7 +48,7 @@ def test_otp_routes_support_send_verify_and_resend(client, monkeypatch):
     phone_number = "0247000100"
     emailed_codes = []
 
-    async def capture_email(subject, recipients, body):
+    async def capture_email(subject, recipients, body, **kwargs):
         import re
 
         match = re.search(r"<strong>(\d{6})</strong>", body)

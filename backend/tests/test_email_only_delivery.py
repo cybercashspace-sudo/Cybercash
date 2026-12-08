@@ -32,7 +32,7 @@ def test_existing_account_otp_ignores_caller_email_and_uses_saved_email(client, 
     user = _new_user(db_session, momo_number="0247000091", email="owner@example.com")
     sent = []
 
-    async def fake_send_email(subject, recipients, body):
+    async def fake_send_email(subject, recipients, body, **kwargs):
         sent.append((subject, recipients, body))
         return {"status": "queued", "provider": "email"}
 
@@ -55,7 +55,7 @@ def test_existing_account_without_saved_email_cannot_request_otp(client, db_sess
     user = _new_user(db_session, momo_number="0247000092", email=None)
     sent = []
 
-    async def fake_send_email(*args):
+    async def fake_send_email(*args, **kwargs):
         sent.append(args)
         return {"status": "queued", "provider": "email"}
 
@@ -77,7 +77,7 @@ def test_active_otp_is_not_emailed_twice_for_same_account(client, db_session, mo
     user = _new_user(db_session, momo_number="0247000092", email="owner@example.com")
     sent = []
 
-    async def fake_send_email(subject, recipients, body):
+    async def fake_send_email(subject, recipients, body, **kwargs):
         sent.append((subject, recipients, body))
         return {"status": "queued", "provider": "email"}
 
@@ -102,7 +102,7 @@ def test_auth_resend_otp_rate_limits_duplicate_email_delivery(client, db_session
     user = _new_user(db_session, momo_number="0247000090", email="owner@example.com")
     sent = []
 
-    async def fake_send_email(subject, recipients, body):
+    async def fake_send_email(subject, recipients, body, **kwargs):
         sent.append(recipients)
         return {"status": "queued", "provider": "email"}
 
@@ -121,7 +121,7 @@ def test_auth_resend_otp_rate_limits_duplicate_email_delivery(client, db_session
 
 
 def test_registration_never_returns_otp_code_outside_test_mode(client, monkeypatch):
-    async def fake_send_email(subject, recipients, body):
+    async def fake_send_email(subject, recipients, body, **kwargs):
         assert recipients == ["production@example.com"]
         assert re.search(r"\d{6}", body)
         return {"status": "queued", "provider": "email"}
@@ -146,7 +146,7 @@ def test_registration_never_returns_otp_code_outside_test_mode(client, monkeypat
 def test_access_account_creation_requires_and_sends_email(client, db_session, monkeypatch):
     sent = []
 
-    async def fake_send_email(subject, recipients, body):
+    async def fake_send_email(subject, recipients, body, **kwargs):
         sent.append((recipients, body))
         return {"status": "queued", "provider": "email"}
 
@@ -253,7 +253,7 @@ def test_authenticated_email_change_requires_code_sent_to_requested_address(clie
     headers = {"Authorization": f"Bearer {token}"}
     sent = []
 
-    async def fake_send_email(subject, recipients, body):
+    async def fake_send_email(subject, recipients, body, **kwargs):
         sent.append((subject, recipients, body))
         return {"status": "queued", "provider": "email"}
 
@@ -296,7 +296,7 @@ def test_email_change_rate_limit_is_per_account_not_per_destination(client, db_s
     sent = []
     monkeypatch.setattr(auth_routes, "_RATE_LIMIT_STATE", {})
 
-    async def fake_send_email(subject, recipients, body):
+    async def fake_send_email(subject, recipients, body, **kwargs):
         sent.append(recipients)
         return {"status": "queued", "provider": "email"}
 

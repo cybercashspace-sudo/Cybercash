@@ -16,6 +16,44 @@ from backend.models.user import User
 
 logger = logging.getLogger(__name__)
 
+def _brand_subject(subject: str) -> str:
+    clean = " ".join(str(subject or "Account notification").split())[:140]
+    lowered = clean.lower()
+    if lowered.startswith("cyber cash |"):
+        return clean
+    if lowered.startswith("cybercash account notification"):
+        return "Cyber Cash | Account notification"
+    if lowered.startswith("cyber cash"):
+        return clean.replace("CyberCash", "Cyber Cash", 1)
+    return f"Cyber Cash | {clean}"
+
+
+def _branded_notification_html(message: str) -> str:
+    """Render plain account updates using the app's compact, logo-backed email style."""
+    safe_message = html.escape(str(message or ""))
+    logo_url = str(settings.MAIL_LOGO_URL or "").strip()
+    logo = (
+        f'<img src="{html.escape(logo_url, quote=True)}" alt="Cyber Cash" width="48" height="48" '
+        'style="display:block;width:48px;height:48px;object-fit:contain">'
+        if logo_url.startswith("https://")
+        else '<span style="color:#ffffff;font-size:19px;font-weight:700">CC</span>'
+    )
+    return (
+        '<div style="margin:0;padding:24px 12px;background:#f5f7fb;font-family:Arial,Helvetica,sans-serif">'
+        '<div style="max-width:560px;margin:0 auto;background:#ffffff;border:1px solid #eaecf0;'
+        'border-radius:16px;overflow:hidden">'
+        '<div style="padding:20px 24px;background:#063b35;color:#ffffff">'
+        '<table role="presentation" cellpadding="0" cellspacing="0"><tr>'
+        '<td style="vertical-align:middle">' + logo + '</td>'
+        '<td style="padding-left:12px;vertical-align:middle"><div style="font-size:18px;font-weight:700">'
+        'Cyber Cash</div><div style="margin-top:3px;font-size:12px;color:#d0e5df">Account notification</div>'
+        '</td></tr></table></div><div style="padding:24px;color:#344054;line-height:1.6">'
+        '<p style="margin:0">' + safe_message + '</p>'
+        '<p style="margin:20px 0 0;color:#667085;font-size:12px">For your security, Cyber Cash staff will '
+        'never ask you to share your PIN or verification code. If you do not recognize this update, '
+        'contact support through the app.</p></div></div></div>'
+    )
+
 def _transaction_receipt_html(
     user: User,
     label: str,
@@ -26,6 +64,7 @@ def _transaction_receipt_html(
     receiver: str | None = None,
     fee_text: str | None = None,
     reference: str | None = None,
+    details: dict[str, str] | None = None,
 ) -> str:
     """Render a compact, accessible Cyber Cash receipt with escaped transaction data."""
     logo_url = str(settings.MAIL_LOGO_URL or "").strip()
@@ -48,6 +87,11 @@ def _transaction_receipt_html(
         rows.append(("Fee", fee_text))
     if reference:
         rows.append(("Reference", reference))
+    for key, value in list((details or {}).items())[:8]:
+        clean_key = " ".join(str(key or "").split())[:40]
+        clean_value = " ".join(str(value or "").split())[:160]
+        if clean_key and clean_value:
+            rows.append((clean_key, clean_value))
     detail_rows = "".join(
         '<tr><th align="left" style="padding:9px 12px;color:#667085;font-size:13px;font-weight:500;'
         'border-bottom:1px solid #eaecf0">'
@@ -96,6 +140,8 @@ def _humanize_transaction_type(value: str | None, *, direction: str | None = Non
         "transfer": "transfer",
         "transfer sent": "transfer",
         "transfer received": "transfer",
+        "agent float credit": "agent float credit",
+        "agent data bundle sale": "data bundle purchase",
         "airtime": "airtime purchase",
         "data": "data bundle purchase",
         "data bundle": "data bundle purchase",
@@ -151,15 +197,17 @@ class NotificationService:
                 "detail": "A valid account email is required for notifications.",
             }
         try:
+            email_subject = _brand_subject(subject)
+            email_body = html_body or _branded_notification_html(message)
             if idempotency_key:
                 result = await send_email(
-                    subject,
+                    email_subject,
                     [email],
-                    html_body or f"<p>{html.escape(str(message))}</p>",
+                    email_body,
                     idempotency_key=idempotency_key,
                 )
             else:
-                result = await send_email(subject, [email], html_body or f"<p>{html.escape(str(message))}</p>")
+                result = await send_email(email_subject, [email], email_body)
         except Exception as exc:
             # Email is a side effect: a provider outage must not make a
             # committed transaction appear to have failed in the app.
@@ -196,6 +244,7 @@ class NotificationService:
         receiver_number: str | None = None,
         fee: Decimal | float | int | str | None = None,
         reference: str | None = None,
+        details: dict[str, str] | None = None,
         idempotency_key: str | None = None,
     ) -> dict:
         try:
@@ -256,6 +305,7 @@ class NotificationService:
         receipt = _transaction_receipt_html(
             user, label, amount_text, message,
             sender=sender, receiver=receiver, fee_text=fee_text, reference=clean_reference or None,
+            details=details,
         )
         return await self.send_to_user(
             user, message, subject=receipt_subject, idempotency_key=idempotency_key, html_body=receipt,

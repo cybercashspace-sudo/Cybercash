@@ -1,6 +1,7 @@
 import json
 import hmac
 import html
+import hashlib
 import logging
 import os
 import re
@@ -227,10 +228,16 @@ class OTPService:
         }
         await self._save_session(key, session)
 
+        # Keep provider retries idempotent for this exact code. A resend creates
+        # a fresh code and therefore a fresh delivery key.
+        otp_delivery_key = hashlib.sha256(
+            f"otp:{str(identity or '').strip().lower()}:{str(purpose or 'register').strip().lower()}:{otp_code}".encode("utf-8")
+        ).hexdigest()
         send_result = await send_email(
             "Cyber Cash | Verification code",
             [email],
             _build_otp_email_body(otp_code, purpose, self.ttl_seconds),
+            idempotency_key=f"otp:{otp_delivery_key}",
         )
         if not isinstance(send_result, dict) or str(send_result.get("status", "") or "").strip().lower() != "queued":
             await self._delete_session(key)

@@ -18,7 +18,7 @@ def _register_payload(momo_number: str, pin: str = "1234", first_name: str = "Am
 def _capture_otp_emails(monkeypatch):
     codes = []
 
-    async def capture_email(subject, recipients, body):
+    async def capture_email(subject, recipients, body, **kwargs):
         match = re.search(r"<strong>(\d{6})</strong>", body)
         if match:
             codes.append(match.group(1))

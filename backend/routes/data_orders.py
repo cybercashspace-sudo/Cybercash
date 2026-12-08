@@ -365,6 +365,10 @@ async def purchase_data_as_agent(
                     "data_order_id": data_order.id,
                     "bundle_catalog_id": bundle.id,
                     "idata_package_id": int(provider_package_id),
+                    "network": system_network,
+                    "phone_number": phone,
+                    "beneficiary": phone,
+                    "bundle_name": str(getattr(bundle, "bundle_code", "") or "Data bundle"),
                     "user_price": round(selling_price, 2),
                     "agent_discount": discount_amount,
                     "agent_price": amount_to_deduct,
@@ -421,7 +425,11 @@ async def purchase_data_as_agent(
         if order_status != "completed":
             await notification_service.send_to_user(
                 current_user,
-                "CyberCash: Your data bundle order is processing. Check the app for its latest status.",
+                (
+                    f"Cyber Cash data bundle update: your {system_network} bundle for {phone} is processing. "
+                    f"Amount charged: {bundle.currency or 'GHS'} {amount_to_deduct:.2f}. "
+                    f"Reference: {provider_reference or our_ref}. Check the app for status updates."
+                ),
                 subject="Data bundle purchase update",
                 idempotency_key=f"data-order:{data_order.id}:user:{current_user.id}:processing",
             )

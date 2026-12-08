@@ -13,6 +13,7 @@ from backend.models import (
 from backend.services.transaction_email_outbox import (
     process_crypto_transaction_email_outbox,
     process_transaction_email_outbox,
+    _transaction_email_presentation,
 )
 
 
@@ -183,3 +184,22 @@ def test_confirmed_crypto_deposit_uses_durable_email_outbox(db_session, monkeypa
     _, kwargs = send_mock.await_args
     assert kwargs["reference"] == "crypto-outbox-reference"
     assert kwargs["idempotency_key"] == f"crypto-deposit:{transaction.id}:user:{user.id}:success"
+
+
+def test_transaction_receipt_subjects_match_service_and_never_mislabel_withdrawal():
+    from types import SimpleNamespace
+
+    cases = [
+        ("withdrawal", "Withdrawal successful", "WITHDRAWAL"),
+        ("AIRTIME_PURCHASE", "Airtime purchase completed", "AIRTIME"),
+        ("DATA_PURCHASE", "Data bundle purchase completed", "DATA"),
+        ("LOAN_DISBURSEMENT", "Loan disbursed", "LOAN_DISBURSE"),
+        ("VIRTUAL_CARD_LOAD", "Card load completed", "CARD_LOAD"),
+    ]
+    for tx_type, expected_subject, expected_label in cases:
+        label, subject, _direction = _transaction_email_presentation(
+            SimpleNamespace(type=tx_type),
+            {},
+        )
+        assert label == expected_label
+        assert subject == expected_subject

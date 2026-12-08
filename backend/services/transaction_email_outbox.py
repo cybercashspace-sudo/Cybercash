@@ -30,6 +30,94 @@ _COMPLETED_STATUSES = {"completed", "success", "successful"}
 _TRANSFER_TYPES = {"transfer", "transfer_send", "transfer_receive", "transfer_sent", "transfer_received"}
 
 
+_TRANSACTION_EMAIL_SUBJECTS = {
+    "FUNDING": "Deposit successful",
+    "AGENT_DEPOSIT": "Agent cash deposit received",
+    "AGENT_WITHDRAWAL": "Agent cash withdrawal completed",
+    "WITHDRAWAL": "Withdrawal successful",
+    "WITHDRAW": "Withdrawal successful",
+    "AIRTIME": "Airtime purchase completed",
+    "DATA": "Data bundle purchase completed",
+    "AGENT_DATA_BUNDLE_SALE": "Data bundle sale completed",
+    "ESCROW_CREATE": "Escrow funded",
+    "ESCROW_RELEASE": "Escrow released",
+    "CARD_SPEND": "Card payment completed",
+    "CARD_LOAD": "Card load completed",
+    "CARD_WITHDRAW": "Card withdrawal completed",
+    "VIRTUAL_CARD_ISSUANCE_FEE": "Virtual card setup completed",
+    "BTC_DEPOSIT": "Bitcoin deposit confirmed",
+    "BTC_WITHDRAW": "Bitcoin withdrawal processed",
+    "LOAN_DISBURSE": "Loan disbursed",
+    "LOAN_REPAY": "Loan repayment completed",
+    "INVESTMENT_CREATE": "Investment started",
+    "INVESTMENT_PAYOUT": "Investment payout completed",
+    "MOBILE_MONEY": "Mobile Money withdrawal processed",
+    "ESCROW_FEE": "Escrow fee charged",
+}
+
+
+def _transaction_email_presentation(transaction: Transaction, metadata: dict) -> tuple[str, str, str | None]:
+    """Keep email receipt labels aligned with each user's actual transaction."""
+    tx_type = normalize_transaction_type(transaction.type)
+    direction = str(metadata.get("direction") or "").strip().lower()
+    transfer_kind = str(metadata.get("transfer_kind") or "").strip().lower()
+    agent_float_withdrawal = (
+        transfer_kind == "withdraw_to_agent"
+        or metadata.get("recipient_must_be_agent") is True
+        or str(metadata.get("destination_account") or "").strip().lower() == "agent_float"
+    )
+    if tx_type == "TRANSFER" and agent_float_withdrawal:
+        return ("AGENT_FLOAT_CREDIT", "Agent float credited", None) if direction == "receive" else (
+            "WITHDRAWAL", "Withdrawal successful", None
+        )
+    if tx_type == "TRANSFER":
+        return "TRANSFER", ("Transfer received" if direction == "receive" else "Transfer sent"), direction or None
+
+    label = "DATA" if tx_type == "AGENT_DATA_BUNDLE_SALE" else tx_type
+    subject = _TRANSACTION_EMAIL_SUBJECTS.get(tx_type)
+    if subject:
+        return label, subject, direction or None
+    readable = " ".join(part.capitalize() for part in tx_type.lower().split("_")) or "Transaction"
+    return label, f"{readable} completed", direction or None
+
+
+def _transaction_email_details(transaction: Transaction, metadata: dict, event_type: str) -> dict[str, str]:
+    """Include useful service-specific context while never exposing full card credentials."""
+    details: dict[str, str] = {}
+    if event_type == "AIRTIME":
+        network = metadata.get("network")
+        beneficiary = metadata.get("phone") or metadata.get("beneficiary")
+        if network:
+            details["Network"] = str(network).replace("_", " ").title()
+        if beneficiary:
+            details["Mobile number"] = str(beneficiary)
+    elif event_type == "DATA":
+        network = metadata.get("network")
+        beneficiary = metadata.get("phone") or metadata.get("beneficiary") or metadata.get("phone_number")
+        package = metadata.get("bundle_name") or metadata.get("package_name") or metadata.get("bundle_description")
+        if network:
+            details["Network"] = str(network).replace("_", " ").title()
+        if beneficiary:
+            details["Mobile number"] = str(beneficiary)
+        if package:
+            details["Bundle"] = str(package)
+    elif event_type.startswith("LOAN_"):
+        if metadata.get("loan_id"):
+            details["Loan reference"] = f"LN-{metadata['loan_id']}"
+        if metadata.get("repayment_duration"):
+            details["Repayment period"] = f"{metadata['repayment_duration']} days"
+        if metadata.get("repayment_due_date"):
+            details["Due date"] = str(metadata["repayment_due_date"])
+    elif event_type.startswith("CARD_") or event_type == "VIRTUAL_CARD_ISSUANCE_FEE":
+        card_id = metadata.get("card_id") or metadata.get("virtual_card_id")
+        if card_id:
+            details["Card"] = f"Virtual card ID {card_id}"
+    provider_reference = metadata.get("provider_reference") or metadata.get("order_id")
+    if provider_reference:
+        details["Provider reference"] = str(provider_reference)
+    return details
+
+
 def _metadata(transaction: Transaction) -> dict:
     try:
         value = json.loads(transaction.metadata_json or "{}")
@@ -327,7 +415,7 @@ async def _deliver_one(outbox_id: int) -> None:
             return
 
         data = _metadata(transaction)
-        normalized_type = normalize_transaction_type(transaction.type)
+        notification_type, subject, direction = _transaction_email_presentation(transaction, data)
         reference = str(data.get("reference") or transaction.provider_reference or f"TRX-{transaction.id}")
         fee = data.get("transfer_fee", data.get("fee", data.get("transaction_fee")))
         notification = NotificationService()
@@ -353,16 +441,18 @@ async def _deliver_one(outbox_id: int) -> None:
             else:
                 result = await notification.send_transaction_notification(
                     user,
-                    normalized_type,
+                    notification_type,
                     transaction.amount,
                     currency=str(transaction.currency or "GHS"),
-                    direction=str(data.get("direction") or "") or None,
+                    subject=subject,
+                    direction=direction,
                     sender_name=data.get("sender_name"),
                     sender_number=data.get("sender_number") or data.get("sender_wallet_id"),
                     receiver_name=data.get("receiver_name") or data.get("recipient_name"),
                     receiver_number=data.get("receiver_number") or data.get("recipient_number") or data.get("recipient_wallet_id"),
                     fee=fee,
                     reference=reference,
+                    details=_transaction_email_details(transaction, data, notification_type),
                     idempotency_key=row.idempotency_key,
                 )
         except Exception as exc:

@@ -526,9 +526,12 @@ async def confirm_airtime_cash_transfer(
         db.add(sale)
         await db.commit()
         await db.refresh(sale)
+        reference = f"A2C-{sale.id}"
         note = (
-            f"CyberCash: Your GHS {sale.amount:.2f} airtime transfer was submitted. "
-            "Our team will verify it and complete your MoMo payout manually."
+            f"Cyber Cash Airtime2Cash update: your {sale.network} airtime transfer from "
+            f"{sale.phone} for GHS {sale.amount:.2f} is awaiting manual verification. "
+            f"Estimated payout: GHS {sale.payout_amount:.2f}. Reference: {reference}. "
+            "We will update you after verification."
         )
         await notification_service.send_to_user(
             current_user,
@@ -606,8 +609,10 @@ async def receive_airtime_cash_sms(
             db.add(matched_sale)
             if previous_sale_status != "manual_review":
                 notification_message = (
-                    f"CyberCash: We received your GHS {matched_sale.amount:.2f} airtime transfer. "
-                    "Our team is verifying it and will complete your MoMo payout manually."
+                    f"Cyber Cash Airtime2Cash update: we received your {matched_sale.network} airtime "
+                    f"transfer from {matched_sale.phone} for GHS {matched_sale.amount:.2f}. "
+                    f"Estimated payout: GHS {matched_sale.payout_amount:.2f}. "
+                    f"Reference: A2C-{matched_sale.id}. Our team is verifying it."
                 )
                 notification_subject = "Airtime received for verification"
 
@@ -618,6 +623,7 @@ async def receive_airtime_cash_sms(
                 matched_sale.user_id,
                 notification_message,
                 subject=notification_subject,
+                idempotency_key=f"airtime-sale:{matched_sale.id}:status:{matched_sale.status}:user:{matched_sale.user_id}",
             )
         return {"status": "ok", "matched_sale_id": matched_sale.id if matched_sale else None}
     finally:
