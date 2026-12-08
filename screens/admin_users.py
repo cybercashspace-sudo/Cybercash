@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import math
+
 from kivy.lang import Builder
 from kivy.metrics import dp
 from kivy.properties import StringProperty
@@ -166,6 +168,12 @@ class AdminUsersScreen(ActionScreen):
         if not status:
             status = "active" if bool(user.get("is_active", True)) else "suspended"
         sync_date = str(user.get("wallet_sync_date", "Never")).strip()
+        raw_balance = user.get("wallet_balance")
+        try:
+            balance_value = float(raw_balance) if raw_balance is not None else None
+            balance_text = f"GHS {balance_value:,.2f}" if balance_value is not None and math.isfinite(balance_value) else "Unavailable"
+        except (TypeError, ValueError, OverflowError):
+            balance_text = "Unavailable"
 
         flags = []
         if bool(user.get("is_admin")):
@@ -180,7 +188,7 @@ class AdminUsersScreen(ActionScreen):
 
         card = MDCard(
             size_hint_y=None,
-            height=dp(174 * layout_scale),
+            height=dp(194 * layout_scale),
             radius=[dp(16 * layout_scale)],
             md_bg_color=[0.08, 0.10, 0.14, 0.95],
             elevation=0,
@@ -217,6 +225,15 @@ class AdminUsersScreen(ActionScreen):
                 theme_text_color="Custom",
                 text_color=[0.74, 0.76, 0.80, 1],
                 font_size=f"{11.5 * text_scale:.1f}sp",
+            )
+        )
+        content.add_widget(
+            MDLabel(
+                text=f"Current wallet balance: {balance_text}",
+                theme_text_color="Custom",
+                text_color=[0.94, 0.79, 0.46, 1],
+                bold=True,
+                font_size=f"{12.5 * text_scale:.1f}sp",
             )
         )
         content.add_widget(

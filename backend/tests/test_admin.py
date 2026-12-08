@@ -95,6 +95,20 @@ def test_get_user_wallet_admin_forbidden(test_db: Session, as_normal_user):
     assert "Only administrators can perform this action" in response.json()["detail"]
 
 
+def test_list_users_admin_includes_current_wallet_balance(test_db: Session, as_admin):
+    response = client.get("/admin/users")
+
+    assert response.status_code == 200
+    normal_user = next(user for user in response.json() if user["id"] == 401)
+    assert normal_user["wallet_balance"] == 150.0
+
+
+def test_list_users_admin_remains_admin_only(as_normal_user):
+    response = client.get("/admin/users")
+
+    assert response.status_code == 403
+
+
 def test_get_all_wallets_admin_success(test_db: Session, as_admin):
     response = client.get("/admin/wallets")
     assert response.status_code == 200

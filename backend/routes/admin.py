@@ -377,6 +377,7 @@ async def list_users_admin(
         
         output = []
         for u in users:
+            wallet = u.wallet if u.wallet and not bool(u.wallet.is_deleted) else None
             u_dict = {
                 "id": u.id,
                 "full_name": u.full_name,
@@ -389,7 +390,8 @@ async def list_users_admin(
                 "is_admin": u.is_admin,
                 "is_agent": u.is_agent,
                 "is_verified": u.is_verified,
-                "wallet_sync_date": u.wallet.last_synced_with_ledger.isoformat() if u.wallet and u.wallet.last_synced_with_ledger else "Never"
+                "wallet_balance": float(wallet.balance or 0.0) if wallet else None,
+                "wallet_sync_date": wallet.last_synced_with_ledger.isoformat() if wallet and wallet.last_synced_with_ledger else "Never"
             }
             output.append(u_dict)
         return output
