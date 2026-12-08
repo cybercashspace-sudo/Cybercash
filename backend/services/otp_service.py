@@ -1,5 +1,6 @@
 import json
 import hmac
+import html
 import logging
 import os
 import re
@@ -10,6 +11,7 @@ from typing import Optional
 from redis.asyncio import Redis
 from redis.exceptions import ConnectionError as RedisConnectionError
 
+from backend.core.config import settings
 from backend.core.mailer import send_email
 from backend.core.security import hash_password, verify_password
 from backend.services.hubtel_otp import HubtelOTPClient
@@ -33,15 +35,51 @@ def _purpose_label(purpose: str) -> str:
     return labels.get(normalized, "verification")
 
 
-def _build_otp_email_body(otp_code: str, purpose: str) -> str:
-    label = _purpose_label(purpose)
+def _otp_expiry_text(ttl_seconds: int) -> str:
+    remaining = max(1, int(ttl_seconds))
+    minutes, seconds = divmod(remaining, 60)
+    parts = []
+    if minutes:
+        parts.append(f"{minutes} minute" + ("s" if minutes != 1 else ""))
+    if seconds:
+        parts.append(f"{seconds} second" + ("s" if seconds != 1 else ""))
+    return " and ".join(parts) or "1 second"
+
+
+def _build_otp_email_body(otp_code: str, purpose: str, ttl_seconds: int = 120) -> str:
+    label = html.escape(_purpose_label(purpose))
+    safe_code = html.escape(str(otp_code))
+    logo_url = str(settings.MAIL_LOGO_URL or "").strip()
+    logo = (
+        f'<img src="{html.escape(logo_url, quote=True)}" alt="Cyber Cash" '
+        'width="62" height="46" style="display:block;width:62px;height:46px;object-fit:contain">'
+        if logo_url.startswith("https://")
+        else '<span style="color:#ffffff;font-size:18px;font-weight:700">CC</span>'
+    )
+    expiry = html.escape(_otp_expiry_text(ttl_seconds))
     return (
-        "<div style='font-family: Arial, sans-serif; color: #1f2937; line-height: 1.6;'>"
-        "<p>Hello,</p>"
-        f"<p>Your CYBER CASH {label} code is <strong>{otp_code}</strong>.</p>"
-        "<p>Enter this code in the app within 2 minutes to continue.</p>"
-        "<p>Never share this code with anyone, including Cyber Cash staff. If you did not request it, you can ignore this email.</p>"
-        "</div>"
+        '<div style="margin:0;padding:24px 12px;background:#f5f7fb;font-family:Arial,Helvetica,sans-serif">'
+        '<div style="max-width:520px;margin:0 auto;background:#ffffff;border:1px solid #eaecf0;'
+        'border-radius:16px;overflow:hidden">'
+        '<div style="padding:18px 22px;background:#063b35;color:#ffffff">'
+        '<table role="presentation" cellpadding="0" cellspacing="0"><tr>'
+        '<td style="vertical-align:middle">'
+        + logo
+        + '</td><td style="padding-left:12px;vertical-align:middle">'
+        '<div style="font-size:18px;font-weight:700">Cyber Cash</div>'
+        '<div style="margin-top:3px;font-size:12px;color:#d0e5df">Secure account verification</div>'
+        '</td></tr></table></div>'
+        '<div style="padding:24px 22px;color:#344054;line-height:1.55">'
+        '<p style="margin:0 0 8px">Hello,</p>'
+        f'<p style="margin:0 0 18px">Use this code for your {label}:</p>'
+        '<div style="margin:0 auto 18px;padding:16px 12px;text-align:center;background:#f5f7fb;'
+        'border:1px solid #eaecf0;border-radius:12px">'
+        f'<strong style="display:inline-block;color:#063b35;font-size:30px;letter-spacing:8px;'
+        f'font-family:Arial,Helvetica,sans-serif">{safe_code}</strong></div>'
+        f'<p style="margin:0 0 18px">This code expires in {expiry}.</p>'
+        '<p style="margin:0;color:#667085;font-size:13px">Never share this code with anyone, including '
+        'Cyber Cash staff. If you did not request it, you can ignore this email.</p>'
+        '</div></div></div>'
     )
 
 
@@ -190,9 +228,9 @@ class OTPService:
         await self._save_session(key, session)
 
         send_result = await send_email(
-            "Your CYBER CASH verification code",
+            "Cyber Cash | Verification code",
             [email],
-            _build_otp_email_body(otp_code, purpose),
+            _build_otp_email_body(otp_code, purpose, self.ttl_seconds),
         )
         if not isinstance(send_result, dict) or str(send_result.get("status", "") or "").strip().lower() != "queued":
             await self._delete_session(key)

@@ -48,6 +48,11 @@ async def test_otp_service_emails_new_and_resent_codes_once(monkeypatch):
     assert send_result["provider"] == "email"
     assert len(sent) == 1
     assert sent[0][1] == ["person@example.com"]
+    assert sent[0][0] == "Cyber Cash | Verification code"
+    assert "Cyber Cash" in sent[0][2]
+    assert "cyber_cash_shield_logo.png" in sent[0][2]
+    assert "expires in" in sent[0][2]
+    assert "Never share this code" in sent[0][2]
 
     resent_code, resend_result = await service.resend_otp(
         "0247000101",
@@ -114,3 +119,9 @@ async def test_failed_email_delivery_deletes_new_otp_session(monkeypatch):
     assert result["status"] == "error"
     assert key in deleted
     assert key not in sessions
+
+
+
+def test_otp_email_expiry_matches_configured_session_lifetime():
+    body = otp_module._build_otp_email_body("123456", "reset_pin", ttl_seconds=90)
+    assert "expires in 1 minute and 30 seconds" in body
