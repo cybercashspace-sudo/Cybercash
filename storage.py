@@ -288,6 +288,44 @@ def get_loan_terms_acceptance(user_key: str) -> str:
         return ""
 
 
+def save_app_run_marker(is_running: bool) -> None:
+    """Persist whether a process is active so an unclean restart requires login."""
+    try:
+        data = _read_secure_data()
+        data["app_run_marker"] = bool(is_running)
+        _write_secure_data(data)
+    except Exception:
+        return
+
+
+def get_app_run_marker() -> bool:
+    try:
+        return bool(_read_secure_data().get("app_run_marker", False))
+    except Exception:
+        return False
+
+
+def save_app_backgrounded_at(timestamp) -> None:
+    """Persist the time the authenticated app entered the background."""
+    try:
+        data = _read_secure_data()
+        if timestamp in {None, ""}:
+            data.pop("app_backgrounded_at", None)
+        else:
+            data["app_backgrounded_at"] = float(timestamp)
+        _write_secure_data(data)
+    except Exception:
+        return
+
+
+def get_app_backgrounded_at():
+    try:
+        value = _read_secure_data().get("app_backgrounded_at")
+        return float(value) if value not in {None, ""} else None
+    except Exception:
+        return None
+
+
 def _decode_jwt_payload(token: str) -> dict:
     try:
         payload_part = str(token or "").split(".")[1]

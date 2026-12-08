@@ -1,6 +1,7 @@
 import os
 import threading
 import logging
+import time
 from importlib import import_module
 from pathlib import Path
 
@@ -28,9 +29,14 @@ from core.silent_touch import install_silent_touch
 from core.config import config as app_config
 from core.logger import get_logger
 from core.session import session
+from core.session_lifecycle import (
+    background_idle_expired,
+    previous_process_was_unclean,
+    SESSION_IDLE_TIMEOUT_SECONDS,
+)
 from core.event_bus import EventBus
 from core.navigation import navigate
-from core.popup_manager import show_confirm_dialog
+from core.popup_manager import show_confirm_dialog, show_message_dialog
 import storage as app_storage
 
 install_silent_touch()
@@ -82,6 +88,10 @@ from storage import (
     clear_token,
     get_privacy_mode,
     save_privacy_mode,
+    get_app_run_marker,
+    save_app_run_marker,
+    get_app_backgrounded_at,
+    save_app_backgrounded_at,
 )
 from theme import CyberTheme
 
@@ -459,8 +469,56 @@ class CyberCashApp(MDApp):
             logging.exception("Failed to apply Android Privacy Mode flags")
 
     def on_pause(self):
-        # Keep the Android process alive while it is in the background.
+        # Stop periodic network work while the UI is hidden and persist the
+        # background timestamp so a process restart can enforce the same timeout.
+        self.stop_background_services()
+        if str(getattr(self, "access_token", "") or "").strip():
+            save_app_backgrounded_at(time.time())
         return True
+
+    def on_resume(self):
+        paused_at = get_app_backgrounded_at()
+        save_app_backgrounded_at(None)
+        if (
+            str(getattr(self, "access_token", "") or "").strip()
+            and background_idle_expired(paused_at, now=time.time())
+        ):
+            self._expire_background_session()
+            return
+        if str(getattr(self, "access_token", "") or "").strip():
+            self.start_background_services()
+
+    def on_stop(self):
+        # A clean shutdown lets the next launch restore the active session.
+        # Force closes and crashes skip this hook; the marker then forces login.
+        save_app_backgrounded_at(None)
+        save_app_run_marker(False)
+        self.stop_background_services()
+
+    def _show_session_ended_notice(self, *_args) -> None:
+        if self.access_token:
+            return
+        sm = getattr(self, "root", None)
+        if sm is None or not self.ensure_screen("login"):
+            return
+        try:
+            owner = sm.get_screen("login")
+            show_message_dialog(
+                owner,
+                title="Session ended",
+                message="Your previous session ended for your security. Sign in again to load your latest account information.",
+                close_label="Continue",
+            )
+        except Exception:
+            logger.debug("Could not show session-ended notice", exc_info=True)
+
+    def _expire_background_session(self) -> None:
+        if not str(getattr(self, "access_token", "") or "").strip():
+            return
+        logger.info("Signing out after %s seconds in the background", SESSION_IDLE_TIMEOUT_SECONDS)
+        self.reset_session_state(clear_wallet_state=False)
+        self.go_to_screen("login", fallback="login", transition_style="fade")
+        Clock.schedule_once(self._show_session_ended_notice, 0.1)
 
     def reset_session_state(self, *, clear_wallet_state: bool = False) -> None:
         self.stop_background_services()
@@ -476,6 +534,7 @@ class CyberCashApp(MDApp):
             session.clear_auth()
         except Exception:
             clear_token()
+        save_app_backgrounded_at(None)
         try:
             notification_manager.clear()
         except Exception:
@@ -543,6 +602,9 @@ class CyberCashApp(MDApp):
 
         if self.access_token:
             self.start_background_services()
+        elif getattr(self, "_auto_logout_notice_pending", False):
+            self._auto_logout_notice_pending = False
+            Clock.schedule_once(self._show_session_ended_notice, 0.1)
         return True
 
     def _ensure_background_runtime(self) -> None:
@@ -774,6 +836,15 @@ class CyberCashApp(MDApp):
         self.dashboard_controller = HomeController()
         self.notification_manager = notification_manager
         self.pending_momo = ""
+        # Persisted auth is not restored after an unclean process exit (for
+        # example, a force close). Remember Me stores only the account hint, so
+        # the user can sign in again without retaining their PIN.
+        previous_run_was_unclean = previous_process_was_unclean(get_app_run_marker())
+        self._auto_logout_notice_pending = bool(previous_run_was_unclean and get_token())
+        if previous_run_was_unclean:
+            self.session_manager.clear_auth()
+        save_app_run_marker(True)
+        save_app_backgrounded_at(None)
         snapshot = self.session_manager.restore()
         self.access_token = snapshot.access_token
         self.wallet_entry_action = ""
