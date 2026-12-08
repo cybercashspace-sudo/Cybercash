@@ -256,3 +256,44 @@ def test_pending_airtime_processing_email_is_sent_with_accurate_status(db_sessio
     assert kwargs["details"]["Order status"] == "Processing"
     assert kwargs["reference"] == "ANT-PENDING-123"
     assert kwargs["idempotency_key"] == job.idempotency_key
+
+
+
+def test_airtime_processing_receipt_enqueue_is_idempotent_across_sessions(db_session):
+    from backend.services.transaction_email_outbox import queue_airtime_processing_email
+
+    user = User(
+        email="airtime-idempotency@example.com",
+        full_name="Airtime Customer",
+        password_hash="test-hash",
+        is_active=True,
+        is_verified=True,
+    )
+    db_session.add(user)
+    db_session.commit()
+    wallet = Wallet(user_id=user.id, balance=0, currency="GHS")
+    db_session.add(wallet)
+    db_session.commit()
+    transaction = Transaction(
+        user_id=user.id,
+        wallet_id=wallet.id,
+        type="AIRTIME",
+        entry_type="debit",
+        amount=5,
+        currency="GHS",
+        status="pending",
+        metadata_json='{"network":"telecel","phone":"0500000000"}',
+    )
+    db_session.add(transaction)
+    db_session.commit()
+
+    queue_airtime_processing_email(db_session, transaction)
+    db_session.commit()
+    queue_airtime_processing_email(db_session, transaction)
+    db_session.commit()
+
+    assert db_session.query(TransactionEmailOutbox).filter_by(
+        transaction_id=transaction.id,
+        user_id=user.id,
+        event_kind="airtime_processing",
+    ).count() == 1

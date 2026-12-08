@@ -143,6 +143,16 @@ def _queue_row(session: Session, transaction: Transaction, user_id: int, event_k
     queued = session.info.setdefault("transaction_email_events_queued", set())
     if marker in queued:
         return
+    existing = session.execute(
+        select(TransactionEmailOutbox.id).where(
+            TransactionEmailOutbox.transaction_id == int(transaction.id),
+            TransactionEmailOutbox.user_id == int(user_id),
+            TransactionEmailOutbox.event_kind == event_kind,
+        )
+    ).first()
+    if existing:
+        queued.add(marker)
+        return
     queued.add(marker)
     suffix = "airtime_processing" if event_kind == "airtime_processing" else "success"
     session.add(
