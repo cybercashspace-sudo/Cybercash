@@ -263,7 +263,19 @@ async def create_escrow(
             str(recipient.momo_number or recipient.phone_number or recipient_wallet_id)
         )
 
-        metadata = _security_metadata(request)
+        # Never trust the client-provided `pin_verified` flag. This is set only
+        # after the server validates the submitted PIN against the account hash.
+        await _verify_investment_pin(db, current_user.id, request.pin.get_secret_value())
+        # Escrow security policy is server-defined; ignore client-supplied
+        # risk overrides, limits, channels, and biometric assertions.
+        metadata = {
+            "pin_verified": True,
+            "biometric_verified": False,
+            "channel": "APP",
+            "daily_limit": 10000.0,
+            "biometric_threshold": 2500.0,
+            "risk_override": False,
+        }
         metadata.update(
             {
                 "recipient_id": recipient.id,
@@ -277,12 +289,17 @@ async def create_escrow(
                 "escrow_fee_currency": "GHS",
             }
         )
-        return await transaction_engine.process_transaction(
+        transaction = await transaction_engine.process_transaction(
             user_id=current_user.id,
             transaction_type=TransactionType.ESCROW_CREATE,
             amount=request.amount,
             metadata=metadata,
+            defer_commit=True,
         )
+        await db.commit()
+        await db.refresh(transaction)
+        await transaction_engine.run_post_commit_hooks(transaction, metadata)
+        return transaction
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
     finally:
@@ -303,6 +320,7 @@ async def release_escrow(
         )
     return await release_escrow_deal(
         deal_id=request.escrow_deal_id,
+        request=request,
         db=db,
         current_user=current_user,
         transaction_engine=transaction_engine,
@@ -363,6 +381,7 @@ async def get_escrow_deals(
 @router.post("/escrow/{deal_id}/release", response_model=TransactionResponse, status_code=status.HTTP_201_CREATED)
 async def release_escrow_deal(
     deal_id: int,
+    request: EscrowReleaseRequest,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
     transaction_engine: TransactionEngine = Depends(get_transaction_engine),
@@ -376,7 +395,7 @@ async def release_escrow_deal(
                 Transaction.id == deal_id,
                 Transaction.user_id == current_user.id,
                 Transaction.type == TransactionType.ESCROW_CREATE,
-            )
+            ).with_for_update()
         )
         deal_tx = deal_result.scalars().first()
         if not deal_tx:
@@ -425,6 +444,8 @@ async def release_escrow_deal(
                 detail="Escrow recipient registered number is invalid.",
             )
 
+        await _verify_investment_pin(db, current_user.id, request.pin.get_secret_value())
+
         release_tx = await transaction_engine.process_transaction(
             user_id=current_user.id,
             transaction_type=TransactionType.ESCROW_RELEASE,
@@ -437,11 +458,12 @@ async def release_escrow_deal(
                 "fee": ESCROW_RELEASE_FEE_GHS,
                 "escrow_fee_currency": "GHS",
                 "pin_verified": True,
-                "biometric_verified": True,
+                "biometric_verified": False,
                 "channel": "APP",
                 "daily_limit": 100000.0,
                 "biometric_threshold": 2500.0,
             },
+            defer_commit=True,
         )
 
         metadata["deal_status"] = "released"
@@ -454,6 +476,13 @@ async def release_escrow_deal(
         db.add(deal_tx)
         await db.commit()
         await db.refresh(release_tx)
+        await transaction_engine.run_post_commit_hooks(
+            release_tx,
+            {
+                "recipient_id": recipient_id_int,
+                "escrow_deal_id": deal_id,
+            },
+        )
         return release_tx
     finally:
         await db.close()
@@ -475,7 +504,7 @@ async def dispute_escrow_deal(
                 Transaction.id == deal_id,
                 Transaction.user_id == current_user.id,
                 Transaction.type == TransactionType.ESCROW_CREATE,
-            )
+            ).with_for_update()
         )
         deal_tx = deal_result.scalars().first()
         if not deal_tx:
@@ -485,6 +514,9 @@ async def dispute_escrow_deal(
         deal_status = metadata.get("deal_status", "active")
         if deal_status == "released":
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Cannot dispute a released deal.")
+        if deal_status == "disputed":
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Escrow deal is already under dispute.")
+        reason = str(reason or "Dispute raised by user").strip()[:500]
 
         metadata["deal_status"] = "disputed"
         metadata["disputed_at"] = datetime.utcnow().isoformat()

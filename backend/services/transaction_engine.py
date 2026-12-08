@@ -140,7 +140,9 @@ class TransactionEngine:
         transaction_type: str,
         amount: Union[float, Decimal],
         agent_id: Optional[int] = None,
-        metadata: Optional[Dict[str, Any]] = None
+        metadata: Optional[Dict[str, Any]] = None,
+        *,
+        defer_commit: bool = False,
     ) -> Transaction:
         """
         The core engine that processes ALL transactions.
@@ -194,7 +196,8 @@ class TransactionEngine:
             await self.ledger_service.create_journal_entry(
                 description=f"{normalized_type} for user {user_id}",
                 ledger_entries_data=ledger_entries,
-                transaction=transaction
+                transaction=transaction,
+                auto_commit=not defer_commit,
             )
 
             # 5. Update Denormalized Wallet Balances (The "State Change")
@@ -237,20 +240,26 @@ class TransactionEngine:
                 ))
             else:
                 _add_success_notification(self.db, transaction)
-            await self.db.commit()
-            await self.db.refresh(transaction)
+            if defer_commit:
+                # Escrow routes hold the deal-row lock and commit the payout,
+                # ledger entries, wallet changes, and deal state together.
+                await self.db.flush()
+            else:
+                await self.db.commit()
+                await self.db.refresh(transaction)
             if airtime_outbox_id:
                 from backend.services.manual_airtime import schedule_manual_airtime_email
 
                 schedule_manual_airtime_email(airtime_outbox_id)
-            try:
-                await self._run_post_commit_hooks(transaction, metadata)
-            except Exception as hook_error:
-                logger.warning(
-                    "Post-commit transaction hook failed for transaction_id=%s (error_type=%s)",
-                    transaction.id,
-                    type(hook_error).__name__,
-                )
+            if not defer_commit:
+                try:
+                    await self._run_post_commit_hooks(transaction, metadata)
+                except Exception as hook_error:
+                    logger.warning(
+                        "Post-commit transaction hook failed for transaction_id=%s (error_type=%s)",
+                        transaction.id,
+                        type(hook_error).__name__,
+                    )
 
             return transaction
 
@@ -360,6 +369,17 @@ class TransactionEngine:
             await self.db.rollback()
             logger.error(f"Transaction confirmation failed: {str(e)}")
             raise e
+
+    async def run_post_commit_hooks(self, transaction: Transaction, metadata: Optional[Dict[str, Any]] = None) -> None:
+        """Run follow-up work without making a committed transaction appear failed."""
+        try:
+            await self._run_post_commit_hooks(transaction, metadata)
+        except Exception as hook_error:
+            logger.warning(
+                "Post-commit transaction hook failed for transaction_id=%s (error_type=%s)",
+                transaction.id,
+                type(hook_error).__name__,
+            )
 
     async def _run_post_commit_hooks(self, transaction: Transaction, metadata: Optional[Dict[str, Any]] = None) -> None:
         metadata = metadata or {}
@@ -648,17 +668,21 @@ class TransactionEngine:
                 raise ValueError("Recipient registered number does not match recipient account.")
 
         biometric_threshold = _money(metadata.get("biometric_threshold", 2500.0))
-        # Investment endpoints verify the transaction PIN against the user record
-        # before entering the engine. That server-side PIN check is the supported
-        # high-value confirmation for the app, which does not use biometrics.
-        investment_pin_verified = (
-            tx_type in {TransactionType.INVESTMENT_CREATE, TransactionType.INVESTMENT_PAYOUT}
+        # Escrow and investment routes verify the transaction PIN against the
+        # user record before entering the engine. The app does not use biometrics.
+        server_pin_verified = (
+            tx_type in {
+                TransactionType.ESCROW_CREATE,
+                TransactionType.ESCROW_RELEASE,
+                TransactionType.INVESTMENT_CREATE,
+                TransactionType.INVESTMENT_PAYOUT,
+            }
             and bool(metadata.get("pin_verified", False))
         )
         if (
             amount >= biometric_threshold
             and not metadata.get("biometric_verified", False)
-            and not investment_pin_verified
+            and not server_pin_verified
         ):
             raise ValueError("Additional verification is required for this high-value transaction.")
 

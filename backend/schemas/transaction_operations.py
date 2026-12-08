@@ -35,12 +35,17 @@ class DataPurchaseRequest(TransactionSecurityContext):
 class EscrowCreateRequest(TransactionSecurityContext):
     amount: float = Field(..., gt=0)
     recipient_wallet_id: str = Field(..., min_length=10, max_length=15)
+    # Escrow debits are verified against the user's stored PIN on the server.
+    # SecretStr prevents accidental representation/logging of the submitted PIN.
+    pin: SecretStr
     fee: float = Field(default=0.0, ge=0)
     description: Optional[str] = None
 
 
 class EscrowReleaseRequest(TransactionSecurityContext):
-    amount: float = Field(..., gt=0)
+    # The server derives the amount and recipient from the locked escrow deal.
+    amount: Optional[float] = Field(default=None, gt=0)
+    pin: SecretStr
     escrow_deal_id: Optional[int] = Field(default=None, gt=0)
     recipient_user_id: Optional[int] = Field(default=None, gt=0)
     fee: float = Field(default=0.0, ge=0)
@@ -122,3 +127,4 @@ class CardSpendRequest(TransactionSecurityContext):
     fx_margin: float = Field(default=0.0, ge=0)
     use_card_balance: bool = False
     extra_metadata: Optional[Dict[str, Any]] = None
+

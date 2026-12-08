@@ -156,6 +156,14 @@ KV = """
                             hint_text: "Deal note or delivery summary"
                             mode: "rectangle"
 
+                        MDTextField:
+                            id: escrow_create_pin
+                            hint_text: "4-digit transaction PIN"
+                            mode: "rectangle"
+                            password: True
+                            input_filter: "int"
+                            max_text_length: 4
+
                         MDFillRoundFlatIconButton:
                             text: "Create Escrow Deal"
                             icon: "shield-lock-outline"
@@ -189,6 +197,14 @@ KV = """
                             hint_text: "Deal ID to release"
                             mode: "rectangle"
                             input_filter: "int"
+
+                        MDTextField:
+                            id: escrow_release_pin
+                            hint_text: "4-digit transaction PIN"
+                            mode: "rectangle"
+                            password: True
+                            input_filter: "int"
+                            max_text_length: 4
 
                         MDGridLayout:
                             cols: 1 if root.compact_mode else 2
@@ -253,6 +269,12 @@ class EscrowScreen(ActionScreen):
         if not str(self.feedback_text or "").strip():
             self._set_feedback(DEFAULT_ESCROW_FEEDBACK, "info")
         Clock.schedule_once(lambda _dt: self.load_deals(notify_popup=False), 0)
+
+    def on_leave(self, *_args):
+        for field_name in ("escrow_create_pin", "escrow_release_pin"):
+            field = self.ids.get(field_name)
+            if field is not None:
+                field.text = ""
 
     @staticmethod
     def _parse_float(raw: str) -> float:
@@ -328,6 +350,10 @@ class EscrowScreen(ActionScreen):
         normalized = message.lower()
         if "please sign in to continue" in normalized:
             return "Please sign in before creating or managing escrow deals."
+        if "pin verification is temporarily locked" in normalized:
+            return "Too many incorrect PIN attempts. Please wait a few minutes before trying again."
+        if "transaction pin was not accepted" in normalized or "4-digit transaction pin" in normalized:
+            return "That transaction PIN was not accepted. Check it and try again."
         if "recipient_wallet_id" in normalized and "required" in normalized:
             return "Recipient MoMo number is required."
         if "recipient_wallet_id" in normalized and "valid 10-digit registered number" in normalized:
@@ -344,6 +370,8 @@ class EscrowScreen(ActionScreen):
             return "Insufficient balance. You need the deal amount plus the fixed GHS 5.00 creation fee."
         if "deal already released" in normalized:
             return "This escrow deal was already released."
+        if "already under dispute" in normalized:
+            return "This escrow deal is already under dispute. Our support team can help you with the next step."
         if "under dispute" in normalized:
             return "This escrow deal is under dispute and cannot be released right now."
         if "deal not found" in normalized:
@@ -382,9 +410,9 @@ class EscrowScreen(ActionScreen):
         latest_amount = safe_float(latest.get("amount"))
         latest_date = self._format_date_label(latest.get("created_at"))
 
-        self.latest_deal_title = f"Latest #{latest_id if latest_id > 0 else '-'} · {latest_status}"
-        self.latest_deal_subtitle = f"{self._format_money(latest_amount)} · {latest_date}"
-        self.escrow_summary = f"{len(deals)} deal(s) · {self._format_money(held_total)} protected"
+        self.latest_deal_title = f"Latest #{latest_id if latest_id > 0 else '-'} Â· {latest_status}"
+        self.latest_deal_subtitle = f"{self._format_money(latest_amount)} Â· {latest_date}"
+        self.escrow_summary = f"{len(deals)} deal(s) Â· {self._format_money(held_total)} protected"
         if latest_id > 0:
             self.ids.release_deal_id.text = str(latest_id)
 
@@ -392,6 +420,7 @@ class EscrowScreen(ActionScreen):
         recipient_wallet_id = normalize_ghana_number(self.ids.recipient_wallet_id.text.strip())
         amount = self._parse_float(self.ids.escrow_amount.text)
         description = str(self.ids.escrow_description.text or "").strip()
+        pin = str(self.ids.escrow_create_pin.text or "").strip()
 
         if not recipient_wallet_id or len(recipient_wallet_id) != 10 or not recipient_wallet_id.isdigit():
             self._set_feedback("Enter a valid 10-digit verified Ghana MoMo number.", "error")
@@ -400,6 +429,10 @@ class EscrowScreen(ActionScreen):
         if amount < MIN_ESCROW_DEAL_GHS:
             self._set_feedback("Enter an escrow amount of at least GHS 20.00.", "error")
             self._show_popup("Invalid Amount", f"Minimum escrow deal amount is {self._format_money(MIN_ESCROW_DEAL_GHS)}.")
+            return
+        if len(pin) != 4 or not pin.isdigit():
+            self._set_feedback("Enter your 4-digit transaction PIN to protect this deal.", "error")
+            self._show_popup("PIN Required", "Enter your 4-digit transaction PIN to create an escrow deal.")
             return
 
         create_fee = ESCROW_CREATE_FEE_GHS
@@ -414,18 +447,21 @@ class EscrowScreen(ActionScreen):
             "info",
         )
 
-        return self._request_escrow_async(
+        started = self._request_escrow_async(
             "POST",
             "/transactions/escrow/create",
             payload={
                 "recipient_wallet_id": recipient_wallet_id,
                 "amount": amount,
                 "description": description or None,
+                "pin": pin,
             },
             on_complete=lambda result: self._finish_create_escrow(
                 result, amount, create_fee, receiver_net
             ),
         )
+        self.ids.escrow_create_pin.text = ""
+        return started
 
     def _finish_create_escrow(self, result, amount, create_fee, receiver_net):
         ok, payload = result
@@ -479,17 +515,25 @@ class EscrowScreen(ActionScreen):
 
     def release_escrow(self):
         deal_id = self._parse_int(self.ids.release_deal_id.text)
+        pin = str(self.ids.escrow_release_pin.text or "").strip()
         if deal_id <= 0:
             self._set_feedback("Enter a valid escrow deal ID before release.", "error")
             self._show_popup("Invalid Deal ID", "Please enter a valid escrow deal ID before releasing funds.")
             return
+        if len(pin) != 4 or not pin.isdigit():
+            self._set_feedback("Enter your 4-digit transaction PIN to release funds.", "error")
+            self._show_popup("PIN Required", "Enter your 4-digit transaction PIN to confirm this release.")
+            return
 
         self._set_feedback("Releasing escrow funds...", "info")
-        return self._request_escrow_async(
+        started = self._request_escrow_async(
             "POST",
             f"/transactions/escrow/{deal_id}/release",
+            payload={"pin": pin},
             on_complete=lambda result: self._finish_release_escrow(result, deal_id),
         )
+        self.ids.escrow_release_pin.text = ""
+        return started
 
     def _finish_release_escrow(self, result, deal_id):
         ok, payload = result
@@ -517,3 +561,4 @@ class EscrowScreen(ActionScreen):
 
 
 Builder.load_string(KV)
+
