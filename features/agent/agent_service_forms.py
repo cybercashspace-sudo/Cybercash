@@ -365,6 +365,128 @@ Builder.load_string(r"""
             active_color: app.gold
             inactive_color: app.ui_text_secondary
 
+
+<AgentCashDepositScreen>:
+    MDBoxLayout:
+        orientation: "vertical"
+        md_bg_color: app.ui_background
+        MDBoxLayout:
+            size_hint_y: None
+            height: dp(58)
+            padding: [dp(12), dp(4), dp(16), dp(4)]
+            spacing: dp(10)
+            MDIconButton:
+                icon: "arrow-left"
+                theme_text_color: "Custom"
+                text_color: app.gold
+                on_release: root.go_back()
+            MDLabel:
+                text: "Agent Deposit"
+                font_style: "Title"
+                bold: True
+                theme_text_color: "Custom"
+                text_color: app.gold
+        PullRefreshScrollView:
+            root_layout: root
+            refresh_callback: root.pull_to_refresh
+            spinner_color: app.gold
+            circle_color: app.ui_background
+            do_scroll_x: False
+            bar_width: 0
+            MDBoxLayout:
+                orientation: "vertical"
+                size_hint_y: None
+                height: self.minimum_height
+                padding: [dp(18), dp(8), dp(18), dp(22)]
+                spacing: dp(11)
+                MDCard:
+                    size_hint_y: None
+                    adaptive_height: True
+                    radius: [dp(16)]
+                    md_bg_color: app.ui_surface
+                    elevation: 0
+                    padding: dp(14)
+                    MDLabel:
+                        text: root.status_text
+                        theme_text_color: "Custom"
+                        text_color: app.ui_text_primary
+                        adaptive_height: True
+                        text_size: self.width, None
+                MDLabel:
+                    text: "Customer wallet"
+                    theme_text_color: "Custom"
+                    text_color: app.gold
+                    bold: True
+                    adaptive_height: True
+                MDTextField:
+                    id: deposit_phone
+                    hint_text: "Registered phone number"
+                    helper_text: "Use the number linked to the customer wallet"
+                    helper_text_mode: "on_focus"
+                    mode: "rectangle"
+                    multiline: False
+                    input_filter: "int"
+                    disabled: root.submitting
+                MDTextField:
+                    id: deposit_amount
+                    hint_text: "Deposit amount (GHS)"
+                    helper_text: "A 5% fee is deducted from the amount"
+                    helper_text_mode: "on_focus"
+                    mode: "rectangle"
+                    multiline: False
+                    input_filter: "float"
+                    disabled: root.submitting
+                    on_text: root.update_summary()
+                MDCard:
+                    size_hint_y: None
+                    adaptive_height: True
+                    radius: [dp(16)]
+                    md_bg_color: app.ui_surface
+                    elevation: 0
+                    padding: dp(14)
+                    MDBoxLayout:
+                        orientation: "vertical"
+                        adaptive_height: True
+                        spacing: dp(5)
+                        MDLabel:
+                            text: "Estimated customer credit"
+                            theme_text_color: "Secondary"
+                            adaptive_height: True
+                        MDLabel:
+                            text: root.net_text
+                            theme_text_color: "Custom"
+                            text_color: app.gold
+                            font_style: "Title"
+                            bold: True
+                            adaptive_height: True
+                        MDLabel:
+                            text: root.breakdown_text
+                            theme_text_color: "Secondary"
+                            font_size: "12sp"
+                            adaptive_height: True
+                            text_size: self.width, None
+                MDLabel:
+                    text: "The customer receives the net credit after the fee. The backend confirms the final wallet update."
+                    theme_text_color: "Secondary"
+                    font_size: "12sp"
+                    adaptive_height: True
+                    text_size: self.width, None
+                MDRaisedButton:
+                    text: "Please wait..." if root.submitting else "Confirm deposit"
+                    size_hint_y: None
+                    height: dp(52)
+                    disabled: root.submitting
+                    on_release: root.submit_deposit()
+        BottomNavBar:
+            nav_variant: "agent"
+            active_target: "agent"
+            layout_scale: 1
+            text_scale: 1
+            icon_scale: 1
+            bar_color: app.ui_surface
+            active_color: app.gold
+            inactive_color: app.ui_text_secondary
+
 """)
 
 
@@ -838,4 +960,105 @@ class AgentCashWithdrawalScreen(_AgentServiceScreen):
         parent = getattr(super(), "on_leave", None)
         if callable(parent):
             return parent(*_args)
+
+
+class AgentCashDepositScreen(_AgentServiceScreen):
+    submitting = BooleanProperty(False)
+    status_text = StringProperty("Enter the registered customer number and deposit amount.")
+    net_text = StringProperty("GHS 0.00")
+    breakdown_text = StringProperty("Deposit GHS 0.00  ·  Fee GHS 0.00")
+
+    def on_pre_enter(self, *_args):
+        self.submitting = False
+        self.status_text = "Enter the registered customer number and deposit amount."
+        self.update_summary()
+
+    def pull_to_refresh(self):
+        owner = self._owner()
+        if owner:
+            try:
+                owner.load_transactions()
+            except Exception:
+                pass
+        self.update_summary()
+        return True
+
+    def update_summary(self, *_args):
+        try:
+            amount = float(str(self.ids.deposit_amount.text or "").replace(",", "").strip())
+            if amount < 0:
+                amount = 0
+        except (TypeError, ValueError):
+            amount = 0
+        fee = round(amount * 0.05, 2)
+        net = round(amount - fee, 2)
+        self.net_text = f"GHS {net:,.2f}"
+        self.breakdown_text = f"Deposit GHS {amount:,.2f}  ·  Fee GHS {fee:,.2f}"
+
+    def submit_deposit(self):
+        if self.submitting:
+            return
+        owner = self._owner()
+        if not self._token_ok():
+            return self._show("Sign in required", "Please sign in before funding a customer wallet.")
+        if owner and getattr(owner, "_cash_deposit_request_in_flight", False):
+            return self._show("Deposit in progress", "Please wait for the current wallet deposit to finish.")
+        phone = normalize_ghana_number(self.ids.deposit_phone.text)
+        if not phone or len(phone) != 10 or not phone.isdigit():
+            return self._show("Check phone number", "Enter the registered 10-digit Ghana phone number linked to the wallet.")
+        try:
+            amount = round(float(str(self.ids.deposit_amount.text or "").replace(",", "").strip()), 2)
+        except (TypeError, ValueError):
+            amount = 0
+        if amount <= 0:
+            return self._show("Check amount", "Enter a valid deposit amount greater than zero.")
+        fee = round(amount * 0.05, 2)
+        net = round(amount - fee, 2)
+        if net <= 0:
+            return self._show("Check amount", "The deposit amount is too small after the fee.")
+        if owner is None or not callable(getattr(owner, "_post_agent_action", None)):
+            return self._show("Service unavailable", "Wallet deposits are unavailable right now. Please go back and try again.")
+
+        payload = {
+            "customer_phone": phone,
+            "amount": amount,
+            "currency": "GHS",
+            "topup_fee_rate": 0.05,
+        }
+        # Reuse the same idempotency key only for a retry of the same request.
+        request_signature = (phone, amount, "GHS")
+        if getattr(owner, "_cash_deposit_request_signature", None) != request_signature:
+            owner._cash_deposit_request_signature = request_signature
+            owner._cash_deposit_request_key = uuid.uuid4().hex
+        request_key = owner._cash_deposit_request_key
+        self.submitting = True
+        self.status_text = "Submitting deposit securely..."
+        owner._cash_deposit_request_in_flight = True
+
+        def completed(ok, _message):
+            self.submitting = False
+            owner._cash_deposit_request_in_flight = False
+            if ok:
+                owner._cash_deposit_request_signature = None
+                owner._cash_deposit_request_key = None
+            self.status_text = "Deposit completed successfully." if ok else "Deposit was not confirmed. Review the message before retrying."
+
+        owner._post_agent_action(
+            "/agent-transactions/cash-deposit",
+            payload=payload,
+            success_message=f"User funded successfully. Net credit: GHS {net:.2f}. Fee: GHS {fee:.2f}.",
+            request_key=request_key,
+            timeout_seconds=20,
+            on_complete=completed,
+        )
+
+    def on_leave(self, *_args):
+        for key in ("deposit_phone", "deposit_amount"):
+            field = self.ids.get(key)
+            if field:
+                field.text = ""
+        parent = getattr(super(), "on_leave", None)
+        if callable(parent):
+            return parent(*_args)
+
 
