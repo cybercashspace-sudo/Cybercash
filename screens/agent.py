@@ -880,6 +880,7 @@ class AgentScreen(ResponsiveScreen):
         *,
         action_tag: str | None = None,
         timeout_seconds: int = 12,
+        on_complete: Callable[[bool, str], None] | None = None,
     ) -> None:
         app = MDApp.get_running_app()
         token = str(getattr(app, "access_token", "") or "").strip()
@@ -919,9 +920,15 @@ class AgentScreen(ResponsiveScreen):
                 else:
                     message = sanitize_backend_message(exc, fallback="Request failed. Please try again.")
 
-            Clock.schedule_once(
-                lambda _dt: self._handle_action_result(ok, message, action_tag=action_tag)
-            )
+            def _finish(_dt):
+                self._handle_action_result(ok, message, action_tag=action_tag)
+                if callable(on_complete):
+                    try:
+                        on_complete(ok, message)
+                    except Exception:
+                        pass
+
+            Clock.schedule_once(_finish)
 
         threading.Thread(target=_worker, daemon=True).start()
 
@@ -2153,268 +2160,14 @@ class AgentScreen(ResponsiveScreen):
         navigate(manager, "data_bundle", fallback="agent", transition_style="fade")
 
     def open_cash_withdraw_dialog(self) -> None:
-        content = MDBoxLayout(orientation="vertical", spacing=dp(10), size_hint_y=None)
-        content.bind(minimum_height=content.setter("height"))
-
-        def _format_money(value: float) -> str:
-            return f"GHS {value:,.2f}"
-
-        def _parse_amount(raw: str | None) -> float:
-            try:
-                value = float(str(raw or "").replace(",", "").strip())
-            except Exception:
-                return 0.0
-            return value if value > 0 else 0.0
-
-        def _make_card(title: str, lines: list[str], *, bg_color: list[float], line_color: list[float]) -> MDCard:
-            card = MDCard(
-                radius=[dp(18)],
-                md_bg_color=bg_color,
-                line_color=line_color,
-                elevation=0,
-                adaptive_height=True,
-                padding=[dp(12)] * 4,
-            )
-            body = MDBoxLayout(orientation="vertical", spacing=dp(5), adaptive_height=True)
-            body.add_widget(
-                MDLabel(
-                    text=title,
-                    theme_text_color="Custom",
-                    text_color=[0.95, 0.95, 0.92, 1],
-                    font_size="13sp",
-                    bold=True,
-                    adaptive_height=True,
-                )
-            )
-            for line in lines:
-                body.add_widget(
-                    MDLabel(
-                        text=line,
-                        theme_text_color="Custom",
-                        text_color=[0.72, 0.74, 0.78, 1],
-                        font_size="11sp",
-                        adaptive_height=True,
-                    )
-                )
-            card.add_widget(body)
-            return card
-
-        content.add_widget(
-            MDLabel(
-                text="Cash Withdrawal",
-                theme_text_color="Custom",
-                text_color=[0.94, 0.79, 0.46, 1],
-                font_size="17sp",
-                bold=True,
-                adaptive_height=True,
-            )
-        )
-        content.add_widget(
-            MDLabel(
-                text="Withdraw cash for a registered customer with clean debit details.",
-                theme_text_color="Custom",
-                text_color=[0.72, 0.74, 0.78, 1],
-                font_size="11.5sp",
-                adaptive_height=True,
-            )
-        )
-
-        content.add_widget(
-            _make_card(
-                "How it works",
-                [
-                    "1. Enter the registered phone number.",
-                    "2. Enter the cash-out amount in GHS.",
-                    "3. The wallet is debited and the payout is processed.",
-                ],
-                bg_color=[0.10, 0.16, 0.14, 0.92],
-                line_color=[0.53, 0.41, 0.23, 0.34],
-            )
-        )
-
-        form_card = MDCard(
-            radius=[dp(18)],
-            md_bg_color=[0.09, 0.10, 0.12, 0.94],
-            line_color=[0.53, 0.41, 0.23, 0.22],
-            elevation=0,
-            adaptive_height=True,
-            padding=[dp(12)] * 4,
-        )
-        form_body = MDBoxLayout(orientation="vertical", spacing=dp(8), adaptive_height=True)
-        form_body.add_widget(
-            MDLabel(
-                text="Payout details",
-                theme_text_color="Custom",
-                text_color=[0.95, 0.95, 0.92, 1],
-                font_size="13sp",
-                bold=True,
-                adaptive_height=True,
-            )
-        )
-        form_body.add_widget(
-            MDLabel(
-                text=f"A {WITHDRAWAL_FEE_RATE * 100:.0f}% withdrawal fee is added automatically and charged to the wallet.",
-                theme_text_color="Custom",
-                text_color=[0.72, 0.74, 0.78, 1],
-                font_size="11sp",
-                adaptive_height=True,
-            )
-        )
-        form_body.add_widget(
-            MDLabel(
-                text="Registered phone number",
-                theme_text_color="Custom",
-                text_color=[0.95, 0.95, 0.92, 1],
-                font_size="12sp",
-                adaptive_height=True,
-            )
-        )
-        customer_phone_field = MDTextField(
-            hint_text="0241234567",
-            helper_text="Use the phone number linked to the customer wallet.",
-            helper_text_mode="on_focus",
-            mode="rectangle",
-        )
-        form_body.add_widget(customer_phone_field)
-        form_body.add_widget(
-            MDLabel(
-                text="Cash-out amount (GHS)",
-                theme_text_color="Custom",
-                text_color=[0.95, 0.95, 0.92, 1],
-                font_size="12sp",
-                adaptive_height=True,
-            )
-        )
-        amount_field = MDTextField(
-            hint_text="Amount in GHS",
-            helper_text=f"A {WITHDRAWAL_FEE_RATE * 100:.0f}% fee is added automatically.",
-            helper_text_mode="on_focus",
-            mode="rectangle",
-            input_filter="float",
-        )
-        form_body.add_widget(amount_field)
-        form_body.add_widget(
-            MDLabel(
-                text=f"Fee rate: {WITHDRAWAL_FEE_RATE * 100:.0f}% | Customer receives the cash-out amount shown in the summary.",
-                theme_text_color="Custom",
-                text_color=[0.72, 0.74, 0.78, 1],
-                font_size="10.5sp",
-                adaptive_height=True,
-            )
-        )
-        form_card.add_widget(form_body)
-        content.add_widget(form_card)
-
-        summary_card = MDCard(
-            radius=[dp(18)],
-            md_bg_color=[0.16, 0.14, 0.10, 0.92],
-            line_color=[0.93, 0.77, 0.39, 0.28],
-            elevation=0,
-            adaptive_height=True,
-            padding=[dp(12)] * 4,
-        )
-        summary_body = MDBoxLayout(orientation="vertical", spacing=dp(5), adaptive_height=True)
-        summary_body.add_widget(
-            MDLabel(
-                text="Estimated wallet debit",
-                theme_text_color="Custom",
-                text_color=[0.72, 0.74, 0.78, 1],
-                font_size="11.5sp",
-                adaptive_height=True,
-            )
-        )
-        debit_label = MDLabel(
-            text=_format_money(0.0),
-            theme_text_color="Custom",
-            text_color=[0.94, 0.79, 0.46, 1],
-            font_size="18sp",
-            bold=True,
-            adaptive_height=True,
-        )
-        summary_body.add_widget(debit_label)
-        detail_label = MDLabel(
-            text=f"Cash-out amount: {_format_money(0.0)} | Fee: {_format_money(0.0)}",
-            theme_text_color="Custom",
-            text_color=[0.86, 0.88, 0.91, 1],
-            font_size="11sp",
-            adaptive_height=True,
-        )
-        summary_body.add_widget(detail_label)
-        summary_note = MDLabel(
-            text="Enter an amount to preview the total debit.",
-            theme_text_color="Custom",
-            text_color=[0.72, 0.74, 0.78, 1],
-            font_size="10.5sp",
-            adaptive_height=True,
-        )
-        summary_body.add_widget(summary_note)
-        summary_card.add_widget(summary_body)
-        content.add_widget(summary_card)
-
-        action_button = MDFillRoundFlatIconButton(
-            text="Confirm Withdrawal",
-            icon="cash-fast",
-            md_bg_color=[0.93, 0.77, 0.39, 1],
-            text_color=[0.07, 0.08, 0.10, 1],
-            size_hint_y=None,
-            height=dp(48),
-        )
-
-        def _refresh_summary(*_args) -> None:
-            amount = _parse_amount(amount_field.text)
-            fee = round(amount * WITHDRAWAL_FEE_RATE, 2)
-            total_debit = round(amount + fee, 2)
-            debit_label.text = _format_money(total_debit)
-            detail_label.text = f"Cash-out amount: {_format_money(amount)} | Fee: {_format_money(fee)}"
-            summary_note.text = (
-                "The customer receives the cash-out amount; the wallet is debited with the fee included."
-                if amount > 0
-                else "Enter an amount to preview the total debit."
-            )
-
-        def _submit(*_args):
-            customer_phone = normalize_ghana_number(customer_phone_field.text)
-            if not customer_phone or len(customer_phone) != 10 or not customer_phone.isdigit():
-                show_message_dialog(
-                    self,
-                    title="Invalid Phone",
-                    message="Enter the registered phone number linked to the wallet.",
-                )
-                return
-
-            amount = _parse_amount(amount_field.text)
-            if amount <= 0:
-                show_message_dialog(self, title="Invalid Amount", message="Enter a valid withdrawal amount.")
-                return
-
-            fee = round(amount * WITHDRAWAL_FEE_RATE, 2)
-            total_debit = round(amount + fee, 2)
-
-            self._close_action_dialog()
-            self._post_agent_action(
-                "/agent-transactions/cash-withdrawal",
-                payload={
-                    "customer_phone": customer_phone,
-                    "amount": amount,
-                    "currency": "GHS",
-                },
-                success_message=(
-                    f"Cash withdrawal submitted successfully. Fee: GHS {fee:.2f}. Total debit: GHS {total_debit:.2f}."
-                ),
-            )
-
-        amount_field.bind(text=_refresh_summary)
-        _refresh_summary()
-        action_button.bind(on_release=_submit)
-        content.add_widget(action_button)
-
-        self._action_popup = show_custom_dialog(
-            self,
-            title="Cash Withdrawal",
-            content_cls=content,
-            close_label="Close",
-            auto_dismiss=True,
-        )
+        if getattr(self, "_cash_withdrawal_request_in_flight", False):
+            show_message_dialog(self, title="Withdrawal in progress", message="Please wait for the current cash withdrawal to finish.", close_label="Close")
+            return
+        app = MDApp.get_running_app()
+        if not str(getattr(app, "access_token", "") or "").strip():
+            show_message_dialog(self, title="Sign In Required", message="Please sign in before processing a cash withdrawal.", close_label="Close")
+            return
+        self._open_agent_fullscreen("agent_cash_withdrawal")
 
     def go_back(self):
         return navigate_back(self)

@@ -120,6 +120,7 @@ SCREEN_SPECS = {
     "agent": ("screens.agent", "AgentScreen"),
     "agent_afa_registration": ("features.agent.agent_service_forms", "AgentAfaRegistrationScreen"),
     "agent_results_checker": ("features.agent.agent_service_forms", "AgentResultsCheckerScreen"),
+    "agent_cash_withdrawal": ("features.agent.agent_service_forms", "AgentCashWithdrawalScreen"),
     "airtime_2_cash": ("screens.airtime_cash", "AirtimeCashScreen"),
     "loans": ("screens.loans", "LoanScreen"),
     "investments": ("screens.investments", "InvestmentScreen"),
