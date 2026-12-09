@@ -30,3 +30,4 @@ from .airtime_order_email_outbox import AirtimeOrderEmailOutbox
 from .bill_order_email_outbox import BillOrderEmailOutbox
 from .transaction_email_outbox import TransactionEmailOutbox
 from .crypto_transaction_email_outbox import CryptoTransactionEmailOutbox
+from .checker_order import AgentCheckerOrder

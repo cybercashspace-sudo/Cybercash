@@ -743,6 +743,8 @@ class AgentScreen(ResponsiveScreen):
         self._airtime_order_request_key = None
         self._afa_registration_in_flight = False
         self._afa_request_uncertain = False
+        self._checker_request_in_flight = False
+        self._checker_pending_order = None
 
     @staticmethod
     def _resolve_avatar_source() -> str:
@@ -884,6 +886,8 @@ class AgentScreen(ResponsiveScreen):
         if not token:
             if action_tag == "afa":
                 self._afa_registration_in_flight = False
+            if action_tag == "checker":
+                self._checker_request_in_flight = False
             show_message_dialog(self, title="Sign In Required", message="Please sign in first.")
             return
 
@@ -910,6 +914,8 @@ class AgentScreen(ResponsiveScreen):
                 ok = False
                 if action_tag == "afa":
                     message = "We couldn't confirm whether iData accepted this registration. Do not submit it again yet; contact support."
+                elif action_tag == "checker":
+                    message = "We couldn't confirm this checker purchase. Reopen Results Checker and retry; the same reference prevents a second charge."
                 else:
                     message = sanitize_backend_message(exc, fallback="Request failed. Please try again.")
 
@@ -925,14 +931,27 @@ class AgentScreen(ResponsiveScreen):
                 not ok and "do not submit it again" in str(message or "").lower()
             )
             self._afa_registration_in_flight = self._afa_request_uncertain
-        self.status_text = message if message else self.status_text
+        if action_tag == "checker":
+            self._checker_request_in_flight = False
+            if ok:
+                # Checker PINs are redemption credentials. Keep them only in the
+                # success dialog; never copy them into the dashboard status text.
+                self._checker_pending_order = None
+                self.status_text = "Results checker purchase completed."
+            elif "out of stock" in str(message or "").lower() or "no checker was purchased" in str(message or "").lower():
+                self._checker_pending_order = None
+                self.status_text = "Results checker is unavailable."
+            else:
+                self.status_text = "Results checker request needs attention."
+        elif message:
+            self.status_text = message
         show_message_dialog(
             self,
-            title="Success" if ok else "Action Failed",
+            title="Purchase complete" if ok and action_tag == "checker" else ("Success" if ok else "Action Failed"),
             message=message,
             close_label="Close",
         )
-        if ok:
+        if ok and action_tag != "checker":
             if message.startswith("Airtime order submitted."):
                 self._airtime_order_request_key = None
             self.load_transactions()
@@ -1055,7 +1074,7 @@ class AgentScreen(ResponsiveScreen):
         )
         menu_content.add_widget(
             MDLabel(
-                text="Top up wallets, manage data bundles, withdraw cash, recover items, refresh balances, or view activity.",
+                text="Top up wallets, sell airtime or data, withdraw cash, manage API access, register AFA, or buy results checkers.",
                 adaptive_height=True,
                 font_style="Body",
                 font_name=FONT_REGULAR,
@@ -1203,13 +1222,13 @@ class AgentScreen(ResponsiveScreen):
             self.open_afa_registration_dialog,
         )
         add_action_card(
-            "History",
-            "View all",
-            "format-list-bulleted",
+            "RESULTS CHECKER",
+            "Buy BECE/WASSCE PIN",
+            "school-outline",
             [0.94, 0.79, 0.46, 1],
-            [0.16, 0.14, 0.10, 0.92],
-            [0.53, 0.41, 0.23, 0.40],
-            self.go_to_transactions,
+            [0.10, 0.17, 0.15, 0.92],
+            [0.31, 0.48, 0.41, 0.42],
+            self.open_results_checker_dialog,
         )
 
         menu_content.add_widget(grid)
@@ -2202,6 +2221,348 @@ class AgentScreen(ResponsiveScreen):
             close_label="Close",
             auto_dismiss=True,
         )
+
+    def open_results_checker_dialog(self) -> None:
+        if self._checker_request_in_flight:
+            show_message_dialog(
+                self,
+                title="Purchase in progress",
+                message="Please wait for the current results checker request to finish.",
+                close_label="Close",
+            )
+            return
+
+        app = MDApp.get_running_app()
+        token = str(getattr(app, "access_token", "") or "").strip()
+        if not token:
+            show_message_dialog(self, title="Sign In Required", message="Please sign in first.")
+            return
+
+        pending = self._checker_pending_order
+        selected_exam = (pending or {}).get("exam", "")
+        selected_exam = str(selected_exam or "").lower()
+        phone_initial = str((pending or {}).get("phone") or "")
+
+        content = MDBoxLayout(orientation="vertical", spacing=dp(8), size_hint_y=None)
+        content.bind(minimum_height=content.setter("height"))
+        content.add_widget(
+            MDLabel(
+                text="Buy a BECE or WASSCE results checker. The provider charges its wallet; your PIN and serial appear only after confirmation.",
+                theme_text_color="Custom",
+                text_color=[0.72, 0.74, 0.78, 1],
+                font_size="11.5sp",
+                adaptive_height=True,
+            )
+        )
+        if pending:
+            content.add_widget(
+                MDLabel(
+                    text="A previous order could not be confirmed. Retry the same exam and number; the saved request reference prevents a second charge.",
+                    theme_text_color="Custom",
+                    text_color=[0.95, 0.80, 0.48, 1],
+                    font_size="11sp",
+                    adaptive_height=True,
+                )
+            )
+
+        exam_label = MDLabel(
+            text="Choose exam",
+            theme_text_color="Custom",
+            text_color=[0.94, 0.93, 0.90, 1],
+            font_size="13sp",
+            bold=True,
+            adaptive_height=True,
+        )
+        content.add_widget(exam_label)
+        exam_row = MDBoxLayout(orientation="horizontal", spacing=dp(8), size_hint_y=None, height=dp(46))
+        content.add_widget(exam_row)
+        exam_buttons = {}
+        for exam, label in (("bece", "BECE"), ("wassce", "WASSCE")):
+            button = MDFillRoundFlatIconButton(
+                text=label,
+                icon="school-outline",
+                size_hint=(0.5, None),
+                height=dp(44),
+                md_bg_color=[0.18, 0.22, 0.20, 1],
+                text_color=[0.94, 0.93, 0.90, 1],
+                disabled=bool(pending and selected_exam != exam),
+            )
+            exam_buttons[exam] = button
+            exam_row.add_widget(button)
+
+        info_label = MDLabel(
+            text="Checking live availability...",
+            theme_text_color="Custom",
+            text_color=[0.72, 0.74, 0.78, 1],
+            font_size="11.5sp",
+            adaptive_height=True,
+        )
+        content.add_widget(info_label)
+        phone_field = MDTextField(
+            hint_text="Phone number (optional)",
+            text=phone_initial,
+            mode="rectangle",
+            multiline=False,
+            size_hint_y=None,
+            height=dp(48),
+            disabled=bool(pending),
+        )
+        content.add_widget(phone_field)
+
+        content.add_widget(
+            MDLabel(
+                text="Already purchased? Enter your order number to retrieve your PIN and serial.",
+                theme_text_color="Custom",
+                text_color=[0.72, 0.74, 0.78, 1],
+                font_size="11sp",
+                adaptive_height=True,
+            )
+        )
+        retrieve_field = MDTextField(
+            hint_text="Checker order number",
+            mode="rectangle",
+            multiline=False,
+            size_hint_y=None,
+            height=dp(46),
+            input_filter="int",
+        )
+        content.add_widget(retrieve_field)
+        retrieve_button = MDFillRoundFlatIconButton(
+            text="Retrieve My Checker",
+            icon="key-chain-variant",
+            md_bg_color=[0.16, 0.20, 0.19, 1],
+            text_color=[0.94, 0.93, 0.90, 1],
+            size_hint_y=None,
+            height=dp(44),
+            disabled=True,
+        )
+        content.add_widget(retrieve_button)
+        retrieve_field.bind(text=lambda _field, value: setattr(retrieve_button, "disabled", not bool(value.strip())))
+
+        purchase_button = MDFillRoundFlatIconButton(
+            text="Buy Results Checker",
+            icon="ticket-confirmation-outline",
+            md_bg_color=[0.93, 0.77, 0.39, 1],
+            text_color=[0.07, 0.08, 0.10, 1],
+            size_hint_y=None,
+            height=dp(48),
+            disabled=True,
+        )
+        content.add_widget(purchase_button)
+
+        checker_info = {}
+        selected = {"exam": selected_exam}
+
+        def refresh_selection(*_args):
+            exam = selected["exam"]
+            record = checker_info.get(exam, {})
+            in_stock = bool(record.get("in_stock")) or bool(pending)
+            try:
+                price = float(record.get("price") or 0)
+            except (TypeError, ValueError):
+                price = 0.0
+            if pending:
+                info_label.text = f"Retry the same {exam.upper()} order using its original request reference."
+            elif record:
+                state = f"{exam.upper()} — GHS {price:.2f} · " + ("Available" if in_stock else "Out of stock")
+                website = str(record.get("website") or "")
+                info_label.text = state + (f"\nCheck results at {website}" if website else "")
+            elif checker_info:
+                info_label.text = "Select an exam to see live price and stock."
+            for key, button in exam_buttons.items():
+                button.md_bg_color = (
+                    [0.31, 0.46, 0.36, 1] if key == exam
+                    else [0.18, 0.22, 0.20, 1]
+                )
+                if not pending:
+                    button.disabled = bool(checker_info) and not bool(checker_info.get(key, {}).get("in_stock"))
+            phone_ok = not phone_field.text.strip() or (
+                len(normalize_ghana_number(phone_field.text)) == 10
+                and normalize_ghana_number(phone_field.text).isdigit()
+            )
+            purchase_button.disabled = not ((pending or (record and in_stock)) and phone_ok and not self._checker_request_in_flight)
+
+        def select_exam(exam):
+            if pending:
+                return
+            selected["exam"] = exam
+            refresh_selection()
+
+        for exam, button in exam_buttons.items():
+            button.bind(on_release=lambda _button, value=exam: select_exam(value))
+        phone_field.bind(text=refresh_selection)
+
+        def show_checker_receipt(receipt: dict) -> str:
+            order_id = str(receipt.get("order_id") or "")[:40]
+            exam = str(receipt.get("exam") or selected["exam"]).upper()
+            pin = str(receipt.get("pin") or "")[:64]
+            serial = str(receipt.get("serial") or "")[:64]
+            website = (
+                "https://eresults.waecgh.org/"
+                if exam == "BECE"
+                else "https://ghana.waecdirect.org/"
+            )
+            try:
+                amount = float(receipt.get("amount") or 0)
+            except (TypeError, ValueError):
+                amount = 0.0
+            return (
+                f"{exam} results checker purchased successfully.\n\n"
+                f"PIN: {pin}\nSerial: {serial}\n"
+                f"Results website: {website}\n"
+                f"Order: {order_id}"
+                + (f"\nAmount: GHS {amount:.2f}" if amount > 0 else "")
+            )
+
+        def submit_order(*_args):
+            exam = selected["exam"]
+            record = checker_info.get(exam, {})
+            if not pending and (not record or not record.get("in_stock")):
+                show_message_dialog(
+                    self,
+                    title="Unavailable",
+                    message="This exam checker is out of stock. Please refresh and try again later.",
+                    close_label="Close",
+                )
+                return
+            raw_phone = phone_field.text.strip()
+            phone = normalize_ghana_number(raw_phone) if raw_phone else ""
+            if raw_phone and (len(phone) != 10 or not phone.isdigit()):
+                show_message_dialog(
+                    self,
+                    title="Check phone number",
+                    message="Enter a valid 10-digit Ghana phone number or leave it blank.",
+                    close_label="Close",
+                )
+                return
+
+            if pending:
+                payload = dict(pending)
+            else:
+                payload = {
+                    "exam": exam,
+                    "client_reference": str(uuid.uuid4()),
+                }
+                if phone:
+                    payload["phone"] = phone
+                self._checker_pending_order = dict(payload)
+
+            self._checker_request_in_flight = True
+            purchase_button.disabled = True
+            self._close_action_dialog()
+            self._post_agent_action(
+                "/agent-transactions/checker-order",
+                payload=payload,
+                success_message=show_checker_receipt,
+                action_tag="checker",
+                timeout_seconds=30,
+            )
+
+        purchase_button.bind(on_release=submit_order)
+
+        def retrieve_order(*_args):
+            order_id = retrieve_field.text.strip()
+            if not order_id or not order_id.isdigit():
+                show_message_dialog(self, title="Order number required", message="Enter the order number from your checker receipt.", close_label="Close")
+                return
+            self._checker_request_in_flight = True
+            self._close_action_dialog()
+
+            def worker():
+                try:
+                    response = requests.get(
+                        f"{API_URL}/agent-transactions/checker-order/{order_id}",
+                        headers={"Authorization": f"Bearer {token}"},
+                        timeout=20,
+                    )
+                    data = response.json() if response.content else {}
+                    if response.status_code >= 400:
+                        message = self._extract_detail(data) or "This checker could not be retrieved. Check the order number."
+                        ok = False
+                    else:
+                        message = show_checker_receipt(data if isinstance(data, dict) else {})
+                        ok = True
+                except Exception:
+                    message = "Could not retrieve this checker right now. Please try again shortly."
+                    ok = False
+                Clock.schedule_once(
+                    lambda _dt: self._handle_action_result(ok, message, action_tag="checker")
+                )
+
+            threading.Thread(target=worker, daemon=True).start()
+
+        retrieve_button.bind(on_release=retrieve_order)
+
+        dialog = show_custom_dialog(
+            self,
+            title="Results Checker",
+            content_cls=content,
+            close_label="Close",
+            auto_dismiss=True,
+        )
+        dialog.bind(on_dismiss=lambda *_args: setattr(self, "_action_popup", None))
+        self._action_popup = dialog
+
+        def load_checker_info():
+            try:
+                response = requests.get(
+                    f"{API_URL}/agent-transactions/checker-info",
+                    headers={"Authorization": f"Bearer {token}"},
+                    timeout=12,
+                )
+                data = response.json() if response.content else {}
+                if response.status_code >= 400 or not isinstance(data, dict):
+                    raise ValueError("unavailable")
+                exams = data.get("exams")
+                if not isinstance(exams, list):
+                    raise ValueError("unavailable")
+                safe_info = {}
+                for item in exams:
+                    if not isinstance(item, dict):
+                        continue
+                    key = str(item.get("exam") or "").strip().lower()
+                    if key not in {"bece", "wassce"}:
+                        continue
+                    stock_value = item.get("in_stock")
+                    in_stock = stock_value is True or str(stock_value or "").strip().lower() in {"1", "true", "yes", "available"}
+                    safe_info[key] = {
+                        "price": item.get("price"),
+                        "in_stock": in_stock,
+                        "website": (
+                            "https://eresults.waecgh.org/"
+                            if key == "bece"
+                            else "https://ghana.waecdirect.org/"
+                        ),
+                    }
+                Clock.schedule_once(lambda _dt: apply_checker_info(safe_info))
+            except Exception:
+                Clock.schedule_once(lambda _dt: fail_checker_info())
+
+        def apply_checker_info(info):
+            if getattr(self, "_action_popup", None) is not dialog:
+                return
+            checker_info.update(info)
+            if not info:
+                info_label.text = "Live prices and stock are unavailable. Please try again shortly."
+            elif selected["exam"] not in info:
+                if pending:
+                    selected_exam_key = pending.get("exam", "")
+                    checker_info[selected_exam_key] = {"price": 0, "in_stock": False}
+                    selected["exam"] = selected_exam_key
+                else:
+                    selected["exam"] = next(iter(info))
+            refresh_selection()
+
+        def fail_checker_info():
+            if getattr(self, "_action_popup", None) is dialog:
+                checker_info.clear()
+                info_label.text = (
+                    "Live availability is unavailable. You can safely retry the same pending order."
+                    if pending else "Could not load live availability. Close and retry when connected."
+                )
+                purchase_button.disabled = not bool(pending)
+
+        threading.Thread(target=load_checker_info, daemon=True).start()
 
     def open_data_bundle_dialog(self) -> None:
         app = MDApp.get_running_app()

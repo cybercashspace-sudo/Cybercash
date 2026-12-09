@@ -24,6 +24,9 @@ _PROVIDER_ERROR_CODES = {
     "duplicate_order",
     "request_in_progress",
     "api_paused",
+    "invalid_exam",
+    "invalid_phone",
+    "out_of_stock",
 }
 
 
@@ -273,6 +276,168 @@ class IDataService:
             "type": "AFA",
             "full_name": payload["full_name"],
             "phone_number": payload["phone_number"],
+        }
+
+    @staticmethod
+    def _checker_website(exam: str) -> str:
+        return (
+            "https://eresults.waecgh.org/"
+            if str(exam or "").strip().lower() == "bece"
+            else "https://ghana.waecdirect.org/"
+        )
+
+    async def checker_info(self) -> dict[str, Any]:
+        """Return only supported checker prices and stock, never provider balance."""
+        if not self.is_configured():
+            raise IDataApiError("Results checker purchases are temporarily unavailable.")
+        data = await self._get("checker-info")
+        if not isinstance(data, dict) or not isinstance(data.get("exams"), list):
+            raise IDataApiError("Live results checker availability is temporarily unavailable.")
+        exams = []
+        for item in data["exams"]:
+            if not isinstance(item, dict):
+                continue
+            exam = str(item.get("exam") or "").strip().lower()
+            if exam not in {"bece", "wassce"}:
+                continue
+            try:
+                price = round(float(item.get("price")), 2)
+            except (TypeError, ValueError):
+                continue
+            raw_stock = item.get("in_stock")
+            in_stock = raw_stock is True or str(raw_stock or "").strip().lower() in {"1", "true", "yes", "available"}
+            exams.append({
+                "exam": exam,
+                "name": "BECE" if exam == "bece" else "WASSCE",
+                "price": price,
+                "in_stock": in_stock,
+                "website": self._checker_website(exam),
+            })
+        return {"status": "success", "currency": "GHS", "exams": exams}
+
+    async def place_checker_order(
+        self,
+        *,
+        exam: str,
+        phone: str = "",
+        client_reference: str,
+    ) -> dict[str, Any]:
+        """Buy a checker using provider idempotency; never persist or log credentials."""
+        if not self.is_configured():
+            raise IDataApiError("Results checker purchases are temporarily unavailable.")
+        normalized_exam = str(exam or "").strip().lower()
+        reference = str(client_reference or "").strip()
+        if normalized_exam not in {"bece", "wassce"}:
+            raise IDataApiError("Choose BECE or WASSCE.")
+        if not reference or len(reference) > 100:
+            raise IDataApiError("A valid order reference is required.")
+
+        payload: dict[str, Any] = {
+            "exam": normalized_exam,
+            "client_reference": reference,
+        }
+        if phone:
+            payload["phone"] = str(phone).strip()
+        headers = {
+            "Authorization": f"Bearer {self.api_key}",
+            "Content-Type": "application/json",
+        }
+        try:
+            async with httpx.AsyncClient(timeout=httpx.Timeout(self.timeout_seconds)) as client:
+                response = await client.post(
+                    f"{self.base_url}/checker-order",
+                    json=payload,
+                    headers=headers,
+                )
+        except httpx.ConnectTimeout as exc:
+            raise IDataApiError(
+                "The purchase could not be confirmed. Retry using the same request reference.",
+                outcome_unknown=True,
+            ) from exc
+        except (httpx.TimeoutException, httpx.HTTPError) as exc:
+            raise IDataApiError(
+                "The purchase could not be confirmed. Retry using the same request reference.",
+                outcome_unknown=True,
+            ) from exc
+
+        try:
+            data = response.json()
+        except ValueError:
+            data = None
+
+        code = _provider_error_code(data)
+        provider_status = str(data.get("status") or "").strip().lower() if isinstance(data, dict) else ""
+        if response.status_code >= 500:
+            raise IDataApiError(
+                "The purchase could not be confirmed. Retry using the same request reference.",
+                status_code=response.status_code,
+                outcome_unknown=True,
+                provider_code=code,
+            )
+        if response.status_code >= 400 or provider_status in {"error", "failed", "failure", "rejected"}:
+            raise IDataApiError(
+                "The provider did not accept this checker purchase.",
+                status_code=response.status_code,
+                provider_code=code,
+            )
+        if not isinstance(data, dict) or provider_status not in {"success", "successful", "completed", "ok"}:
+            raise IDataApiError(
+                "The purchase could not be confirmed. Retry using the same request reference.",
+                status_code=response.status_code,
+                outcome_unknown=True,
+                provider_code=code,
+            )
+
+        order_id = str(data.get("order_id") or "").strip()
+        pin = str(data.get("pin") or "").strip()
+        serial = str(data.get("serial") or "").strip()
+        if not order_id or not pin or not serial:
+            raise IDataApiError(
+                "The provider may have accepted the purchase but did not return the checker details. Retry using the same request reference.",
+                status_code=response.status_code,
+                outcome_unknown=True,
+            )
+
+        # PIN and serial are returned only for this authenticated purchase
+        # response. They are never stored or written to logs.
+        return {
+            "status": "success",
+            "type": "checker",
+            "order_id": order_id[:80],
+            "client_reference": reference,
+            "exam": "BECE" if normalized_exam == "bece" else "WASSCE",
+            "pin": pin[:64],
+            "serial": serial[:64],
+            "amount": data.get("amount"),
+            "website": self._checker_website(normalized_exam),
+            **({"duplicate": True} if data.get("duplicate") is True else {}),
+        }
+
+    async def retrieve_checker(self, *, order_id: str | int) -> dict[str, Any]:
+        """Retrieve an owned provider order; callers enforce local agent ownership."""
+        value = str(order_id or "").strip()
+        if not value or not value.isdigit():
+            raise IDataApiError("A valid checker order number is required.")
+        data = await self._get(f"checker-order/{quote(value, safe='')}")
+        if not isinstance(data, dict) or str(data.get("status") or "").strip().lower() not in {"success", "successful", "completed", "ok"}:
+            raise IDataApiError("The checker details are not available for this order.")
+        exam = str(data.get("exam") or "").strip().lower()
+        if exam not in {"bece", "wassce"}:
+            raise IDataApiError("The checker details are not available for this order.")
+        pin = str(data.get("pin") or "").strip()
+        serial = str(data.get("serial") or "").strip()
+        if not pin or not serial:
+            raise IDataApiError("The checker details are not available for this order.")
+        return {
+            "status": "success",
+            "type": "checker",
+            "order_id": value,
+            "exam": "BECE" if exam == "bece" else "WASSCE",
+            "pin": pin[:64],
+            "serial": serial[:64],
+            "amount": data.get("amount"),
+            "website": self._checker_website(exam),
+            **({"order_status": str(data.get("order_status"))[:40]} if data.get("order_status") else {}),
         }
 
     async def airtime_info(self) -> dict[str, Any]:
