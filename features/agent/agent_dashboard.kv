@@ -17,7 +17,12 @@
                 theme_text_color: "Custom"
                 text_color: 1, 0.76, 0.12, 1
 
-            Widget:
+            MDIconButton:
+                icon: root.notification_icon
+                icon_size: "24sp"
+                theme_text_color: "Custom"
+                text_color: 1, 0.76, 0.12, 1
+                on_release: root.show_notifications()
 
             MDRaisedButton:
                 text: "KYC"

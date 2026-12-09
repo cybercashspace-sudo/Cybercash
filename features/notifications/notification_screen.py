@@ -15,6 +15,7 @@ from features.auth.animations import AuthAnimations
 from features.notifications.notification_controller import NotificationController
 from features.notifications.notification_manager import notification_manager
 from core.refresh_mixin import RefreshableScreenMixin
+from core.permissions import PermissionManager
 
 
 Builder.load_file(str(Path(__file__).with_name("notification_screen.kv")))
@@ -35,8 +36,12 @@ class NotificationScreen(PullToRefreshMixin, RefreshableScreenMixin, MDScreen):
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
         self.controller = NotificationController()
+        self._notification_permission_requested = False
 
     def on_enter(self):
+        if not self._notification_permission_requested:
+            self._notification_permission_requested = True
+            PermissionManager().request_notifications()
         Clock.schedule_once(self.start_animation, 0.06)
         self.refresh_notifications()
 

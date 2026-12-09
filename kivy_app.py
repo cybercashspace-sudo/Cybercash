@@ -81,6 +81,7 @@ def _install_snackbar_compat() -> None:
 _install_snackbar_compat()
 
 from features.notifications.notification_manager import notification_manager
+from core.device_notifications import show_device_notification
 
 from screens.splash_screen import SplashScreen
 from storage import (
@@ -633,6 +634,52 @@ class CyberCashApp(MDApp):
             self.network_manager = NetworkManager()
         if not hasattr(self, "notification_controller"):
             self.notification_controller = NotificationController()
+        if not hasattr(self, "_notification_seen_ids"):
+            try:
+                cached_notifications = self.notification_controller.load_cached_notifications()
+            except Exception:
+                cached_notifications = []
+            self._notification_seen_ids = self._notification_ids(cached_notifications)
+            self._notification_baseline_ready = bool(self._notification_seen_ids)
+
+    @staticmethod
+    def _notification_ids(items) -> set[str]:
+        return {
+            str(item.get("id") or item.get("notification_id") or "").strip()
+            for item in (items or [])
+            if isinstance(item, dict) and str(item.get("id") or item.get("notification_id") or "").strip()
+        }
+
+    def _deliver_notification_reminder(self, item: dict) -> None:
+        sm = getattr(self, "root", None)
+        current = getattr(sm, "current_screen", None) if sm is not None else None
+        if current is None:
+            return
+        screen_name = str(getattr(current, "name", "") or "")
+        if screen_name == "notifications":
+            return
+        title = str(item.get("title") or "Account update").strip()[:120]
+        message = str(item.get("message") or "You have a new account update.").strip()[:700]
+        def open_notifications():
+            self.go_to_screen("notifications", fallback=screen_name or "home", transition_style="fade")
+        if screen_name in {"home", "agent_dashboard"}:
+            show_message_dialog(
+                current,
+                title="CYBER CASH",
+                message=f"{title}\\n\\n{message}",
+                close_label="View notifications",
+                on_close=open_notifications,
+            )
+            return
+        if show_device_notification(str(item.get("id") or title), title=title, message="You have a new account update. Open CYBER CASH to view it."):
+            return
+        show_message_dialog(
+            current,
+            title="CYBER CASH",
+            message=f"{title}\\n\\n{message}",
+            close_label="View notifications",
+            on_close=open_notifications,
+        )
 
     def _bind_global_event_handlers(self) -> None:
         if getattr(self, "_global_event_handlers_bound", False):
@@ -728,7 +775,7 @@ class CyberCashApp(MDApp):
         if not str(getattr(self, "access_token", "") or "").strip():
             return
         self._schedule_background_service("connectivity", self._probe_connectivity_worker, interval=45.0, initial_delay=5.0)
-        self._schedule_background_service("notifications", self._sync_notifications_worker, interval=60.0, initial_delay=10.0)
+        self._schedule_background_service("notifications", self._sync_notifications_worker, interval=30.0, initial_delay=2.0)
         self._schedule_background_service("session", self._refresh_session_worker, interval=300.0, initial_delay=20.0)
 
     def _apply_connectivity_state(self, online: bool, error: str = "") -> None:
@@ -775,6 +822,17 @@ class CyberCashApp(MDApp):
 
     def _apply_notification_sync(self, rows) -> None:
         items = [item for item in (rows or []) if isinstance(item, dict)]
+        current_ids = self._notification_ids(items)
+        seen_ids = getattr(self, "_notification_seen_ids", set())
+        is_baseline_ready = bool(getattr(self, "_notification_baseline_ready", False))
+        new_unread = [
+            item for item in items
+            if not bool(item.get("is_read", False))
+            and str(item.get("id") or item.get("notification_id") or "").strip()
+            and str(item.get("id") or item.get("notification_id") or "").strip() not in seen_ids
+        ] if is_baseline_ready else []
+        self._notification_seen_ids = current_ids
+        self._notification_baseline_ready = True
         self.notification_manager.update(items)
         try:
             self.app_state.set_notifications(items)
@@ -784,6 +842,8 @@ class CyberCashApp(MDApp):
             self.event_bus.publish("NotificationsUpdated", items)
         except Exception:
             pass
+        if new_unread:
+            self._deliver_notification_reminder(new_unread[0])
 
     def _refresh_session_worker(self) -> None:
         token = str(getattr(self, "access_token", "") or "").strip()

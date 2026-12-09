@@ -3,7 +3,7 @@ from threading import Thread
 
 from kivy.clock import Clock
 from kivy.lang import Builder
-from kivy.properties import BooleanProperty
+from kivy.properties import BooleanProperty, StringProperty
 from kivymd.app import MDApp
 from kivymd.uix.screen import MDScreen
 from core.pull_refresh import PullToRefreshMixin
@@ -12,6 +12,7 @@ from core.navigation import navigate
 from core.bottom_nav import BottomNavBar  # noqa: F401 - registers the shared KV widget
 
 from features.agent.agent_controller import AgentController
+from features.notifications.notification_manager import notification_manager
 
 
 Builder.load_file(str(Path(__file__).with_name("agent_dashboard.kv")))
@@ -19,13 +20,21 @@ Builder.load_file(str(Path(__file__).with_name("agent_dashboard.kv")))
 
 class AgentDashboard(PullToRefreshMixin, MDScreen):
     loading = BooleanProperty(False)
+    notification_icon = StringProperty("bell-outline")
 
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
         self.controller = AgentController()
         self._agent = {}
+        self._notification_event_bus = None
+        self._notification_callback = self._on_notifications_updated
 
     def on_enter(self):
+        app = MDApp.get_running_app()
+        self._notification_event_bus = getattr(app, "event_bus", None) if app else None
+        if self._notification_event_bus is not None:
+            self._notification_event_bus.subscribe("NotificationsUpdated", self._notification_callback)
+        self._on_notifications_updated()
         self.load_dashboard()
 
     def load_dashboard(self):
@@ -116,6 +125,9 @@ class AgentDashboard(PullToRefreshMixin, MDScreen):
             self.show_message("API access is unavailable right now. Please try again.")
 
     def on_leave(self, *_args):
+        if self._notification_event_bus is not None:
+            self._notification_event_bus.unsubscribe("NotificationsUpdated", self._notification_callback)
+            self._notification_event_bus = None
         parent = getattr(super(), "on_leave", None)
         if callable(parent):
             return parent(*_args)
@@ -134,6 +146,14 @@ class AgentDashboard(PullToRefreshMixin, MDScreen):
         publish = getattr(event_bus, "publish", None)
         if callable(publish):
             publish(event_name, payload=payload)
+
+    def show_notifications(self):
+        self._go_to_screen("notifications")
+
+    def _on_notifications_updated(self, notifications=None):
+        rows = notifications if isinstance(notifications, list) else notification_manager.items
+        unread = sum(1 for item in rows if isinstance(item, dict) and not bool(item.get("is_read", False)))
+        self.notification_icon = "bell-badge" if unread else "bell-outline"
 
     def show_message(self, text):
         show_backend_result_popup(self, text)

@@ -1042,7 +1042,13 @@ class AgentScreen(ResponsiveScreen):
         )
 
     def show_notifications(self):
-        self._show_warning_popup("Agent notifications center is coming soon. Recent activity is shown below.")
+        app = MDApp.get_running_app()
+        if app is not None and hasattr(app, "go_to_screen"):
+            return app.go_to_screen("notifications", fallback="agent", transition_style="fade")
+        if self.manager is not None and self.manager.has_screen("notifications"):
+            return navigate(self.manager, "notifications", fallback="agent", transition_style="fade")
+        self._show_warning_popup("Notifications are unavailable right now. Please try again.")
+        return False
 
     def _close_more_actions_dialog(self, *_args):
         dialog = getattr(self, "_more_actions_dialog", None)
