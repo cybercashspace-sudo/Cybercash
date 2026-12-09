@@ -50,7 +50,7 @@ public final class CyberCashPushBridge {
         try {
             FirebaseApp app = firebaseApp;
             if (app == null) return;
-            FirebaseMessaging.getInstance(app).getToken().addOnCompleteListener(task -> {
+            FirebaseMessaging.getInstance().getToken().addOnCompleteListener(task -> {
                 if (!task.isSuccessful() || task.getResult() == null) return;
                 Context context = org.kivy.android.PythonActivity.mActivity.getApplicationContext();
                 SharedPreferences prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
