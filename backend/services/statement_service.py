@@ -26,7 +26,7 @@ def _resolve_public_base_url() -> str:
             return cleaned
     env = str(getattr(settings, "ENV", "development") or "development").strip().lower()
     if env in {"prod", "production", "live"}:
-        return "https://api.cybercash.space"
+        return "https://www.cybercash.space"
     if env in {"stage", "staging"}:
         return "https://staging-api.cybercash.space"
     return "http://localhost:8000"

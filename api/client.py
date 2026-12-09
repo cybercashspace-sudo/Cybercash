@@ -32,7 +32,7 @@ RETRY_STATUS_CODES = (429, 500, 502, 503, 504)
 FAILOVER_STATUS_CODES = (502, 503, 504)
 PAYSTACK_FAILOVER_STATUS_CODES = (500, 502, 503, 504)
 AUTH_FAILOVER_STATUS_CODES = (401, 403)
-DEFAULT_API_URL = "www.cybercash.space"
+DEFAULT_API_URL = "https://www.cybercash.space"
 
 
 def _normalize_api_url(value: str | None) -> str:
@@ -52,7 +52,7 @@ def _normalize_api_url(value: str | None) -> str:
         _is_mobile_platform() or resolve_environment() != Environment.DEVELOPMENT
     ):
         return ""
-    if cleaned.lower().startswith("https://cybercash.space"):
+    if host == "cybercash.space":
         return "https://www.cybercash.space"
     return cleaned
 
@@ -67,18 +67,20 @@ def _load_app_config() -> dict:
 
 
 def resolve_api_url() -> str:
-    for env_name in ("CYBERCASH_API_URL", "KIVY_API_URL", "BACKEND_URL"):
-        value = _normalize_api_url(os.getenv(env_name))
-        if value:
-            return value
+    """Resolve the one supported client API origin.
+
+    CYBERCASH_API_URL is an optional operator override. Packaged apps use the
+    checked-in public origin from app_config.json; backend secrets never belong
+    in this client configuration.
+    """
+    value = _normalize_api_url(os.getenv("CYBERCASH_API_URL"))
+    if value:
+        return value
 
     config = _load_app_config()
-    for key in ("api_url", "backend_url", "base_url"):
-        value = _normalize_api_url(config.get(key))
-        if value:
-            return value
-
-    from core.environment import resolve_api_base_url
+    value = _normalize_api_url(config.get("api_url"))
+    if value:
+        return value
 
     value = _normalize_api_url(resolve_api_base_url())
     if value:

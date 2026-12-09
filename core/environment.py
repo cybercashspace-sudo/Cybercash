@@ -93,11 +93,11 @@ def _default_api_url(environment: Environment) -> str:
     if environment == Environment.STAGING:
         return "https://staging-api.cybercash.space"
     if environment == Environment.PRODUCTION:
-        return "https://api.cybercash.space"
+        return "https://www.cybercash.space"
     # A released mobile app must use the live backend by default. Development
     # builds can still override this through CYBERCASH_API_URL or app_config.json.
     if _is_mobile_platform():
-        return "https://api.cybercash.space"
+        return "https://www.cybercash.space"
     return "http://127.0.0.1:8000"
 
 
@@ -105,16 +105,14 @@ def resolve_api_base_url(environment: Environment | None = None) -> str:
     load_runtime_environment()
     env = environment or resolve_environment()
 
-    for env_name in ("CYBERCASH_API_URL", "KIVY_API_URL", "BACKEND_URL"):
-        value = _normalize_url(os.getenv(env_name, ""))
-        if value:
-            return value
+    value = _normalize_url(os.getenv("CYBERCASH_API_URL", ""))
+    if value:
+        return value
 
     config = _load_app_config()
-    for key in ("api_url", "backend_url", "base_url"):
-        value = _normalize_url(config.get(key, ""))
-        if value:
-            return value
+    value = _normalize_url(config.get("api_url", ""))
+    if value:
+        return value
 
     return _normalize_url(_default_api_url(env))
 
