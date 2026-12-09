@@ -27,6 +27,25 @@ _PROVIDER_ERROR_CODES = {
 }
 
 
+def _provider_error_code(data: Any) -> str | None:
+    """Read only a documented, allowlisted code from provider JSON."""
+    if not isinstance(data, dict):
+        return None
+    for key in ("code", "error_code", "error"):
+        value = data.get(key)
+        if isinstance(value, str) and value.strip().lower() in _PROVIDER_ERROR_CODES:
+            return value.strip().lower()
+        if isinstance(value, dict):
+            nested = _provider_error_code(value)
+            if nested:
+                return nested
+    for key in ("data", "details"):
+        nested = _provider_error_code(data.get(key))
+        if nested:
+            return nested
+    return None
+
+
 class IDataApiError(RuntimeError):
     def __init__(
         self,
@@ -45,7 +64,10 @@ class IDataApiError(RuntimeError):
 
     def public_order_rejection(self, *, refunded: bool) -> str:
         """Return safe, actionable text without exposing provider response details."""
-        messages = {
+        if self.provider_code is None and self.status_code == 404:
+            message = "The data service endpoint is unavailable. Please contact support before trying again."
+        else:
+            messages = {
             "invalid_request": "Please refresh the bundle list and try again.",
             "invalid_network": "Bundles for this network are temporarily unavailable.",
             "invalid_beneficiary": "Check the recipient phone number and try again.",
@@ -58,11 +80,11 @@ class IDataApiError(RuntimeError):
             "duplicate_order": "A matching request was declined. Check your transactions before trying again.",
             "request_in_progress": "The data provider is busy. Please wait a moment before trying again.",
             "api_paused": "The data provider is undergoing maintenance. Please try again later.",
-        }
-        message = messages.get(
-            self.provider_code,
-            "We couldn't submit this data order. Please try again shortly.",
-        )
+            }
+            message = messages.get(
+                self.provider_code,
+                "We couldn't submit this data order. Please try again shortly.",
+            )
         if refunded:
             return f"{message} Your balance has been refunded."
         return message
@@ -128,11 +150,7 @@ class IDataService:
             data = None
 
         if response.status_code >= 400:
-            code = None
-            if isinstance(data, dict):
-                raw_code = data.get("code") or data.get("error_code") or data.get("error")
-                if isinstance(raw_code, str) and raw_code.strip().lower() in _PROVIDER_ERROR_CODES:
-                    code = raw_code.strip().lower()
+            code = _provider_error_code(data)
             if response.status_code < 500:
                 _logger.warning(
                     "iData bundle order rejected (HTTP %s, provider code %s)",
@@ -145,6 +163,23 @@ class IDataService:
                 else "The provider is still confirming this order. Check its status before retrying.",
                 status_code=response.status_code,
                 outcome_unknown=response.status_code >= 500,
+                provider_code=code,
+            )
+
+        # Some provider errors are returned in a 2xx JSON envelope. Treat an
+        # explicit rejection as definitive so both app users and agents receive
+        # the same safe message and the backend follows its refund path.
+        provider_status = str(data.get("status") or "").strip().lower() if isinstance(data, dict) else ""
+        if provider_status in {"error", "failed", "failure", "rejected", "cancelled", "canceled"}:
+            code = _provider_error_code(data)
+            _logger.warning(
+                "iData bundle order rejected (HTTP %s, provider code %s)",
+                response.status_code,
+                code or "unclassified",
+            )
+            raise IDataApiError(
+                "The data provider could not accept this order. No bundle was purchased.",
+                status_code=response.status_code,
                 provider_code=code,
             )
 

@@ -113,6 +113,51 @@ async def test_place_order_does_not_expose_provider_error_body(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_place_order_classifies_2xx_provider_rejection(monkeypatch):
+    class FakeResponse:
+        status_code = 200
+
+        @staticmethod
+        def json():
+            return {"status": "error", "data": {"code": "invalid_beneficiary"}}
+
+    class FakeClient:
+        def __init__(self, **_kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            return False
+
+        async def post(self, *_args, **_kwargs):
+            return FakeResponse()
+
+    monkeypatch.setattr("backend.services.idata_service.httpx.AsyncClient", FakeClient)
+    service = IDataService()
+    service.api_key = "provider-test-key"
+    service.base_url = "https://idatagh.com/wp-json/custom/v1"
+
+    with pytest.raises(IDataApiError) as error:
+        await service.place_order(network="mtn", beneficiary="0547264035", bundle_package_id=2)
+
+    assert error.value.status_code == 200
+    assert error.value.provider_code == "invalid_beneficiary"
+    assert "recipient phone number" in error.value.public_order_rejection(refunded=True)
+    assert "balance has been refunded" in error.value.public_order_rejection(refunded=True)
+
+
+@pytest.mark.asyncio
+async def test_404_message_is_specific_without_exposing_provider_body():
+    error = IDataApiError("private", status_code=404, response={"message": "secret"})
+    message = error.public_order_rejection(refunded=True)
+    assert "endpoint is unavailable" in message
+    assert "balance has been refunded" in message
+    assert "secret" not in message
+
+
+@pytest.mark.asyncio
 async def test_uncertain_provider_timeout_is_marked_for_status_check(monkeypatch):
     class FakeClient:
         def __init__(self, **_kwargs):
