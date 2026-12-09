@@ -1,6 +1,7 @@
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import func, or_, select
+from sqlalchemy.exc import IntegrityError
 from typing import Optional, List
 from datetime import datetime, timezone
 from decimal import Decimal, ROUND_HALF_UP
@@ -8,7 +9,7 @@ import json
 from pydantic import BaseModel
 
 from backend.database import get_db
-from backend.models import User, Agent, Wallet, Transaction, Loan
+from backend.models import User, Agent, Wallet, Transaction, Loan, AgentCheckerOrder
 from backend.schemas.transaction import TransactionResponse
 from backend.schemas.agent import AgentCashDepositRequest, AgentCashWithdrawalRequest
 from backend.dependencies.auth import get_current_user
@@ -270,6 +271,157 @@ async def agent_afa_registration(
     # The active agent is required by the dependency; identity numbers are not
     # written to the database, logs, or returned to the app.
     return receipt
+
+
+@router.get("/checker-info", status_code=status.HTTP_200_OK)
+async def agent_checker_info(
+    agent: Agent = Depends(get_current_active_agent),
+):
+    """Expose only BECE/WASSCE price and stock to authenticated active agents."""
+    if not _idata_service.is_configured():
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Results checker service is temporarily unavailable.")
+    try:
+        return await _idata_service.checker_info()
+    except IDataApiError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Live results checker availability is temporarily unavailable. Please try again shortly.",
+        ) from exc
+
+
+@router.post("/checker-order", status_code=status.HTTP_200_OK)
+async def agent_checker_order(
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+    agent: Agent = Depends(get_current_active_agent),
+):
+    """Purchase an iData results checker; PIN/serial are never persisted or logged."""
+    try:
+        payload = await request.json()
+    except Exception as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Choose BECE or WASSCE and try again.") from exc
+    if not isinstance(payload, dict):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Choose BECE or WASSCE and try again.")
+
+    exam = str(payload.get("exam") or "").strip().lower()
+    if exam not in {"bece", "wassce"}:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Choose BECE or WASSCE.")
+    client_reference = payload.get("client_reference")
+    if not isinstance(client_reference, str):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="The order reference is invalid.")
+    client_reference = client_reference.strip()
+    if not client_reference or len(client_reference) > 100:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="The order reference is invalid.")
+
+    raw_phone = payload.get("phone", "")
+    if raw_phone is None:
+        raw_phone = ""
+    if not isinstance(raw_phone, str):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Enter a valid Ghana phone number or leave it blank.")
+    phone = normalize_ghana_number(raw_phone.strip()) if raw_phone.strip() else ""
+    if phone and (len(phone) != 10 or not phone.isdigit()):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Enter a valid 10-digit Ghana phone number or leave it blank.")
+
+    # Keep a non-sensitive ownership index so only the purchasing agent can
+    # retrieve this provider order later. PINs and serials are never persisted.
+    try:
+        existing_result = await db.execute(
+            select(AgentCheckerOrder).where(AgentCheckerOrder.client_reference == client_reference)
+        )
+        owned_order = existing_result.scalars().first()
+    except Exception as exc:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Results checker purchases are temporarily unavailable.") from exc
+    if owned_order:
+        if owned_order.user_id != agent.user_id or owned_order.agent_id != agent.id or owned_order.exam != exam:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="This order reference is already in use. Start a new checker request.")
+    else:
+        owned_order = AgentCheckerOrder(
+            user_id=agent.user_id,
+            agent_id=agent.id,
+            client_reference=client_reference,
+            exam=exam,
+        )
+        db.add(owned_order)
+        try:
+            await db.commit()
+            await db.refresh(owned_order)
+        except IntegrityError as exc:
+            await db.rollback()
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="This order reference is already being processed. Retry the same request shortly.") from exc
+        except Exception as exc:
+            await db.rollback()
+            raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Results checker purchases are temporarily unavailable. No purchase was submitted.") from exc
+
+    if not _idata_service.is_configured():
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Results checker purchases are temporarily unavailable.")
+
+    try:
+        # The provider owns idempotency by client_reference. Preserve it across
+        # retries so an ambiguous timeout cannot charge the same order twice.
+        receipt = await _idata_service.place_checker_order(
+            exam=exam,
+            phone=phone,
+            client_reference=client_reference,
+        )
+        try:
+            owned_order.provider_order_id = str(receipt["order_id"])[:80]
+            await db.commit()
+        except Exception:
+            # The provider response still contains the purchased code; keep it
+            # available to the current request and let same-reference retry
+            # repair this ownership mapping if the database recovers.
+            await db.rollback()
+        return receipt
+    except IDataApiError as exc:
+        code = exc.provider_code
+        if exc.outcome_unknown:
+            raise HTTPException(
+                status_code=status.HTTP_504_GATEWAY_TIMEOUT,
+                detail="We could not confirm this purchase. Retry the same exam and phone; the same request reference prevents a second charge.",
+            ) from exc
+        if code == "invalid_exam":
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Choose BECE or WASSCE.") from exc
+        if code == "invalid_phone":
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Check the phone number or leave it blank.") from exc
+        if code == "out_of_stock":
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="This exam checker is out of stock. Nothing was charged.") from exc
+        if code == "request_in_progress":
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="The provider is processing this request. Retry the same order reference in a few seconds.",
+            ) from exc
+        if code == "low_balance" or exc.status_code == 402:
+            raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="The checker provider wallet is temporarily low. No checker was purchased.") from exc
+        if code in {"no_key", "invalid_key", "access_denied", "api_paused"} or exc.status_code in {401, 403, 503}:
+            raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Results checker purchases are temporarily unavailable. Please try again later.") from exc
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail="The provider could not complete this purchase. Please try again shortly.") from exc
+
+
+@router.get("/checker-order/{order_id}", status_code=status.HTTP_200_OK)
+async def agent_checker_retrieve(
+    order_id: str,
+    db: AsyncSession = Depends(get_db),
+    agent: Agent = Depends(get_current_active_agent),
+):
+    """Retrieve credentials only for an order owned by the signed-in agent."""
+    if not order_id.isdigit():
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Checker order not found.")
+    result = await db.execute(
+        select(AgentCheckerOrder).where(
+            AgentCheckerOrder.provider_order_id == order_id,
+            AgentCheckerOrder.agent_id == agent.id,
+            AgentCheckerOrder.user_id == agent.user_id,
+        )
+    )
+    if result.scalars().first() is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Checker order not found.")
+    try:
+        return await _idata_service.retrieve_checker(order_id=order_id)
+    except IDataApiError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Checker details are temporarily unavailable. Please try again shortly.",
+        ) from exc
 
 
 @router.post("/cash-deposit", response_model=TransactionResponse, status_code=status.HTTP_201_CREATED)
