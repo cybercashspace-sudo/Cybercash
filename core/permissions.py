@@ -54,5 +54,16 @@ class PermissionManager:
         return self.request(permissions)
 
     def request_notifications(self) -> bool:
+        if not self._is_android():
+            return True
+        try:
+            from jnius import autoclass
+
+            if int(autoclass("android.os.Build$VERSION").SDK_INT) < 33:
+                return True
+        except Exception:
+            # If runtime API detection is unavailable, retain the standard
+            # permission request path and let Android determine its status.
+            pass
         permission = getattr(Permission, "POST_NOTIFICATIONS", "android.permission.POST_NOTIFICATIONS")
         return self.request([permission])

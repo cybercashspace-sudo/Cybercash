@@ -666,7 +666,7 @@ class CyberCashApp(MDApp):
             show_message_dialog(
                 current,
                 title="CYBER CASH",
-                message=f"{title}\\n\\n{message}",
+                message=f"{title}\n\n{message}",
                 close_label="View notifications",
                 on_close=open_notifications,
             )
@@ -676,7 +676,7 @@ class CyberCashApp(MDApp):
         show_message_dialog(
             current,
             title="CYBER CASH",
-            message=f"{title}\\n\\n{message}",
+            message=f"{title}\n\n{message}",
             close_label="View notifications",
             on_close=open_notifications,
         )

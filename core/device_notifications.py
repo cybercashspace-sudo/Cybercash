@@ -48,7 +48,8 @@ def show_device_notification(notification_key: str, *, title: str, message: str)
         builder.setSmallIcon(17301642)  # Android system info icon; always present in the platform.
         builder.setContentTitle("CYBER CASH")
         builder.setContentText(str(message or "You have a new account update.")[:120])
-        builder.setStyle(Notification.BigTextStyle().bigText(str(message or "You have a new account update.")[:240]))
+        BigTextStyle = autoclass("android.app.Notification$BigTextStyle")
+        builder.setStyle(BigTextStyle().bigText(str(message or "You have a new account update.")[:240]))
         builder.setAutoCancel(True)
         builder.setCategory("msg")
 
