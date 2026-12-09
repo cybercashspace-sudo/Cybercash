@@ -32,6 +32,7 @@ copy_paths=(
   assets
   android
   android_src
+  android_res
   components
   core
   features

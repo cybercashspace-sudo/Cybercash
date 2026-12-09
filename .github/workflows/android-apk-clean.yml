@@ -75,6 +75,26 @@ jobs:
           ]
           if not data.get("project_info", {}).get("project_id") or not matches:
               raise SystemExit("Firebase config does not match org.cybercash.cybercash.")
+          import xml.etree.ElementTree as ET
+          project = data["project_info"]
+          info = matches[0]["client_info"]
+          api_key = matches[0].get("api_key", [{}])[0].get("current_key", "")
+          values = {
+              "google_app_id": info.get("mobilesdk_app_id", ""),
+              "google_api_key": api_key,
+              "gcm_defaultSenderId": project.get("project_number", ""),
+              "google_storage_bucket": project.get("storage_bucket", ""),
+              "project_id": project.get("project_id", ""),
+          }
+          if not all(values.values()):
+              raise SystemExit("Firebase config is missing required Android Messaging values.")
+          root = ET.Element("resources")
+          for name, value in values.items():
+              ET.SubElement(root, "string", {"name": name}).text = value
+          output = Path("android_res/values/firebase.xml")
+          output.parent.mkdir(parents=True, exist_ok=True)
+          ET.indent(root, space="  ")
+          ET.ElementTree(root).write(output, encoding="utf-8", xml_declaration=True)
           PY
 
       - name: Build debug APK

@@ -27,20 +27,17 @@ public final class CyberCashPushBridge {
                 return;
             }
             if (firebaseApp == null) {
-                for (FirebaseApp existing : FirebaseApp.getApps(context)) {
-                    if ("cyber_cash".equals(existing.getName())) {
-                        firebaseApp = existing;
-                        break;
-                    }
-                }
-                if (firebaseApp == null) {
+                try {
+                    // Prefer the default app prepared by FirebaseInitProvider from APK resources.
+                    firebaseApp = FirebaseApp.getInstance();
+                } catch (IllegalStateException notConfiguredByResources) {
                     FirebaseOptions options = new FirebaseOptions.Builder()
                             .setApiKey(apiKey)
                             .setApplicationId(appId)
                             .setProjectId(projectId)
                             .setGcmSenderId(senderId)
                             .build();
-                    firebaseApp = FirebaseApp.initializeApp(context, options, "cyber_cash");
+                    firebaseApp = FirebaseApp.initializeApp(context, options);
                 }
             }
             createChannel(context);
