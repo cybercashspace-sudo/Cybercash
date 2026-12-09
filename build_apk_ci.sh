@@ -25,7 +25,6 @@ mkdir -p "$stage_dir" "$artifact_dir"
 
 copy_paths=(
   buildozer.spec
-  app.py
   kivy_app.py
   main.py
   app_config.json
@@ -105,7 +104,7 @@ PY
 echo "Staged Android app source:"
 find "$app_src_dir" -maxdepth 2 -type f | sort | head -n 60
 echo "Staged Android entrypoint files:"
-ls -l "$app_src_dir/main.py" "$app_src_dir/app.py" "$app_src_dir/kivy_app.py"
+ls -l "$app_src_dir/main.py" "$app_src_dir/kivy_app.py"
 
 python3 -m venv .ci-buildozer-venv
 source .ci-buildozer-venv/bin/activate
@@ -255,7 +254,7 @@ seed_private_app_dir() {
     exit 1
   fi
   echo "Seeded Android private app entrypoint:"
-  ls -l "$private_app_dir/main.py" "$private_app_dir/app.py" "$private_app_dir/kivy_app.py"
+  ls -l "$private_app_dir/main.py" "$private_app_dir/kivy_app.py"
 }
 
 seed_private_app_dir
