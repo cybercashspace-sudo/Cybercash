@@ -296,3 +296,106 @@ async def test_airtime_status_uses_encoded_provider_reference(monkeypatch):
     result=await service.airtime_status(reference="ANT/123")
     assert captured["url"].endswith("/airtime-status/ANT%2F123")
     assert result["order_status"]=="delivered"
+
+
+
+@pytest.mark.asyncio
+async def test_register_afa_uses_documented_contract_and_omits_identity_number(monkeypatch):
+    captured = {}
+
+    class FakeResponse:
+        status_code = 200
+
+        @staticmethod
+        def json():
+            return {
+                "status": "success",
+                "order_id": 1669243,
+                "amount": 5,
+                "type": "AFA",
+                "full_name": "Kofi Mensah",
+                "phone_number": "0241234567",
+            }
+
+    class FakeClient:
+        def __init__(self, **_kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            return False
+
+        async def post(self, url, *, json, headers):
+            captured.update(url=url, json=json, headers=headers)
+            return FakeResponse()
+
+    monkeypatch.setattr("backend.services.idata_service.httpx.AsyncClient", FakeClient)
+    service = IDataService()
+    service.api_key = "provider-test-key"
+    service.base_url = "https://idatagh.com/wp-json/custom/v1"
+
+    receipt = await service.register_afa(
+        full_name=" Kofi Mensah ",
+        phone_number="0241234567",
+        town="Kumasi",
+        occupation="Trader",
+        id_type="Ghana Card",
+        idnumber="GHA-123456789-0",
+    )
+
+    assert captured["url"] == "https://idatagh.com/wp-json/custom/v1/afa-order"
+    assert captured["headers"]["Authorization"] == "Bearer provider-test-key"
+    assert captured["json"] == {
+        "full_name": "Kofi Mensah",
+        "phone_number": "0241234567",
+        "town": "Kumasi",
+        "occupation": "Trader",
+        "id_type": "Ghana Card",
+        "idnumber": "GHA-123456789-0",
+    }
+    assert receipt == {
+        "status": "success",
+        "order_id": "1669243",
+        "amount": 5,
+        "type": "AFA",
+        "full_name": "Kofi Mensah",
+        "phone_number": "0241234567",
+    }
+    assert "idnumber" not in receipt
+    assert "GHA-123456789-0" not in str(receipt)
+
+
+@pytest.mark.asyncio
+async def test_register_afa_marks_timeouts_as_unknown_without_leaking_identity(monkeypatch):
+    class FakeClient:
+        def __init__(self, **_kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            return False
+
+        async def post(self, *_args, **_kwargs):
+            raise httpx.ReadTimeout("private ID GHA-123456789-0")
+
+    monkeypatch.setattr("backend.services.idata_service.httpx.AsyncClient", FakeClient)
+    service = IDataService()
+    service.api_key = "provider-test-key"
+    service.base_url = "https://idatagh.com/wp-json/custom/v1"
+
+    with pytest.raises(IDataApiError) as error:
+        await service.register_afa(
+            full_name="Kofi Mensah",
+            phone_number="0241234567",
+            town="Kumasi",
+            occupation="Trader",
+            id_type="Ghana Card",
+            idnumber="GHA-123456789-0",
+        )
+
+    assert error.value.outcome_unknown is True
+    assert "GHA-123456789-0" not in str(error.value)

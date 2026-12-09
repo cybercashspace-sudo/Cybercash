@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import func, or_, select
 from typing import Optional, List
@@ -14,6 +14,7 @@ from backend.schemas.agent import AgentCashDepositRequest, AgentCashWithdrawalRe
 from backend.dependencies.auth import get_current_user
 from backend.services.ledger_service import LedgerService, get_ledger_service
 from backend.services.transaction_engine import TransactionEngine, get_transaction_engine
+from backend.services.idata_service import IDataApiError, IDataService
 from backend.services.commission_service import record_commission
 from backend.services import loan_service
 from backend.core.config import settings
@@ -202,6 +203,74 @@ async def get_current_active_agent(
             detail="Agent account is not active"
         )
     return agent
+
+
+_idata_service = IDataService()
+
+
+@router.post("/afa-registration", status_code=status.HTTP_200_OK)
+async def agent_afa_registration(
+    request: Request,
+    agent: Agent = Depends(get_current_active_agent),
+):
+    """Submit an AFA application for an active agent without storing identity numbers."""
+    try:
+        payload = await request.json()
+    except Exception as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Enter all required AFA registration details.") from exc
+    if not isinstance(payload, dict):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Enter all required AFA registration details.")
+
+    fields = {}
+    limits = {
+        "full_name": 120,
+        "phone_number": 20,
+        "town": 80,
+        "occupation": 80,
+        "id_type": 50,
+        "idnumber": 50,
+    }
+    for name, limit in limits.items():
+        value = payload.get(name)
+        if not isinstance(value, str):
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Check the required AFA registration details.")
+        value = value.strip()
+        if not value or len(value) > limit:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Check the required AFA registration details.")
+        fields[name] = value
+
+    phone = normalize_ghana_number(fields["phone_number"])
+    if len(phone) != 10 or not phone.isdigit():
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Enter a valid 10-digit Ghana phone number.")
+
+    if not _idata_service.is_configured():
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="AFA registration is temporarily unavailable.")
+
+    try:
+        receipt = await _idata_service.register_afa(
+            full_name=fields["full_name"],
+            phone_number=phone,
+            town=fields["town"],
+            occupation=fields["occupation"],
+            id_type=fields["id_type"],
+            idnumber=fields["idnumber"],
+        )
+    except IDataApiError as exc:
+        if exc.outcome_unknown:
+            raise HTTPException(
+                status_code=status.HTTP_504_GATEWAY_TIMEOUT,
+                detail="The provider may still be processing this registration. Do not submit again yet; contact support.",
+            ) from exc
+        if exc.status_code == 402:
+            raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="AFA registration is temporarily unavailable. Please try later.") from exc
+        if exc.status_code in {401, 403}:
+            raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="AFA registration is temporarily unavailable. Please contact support.") from exc
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
+
+    # The active agent is required by the dependency; identity numbers are not
+    # written to the database, logs, or returned to the app.
+    return receipt
+
 
 @router.post("/cash-deposit", response_model=TransactionResponse, status_code=status.HTTP_201_CREATED)
 async def agent_cash_deposit(

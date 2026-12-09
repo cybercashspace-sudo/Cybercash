@@ -2,6 +2,7 @@ import json
 import os
 import threading
 import uuid
+from typing import Callable
 from datetime import datetime, timezone
 
 import requests
@@ -740,6 +741,8 @@ class AgentScreen(ResponsiveScreen):
         super().__init__(**kwargs)
         self.avatar_source = self._resolve_avatar_source()
         self._airtime_order_request_key = None
+        self._afa_registration_in_flight = False
+        self._afa_request_uncertain = False
 
     @staticmethod
     def _resolve_avatar_source() -> str:
@@ -866,10 +869,21 @@ class AgentScreen(ResponsiveScreen):
                 pass
         self._action_popup = None
 
-    def _post_agent_action(self, endpoint: str, payload: dict, success_message: str, request_key: str | None = None) -> None:
+    def _post_agent_action(
+        self,
+        endpoint: str,
+        payload: dict,
+        success_message: str | Callable[[dict], str],
+        request_key: str | None = None,
+        *,
+        action_tag: str | None = None,
+        timeout_seconds: int = 12,
+    ) -> None:
         app = MDApp.get_running_app()
         token = str(getattr(app, "access_token", "") or "").strip()
         if not token:
+            if action_tag == "afa":
+                self._afa_registration_in_flight = False
             show_message_dialog(self, title="Sign In Required", message="Please sign in first.")
             return
 
@@ -880,19 +894,37 @@ class AgentScreen(ResponsiveScreen):
                 headers = {"Authorization": f"Bearer {token}"}
                 if request_key:
                     headers["Idempotency-Key"] = request_key
-                resp = requests.post(f"{API_URL}{endpoint}", headers=headers, json=payload, timeout=12)
+                resp = requests.post(
+                    f"{API_URL}{endpoint}",
+                    headers=headers,
+                    json=payload,
+                    timeout=timeout_seconds,
+                )
                 data = resp.json() if resp.content else {}
                 ok = resp.status_code < 400
-                message = success_message if ok else (self._extract_detail(data) or "Request failed.")
+                if ok and callable(success_message):
+                    message = success_message(data if isinstance(data, dict) else {})
+                else:
+                    message = success_message if ok else (self._extract_detail(data) or "Request failed.")
             except Exception as exc:
                 ok = False
-                message = sanitize_backend_message(exc, fallback="Request failed. Please try again.")
+                if action_tag == "afa":
+                    message = "We couldn't confirm whether iData accepted this registration. Do not submit it again yet; contact support."
+                else:
+                    message = sanitize_backend_message(exc, fallback="Request failed. Please try again.")
 
-            Clock.schedule_once(lambda _dt: self._handle_action_result(ok, message))
+            Clock.schedule_once(
+                lambda _dt: self._handle_action_result(ok, message, action_tag=action_tag)
+            )
 
         threading.Thread(target=_worker, daemon=True).start()
 
-    def _handle_action_result(self, ok: bool, message: str) -> None:
+    def _handle_action_result(self, ok: bool, message: str, *, action_tag: str | None = None) -> None:
+        if action_tag == "afa":
+            self._afa_request_uncertain = bool(
+                not ok and "do not submit it again" in str(message or "").lower()
+            )
+            self._afa_registration_in_flight = self._afa_request_uncertain
         self.status_text = message if message else self.status_text
         show_message_dialog(
             self,
@@ -1162,13 +1194,13 @@ class AgentScreen(ResponsiveScreen):
             self.open_api_access,
         )
         add_action_card(
-            "Sync",
-            "Update data",
-            "refresh",
+            "MTN AFA",
+            "AFA registration",
+            "account-check",
             [0.90, 0.75, 0.43, 1],
             [0.10, 0.17, 0.15, 0.92],
             [0.31, 0.48, 0.41, 0.42],
-            self.load_transactions,
+            self.open_afa_registration_dialog,
         )
         add_action_card(
             "History",
@@ -2047,6 +2079,125 @@ class AgentScreen(ResponsiveScreen):
         self._action_popup = show_custom_dialog(
             self,
             title="Sell Airtime",
+            content_cls=content,
+            close_label="Close",
+            auto_dismiss=True,
+        )
+
+    def open_afa_registration_dialog(self) -> None:
+        if self._afa_request_uncertain:
+            show_message_dialog(
+                self,
+                title="Check before retrying",
+                message="We couldn't confirm whether iData accepted the last request. Do not submit it again yet; contact support.",
+                close_label="Close",
+            )
+            return
+        if self._afa_registration_in_flight:
+            show_message_dialog(
+                self,
+                title="Registration in progress",
+                message="Please wait for the current AFA request to finish.",
+                close_label="Close",
+            )
+            return
+
+        content = MDBoxLayout(orientation="vertical", spacing=dp(8), size_hint_y=None)
+        content.bind(minimum_height=content.setter("height"))
+        content.add_widget(
+            MDLabel(
+                text="Register an MTN AFA member. iData charges its provider wallet when the order is accepted.",
+                theme_text_color="Custom",
+                text_color=[0.72, 0.74, 0.78, 1],
+                font_size="11.5sp",
+                adaptive_height=True,
+            )
+        )
+
+        fields = {}
+        field_specs = (
+            ("full_name", "Full name"),
+            ("phone_number", "Phone number"),
+            ("town", "Town or city"),
+            ("occupation", "Occupation"),
+            ("id_type", "ID type"),
+            ("idnumber", "Ghana Card ID number"),
+        )
+        for key, hint in field_specs:
+            field = MDTextField(
+                hint_text=hint,
+                text="Ghana Card" if key == "id_type" else "",
+                mode="rectangle",
+                multiline=False,
+                size_hint_y=None,
+                height=dp(48),
+            )
+            fields[key] = field
+            content.add_widget(field)
+
+        action_button = MDFillRoundFlatIconButton(
+            text="Submit AFA Registration",
+            icon="account-check",
+            md_bg_color=[0.93, 0.77, 0.39, 1],
+            text_color=[0.07, 0.08, 0.10, 1],
+            size_hint_y=None,
+            height=dp(48),
+        )
+
+        def _submit(*_args):
+            values = {key: field.text.strip() for key, field in fields.items()}
+            if any(not value for value in values.values()):
+                show_message_dialog(
+                    self,
+                    title="Details required",
+                    message="Complete all AFA registration fields before submitting.",
+                    close_label="Close",
+                )
+                return
+            phone = normalize_ghana_number(values["phone_number"])
+            if len(phone) != 10 or not phone.isdigit():
+                show_message_dialog(
+                    self,
+                    title="Check phone number",
+                    message="Enter a valid 10-digit Ghana phone number.",
+                    close_label="Close",
+                )
+                return
+
+            self._afa_registration_in_flight = True
+            action_button.disabled = True
+            self._close_action_dialog()
+
+            def _success_message(receipt: dict) -> str:
+                order_id = str(receipt.get("order_id") or "submitted")[:80]
+                try:
+                    amount = float(receipt.get("amount") or 0)
+                except (TypeError, ValueError):
+                    amount = 0.0
+                fee_text = f" iData fee: GHS {amount:.2f}." if amount > 0 else ""
+                return f"MTN AFA registration submitted. Order reference: {order_id}.{fee_text}"
+
+            afa_payload = {
+                **values,
+                "phone_number": phone,
+            }
+            # Drop sensitive form contents from the dismissed widgets as soon as
+            # the request payload is handed to the background request worker.
+            for field in fields.values():
+                field.text = ""
+            self._post_agent_action(
+                "/agent-transactions/afa-registration",
+                payload=afa_payload,
+                success_message=_success_message,
+                action_tag="afa",
+                timeout_seconds=25,
+            )
+
+        action_button.bind(on_release=_submit)
+        content.add_widget(action_button)
+        self._action_popup = show_custom_dialog(
+            self,
+            title="MTN AFA Registration",
             content_cls=content,
             close_label="Close",
             auto_dismiss=True,

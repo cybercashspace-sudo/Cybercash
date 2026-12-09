@@ -192,6 +192,89 @@ class IDataService:
 
         return data
 
+    async def register_afa(
+        self,
+        *,
+        full_name: str,
+        phone_number: str,
+        town: str,
+        occupation: str,
+        id_type: str,
+        idnumber: str,
+    ) -> dict[str, Any]:
+        """Submit AFA details to iData without persisting or logging identity data."""
+        if not self.api_key or not self.base_url:
+            raise IDataApiError("AFA registration is temporarily unavailable.")
+
+        url = f"{self.base_url}/afa-order"
+        headers = {
+            "Authorization": f"Bearer {self.api_key}",
+            "Content-Type": "application/json",
+        }
+        payload = {
+            "full_name": str(full_name or "").strip(),
+            "phone_number": str(phone_number or "").strip(),
+            "town": str(town or "").strip(),
+            "occupation": str(occupation or "").strip(),
+            "id_type": str(id_type or "").strip(),
+            "idnumber": str(idnumber or "").strip(),
+        }
+        try:
+            async with httpx.AsyncClient(timeout=httpx.Timeout(self.timeout_seconds)) as client:
+                response = await client.post(url, json=payload, headers=headers)
+        except httpx.ConnectTimeout as exc:
+            raise IDataApiError("The AFA service is temporarily unavailable. Please try again shortly.") from exc
+        except (httpx.TimeoutException, httpx.HTTPError) as exc:
+            raise IDataApiError(
+                "The provider may still be processing this registration. Do not submit it again yet; contact support with your phone number.",
+                outcome_unknown=True,
+            ) from exc
+
+        try:
+            data = response.json()
+        except ValueError:
+            data = None
+
+        if response.status_code >= 500:
+            raise IDataApiError(
+                "The provider may still be processing this registration. Do not submit it again yet; contact support.",
+                status_code=response.status_code,
+                outcome_unknown=True,
+            )
+        if response.status_code >= 400:
+            raise IDataApiError(
+                "The AFA registration was not accepted. Check the details and provider availability.",
+                status_code=response.status_code,
+            )
+        if not isinstance(data, dict):
+            raise IDataApiError(
+                "The provider response could not confirm this registration. Do not submit it again yet; contact support.",
+                status_code=response.status_code,
+                outcome_unknown=True,
+            )
+        provider_status = str(data.get("status") or "").strip().lower()
+        if provider_status not in {"success", "successful", "completed", "ok"}:
+            raise IDataApiError(
+                "The provider did not accept this AFA registration. Check the details and try again later.",
+                status_code=response.status_code,
+            )
+        if data.get("order_id") in (None, ""):
+            raise IDataApiError(
+                "The provider may have accepted this registration but returned no order reference. Do not submit it again; contact support.",
+                status_code=response.status_code,
+                outcome_unknown=True,
+            )
+
+        # Keep the identity number out of the response and application logs.
+        return {
+            "status": "success",
+            "order_id": str(data["order_id"])[:80],
+            "amount": data.get("amount"),
+            "type": "AFA",
+            "full_name": payload["full_name"],
+            "phone_number": payload["phone_number"],
+        }
+
     async def airtime_info(self) -> dict[str, Any]:
         if self._airtime_info_cache is not None and time.monotonic() - self._airtime_info_cached_at < 45:
             return dict(self._airtime_info_cache)
