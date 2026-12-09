@@ -7,10 +7,16 @@ from core.exceptions import NetworkError
 from core.message_sanitizer import extract_backend_message
 from services.api import FAST_TIMEOUT
 from services.base_service import BaseApiService
+from core.push_registration import register_push_token
 
 
 class NotificationService(BaseApiService):
     def get_notifications(self) -> list[dict]:
+        try:
+            register_push_token(self.post_json)
+        except Exception:
+            # Device push is optional and must never block the in-app feed.
+            pass
         try:
             data = self.get_json("/notifications", timeout=FAST_TIMEOUT)
         except HTTPError as exc:

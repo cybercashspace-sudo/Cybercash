@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from threading import Thread
+
 from kivy.app import App
 from kivymd.app import MDApp
 
@@ -8,6 +10,7 @@ from core.app_state import AppState
 from core.exceptions import AuthenticationError, ValidationError
 from core.message_sanitizer import extract_backend_message
 from core.session import session
+from core.push_registration import register_push_token
 from features.auth.auth_service import AuthService
 from features.auth.validators import validate_pin
 from utils.network import normalize_ghana_number
@@ -92,6 +95,20 @@ class AuthController:
                 user=profile_payload or user_payload,
                 refresh_token=str(result.get("refresh_token", "") or "").strip(),
             )
+            # Register device alerts off the UI thread; Firebase is optional until configured.
+            try:
+                auth_headers = {"Authorization": f"Bearer {token}"}
+                Thread(
+                    target=lambda: register_push_token(
+                        lambda path, payload: api_client.post(
+                            path, payload, headers=auth_headers, timeout=FAST_TIMEOUT
+                        )
+                    ),
+                    daemon=True,
+                    name="cybercash-push-registration",
+                ).start()
+            except Exception:
+                pass
             if profile_payload:
                 try:
                     session.set_user(profile_payload)

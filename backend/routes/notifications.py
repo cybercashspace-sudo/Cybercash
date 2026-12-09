@@ -1,10 +1,11 @@
 from fastapi import APIRouter, Depends, HTTPException, status
+from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.database import get_db
 from backend.dependencies.auth import get_current_user
-from backend.models import User, UserNotification
+from backend.models import DevicePushToken, User, UserNotification
 
 
 router = APIRouter(prefix="/notifications", tags=["notifications"])
@@ -56,3 +57,75 @@ async def mark_notification_read(
     notification.is_read = True
     await db.commit()
     return {"id": str(notification.id), "is_read": True, "status": "ok"}
+
+
+class DeviceTokenPayload(BaseModel):
+    token: str
+    platform: str = "android"
+
+
+@router.post("/device-token")
+async def register_device_token(
+    payload: DeviceTokenPayload,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Register this signed-in user's Firebase token without logging or returning it."""
+    import hashlib
+    from datetime import datetime, timezone
+
+    token = str(payload.token or "").strip()
+    if not token or len(token) > 4096:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Invalid device registration.")
+    token_hash = hashlib.sha256(token.encode("utf-8")).hexdigest()
+    platform = str(payload.platform or "android").strip().lower()
+    if platform != "android":
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Unsupported device platform.")
+
+    result = await db.execute(select(DevicePushToken).where(DevicePushToken.token_hash == token_hash))
+    device = result.scalar_one_or_none()
+    now = datetime.now(timezone.utc)
+    if device is None:
+        device = DevicePushToken(
+            token_hash=token_hash,
+            token=token,
+            user_id=current_user.id,
+            platform=platform,
+            is_active=True,
+            last_seen_at=now,
+        )
+        db.add(device)
+    else:
+        # Token ownership follows the active authenticated session if an install changes accounts.
+        device.token = token
+        device.user_id = current_user.id
+        device.platform = platform
+        device.is_active = True
+        device.last_seen_at = now
+    await db.commit()
+    return {"status": "ok", "registered": True}
+
+
+@router.delete("/device-token")
+async def unregister_device_token(
+    payload: DeviceTokenPayload,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    import hashlib
+
+    token = str(payload.token or "").strip()
+    if not token or len(token) > 4096:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Invalid device registration.")
+    token_hash = hashlib.sha256(token.encode("utf-8")).hexdigest()
+    result = await db.execute(
+        select(DevicePushToken).where(
+            DevicePushToken.token_hash == token_hash,
+            DevicePushToken.user_id == current_user.id,
+        )
+    )
+    device = result.scalar_one_or_none()
+    if device is not None:
+        device.is_active = False
+        await db.commit()
+    return {"status": "ok", "registered": False}

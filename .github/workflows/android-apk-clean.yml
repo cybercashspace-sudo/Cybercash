@@ -52,6 +52,31 @@ jobs:
             zlib1g-dev libncurses-dev libtinfo6 cmake libffi-dev libssl-dev \
             ccache
 
+      - name: Install Firebase Android client config when provided
+        env:
+          CYBERCASH_GOOGLE_SERVICES_JSON_B64: ${{ secrets.CYBERCASH_GOOGLE_SERVICES_JSON_B64 }}
+        run: |
+          if [ -z "${CYBERCASH_GOOGLE_SERVICES_JSON_B64:-}" ]; then
+            echo "Firebase client config is not set; the APK will build without closed-app push registration."
+            exit 0
+          fi
+          mkdir -p android
+          printf '%s' "$CYBERCASH_GOOGLE_SERVICES_JSON_B64" | base64 --decode > android/google-services.json
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          p = Path("android/google-services.json")
+          data = json.loads(p.read_text(encoding="utf-8"))
+          clients = data.get("client", [])
+          matches = [
+              item for item in clients
+              if (item.get("client_info", {}).get("android_client_info", {}).get("package_name")
+                  == "org.cybercash.cybercash")
+          ]
+          if not data.get("project_info", {}).get("project_id") or not matches:
+              raise SystemExit("Firebase config does not match org.cybercash.cybercash.")
+          PY
+
       - name: Build debug APK
         env:
           CYBERCASH_API_URL: https://www.cybercash.space

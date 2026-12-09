@@ -38,6 +38,7 @@ from backend.routes import (
     notifications,
 )
 from backend.services import transaction_email_outbox as _transaction_email_outbox
+from backend.services import push_notifications as _push_notifications
 
 # ==========================================
 # FASTAPI INIT
@@ -464,6 +465,8 @@ async def startup_background_tasks():
         from backend.services.airtime_status_worker import run_airtime_status_worker
 
         asyncio.create_task(run_airtime_status_worker())
+        if _push_notifications.push_notifications_enabled():
+            asyncio.create_task(_push_notifications.run_push_notification_worker())
 
 # ==========================================
 # CORS CONFIG

@@ -21,6 +21,8 @@ android.minapi = 24
 android.ndk = 25b
 android.archs = arm64-v8a, armeabi-v7a
 android.enable_androidx = True
+android.add_src = android_src
+android.gradle_dependencies = com.google.firebase:firebase-messaging:26.0.2
 android.accept_sdk_license = True
 android.logcat_filters = *:S python:D
 
