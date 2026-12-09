@@ -1074,7 +1074,7 @@ class AgentScreen(ResponsiveScreen):
         )
         menu_content.add_widget(
             MDLabel(
-                text="Top up wallets, manage data bundles, withdraw cash, recover items, refresh balances, or view activity.",
+                text="Top up wallets, sell airtime or data, withdraw cash, manage API access, register AFA, or buy results checkers.",
                 adaptive_height=True,
                 font_style="Body",
                 font_name=FONT_REGULAR,
