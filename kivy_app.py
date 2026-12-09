@@ -118,6 +118,8 @@ SCREEN_SPECS = {
     "data_bundle": ("screens.data_bundle", "DataBundleScreen"),
     "p2p_transfer": ("screens.p2p_transfer", "P2PTransferScreen"),
     "agent": ("screens.agent", "AgentScreen"),
+    "agent_afa_registration": ("features.agent.agent_service_forms", "AgentAfaRegistrationScreen"),
+    "agent_results_checker": ("features.agent.agent_service_forms", "AgentResultsCheckerScreen"),
     "airtime_2_cash": ("screens.airtime_cash", "AirtimeCashScreen"),
     "loans": ("screens.loans", "LoanScreen"),
     "investments": ("screens.investments", "InvestmentScreen"),
