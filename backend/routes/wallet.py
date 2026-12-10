@@ -837,31 +837,24 @@ async def transfer_funds(
         await db.close()
 
 @router.get("/me", response_model=WalletResponse)
-async def read_user_wallet( # Added async
-    db: AsyncSession = Depends(get_db), # Changed type hint
-    current_user: User = Depends(get_current_user)
+async def read_user_wallet(
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
+    """Return the persisted wallet quickly; reads must not scan the ledger or run loan maintenance."""
     try:
-        # Read-only integrity check. Never rewrite a realtime wallet during a user read.
-        _is_verified, verification_details = await verify_wallet_balance(db, current_user.id)
-        if verification_details.get("status") == "missing_wallet":
+        result = await db.execute(
+            select(Wallet).filter(Wallet.user_id == current_user.id).limit(2)
+        )
+        wallets = result.scalars().all()
+        if not wallets:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Wallet not found for this user.")
-        if verification_details.get("status") == "duplicate_wallets":
+        if len(wallets) > 1:
             raise HTTPException(
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
                 detail="Multiple wallets found. Manual investigation required.",
             )
-
-        await loan_service.run_loan_maintenance_for_user(
-            db=db,
-            user_id=current_user.id,
-            allow_auto_deduction=False,
-        )
-        result = await db.execute(select(Wallet).filter(Wallet.user_id == current_user.id))
-        wallet = result.scalars().one_or_none()
-        if not wallet:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Wallet not found for this user.")
-        return wallet
+        return wallets[0]
     finally:
         await db.close()
 
