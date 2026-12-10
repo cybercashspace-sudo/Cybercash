@@ -892,7 +892,7 @@ class AdminDashboardScreen(ActionScreen):
             height=dp(270),
         )
         customer_page_label = MDLabel(
-            text="Customer page: loading…",
+            text="Customer page: https://www.cybercash.space",
             size_hint_y=None,
             height=dp(42),
             text_size=(dp(270), None),

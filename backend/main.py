@@ -545,5 +545,5 @@ async def admin_get_transactions():
 # ==========================================
 
 @app.get("/")
-def root():
-    return {"message": "CyberCash ULTRA PRO API running 🚀"}
+async def root():
+    return await app_download.app_download_page()

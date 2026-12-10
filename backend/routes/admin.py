@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Body, Depends, HTTPException, Request, status
+from fastapi import APIRouter, Body, Depends, HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, func, or_
 from sqlalchemy.orm import selectinload
@@ -1075,7 +1075,6 @@ async def freeze_user_wallet(
 
 @router.get("/app-download")
 async def get_app_download_settings(
-    request: Request,
     db: AsyncSession = Depends(get_db),
     admin_user: User = Depends(get_admin_user),
 ):
@@ -1086,7 +1085,7 @@ async def get_app_download_settings(
             "download_url": release.download_url if release else "",
             "version": release.version if release else "",
             "updated_at": release.updated_at.isoformat() if release and release.updated_at else None,
-            "customer_page": str(request.base_url).rstrip("/") + "/download",
+            "customer_page": "https://www.cybercash.space",
         }
     finally:
         await db.close()
@@ -1094,7 +1093,6 @@ async def get_app_download_settings(
 
 @router.put("/app-download")
 async def update_app_download_settings(
-    request: Request,
     payload: dict = Body(...),
     db: AsyncSession = Depends(get_db),
     admin_user: User = Depends(get_admin_user),
@@ -1144,7 +1142,7 @@ async def update_app_download_settings(
             "download_url": release.download_url,
             "version": release.version,
             "updated_at": release.updated_at.isoformat() if release.updated_at else None,
-            "customer_page": str(request.base_url).rstrip("/") + "/download",
+            "customer_page": "https://www.cybercash.space",
         }
     except HTTPException:
         await db.rollback()
