@@ -15,6 +15,7 @@ from backend.routes import (
     wallet,
     virtualcards,
     admin,
+    app_download,
     binance_admin,
     agents,
     agent_api,
@@ -488,6 +489,7 @@ app.include_router(auth.router)
 app.include_router(wallet.router)
 app.include_router(virtualcards.router)
 app.include_router(admin.router)
+app.include_router(app_download.router)
 app.include_router(binance_admin.router)
 app.include_router(agents.router)
 app.include_router(agent_api.router)

@@ -34,3 +34,5 @@ from .checker_order import AgentCheckerOrder
 
 from .device_push_token import DevicePushToken
 from .push_notification_outbox import PushNotificationOutbox
+
+from .app_download import AppDownloadRelease

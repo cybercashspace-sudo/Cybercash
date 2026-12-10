@@ -9,10 +9,13 @@ from kivy.metrics import dp
 from kivy.properties import StringProperty
 from kivymd.app import MDApp
 from kivymd.uix.boxlayout import MDBoxLayout
+from kivymd.uix.button import MDRaisedButton
+from kivymd.uix.textfield import MDTextField
 from kivymd.uix.label import MDLabel
 
 from core.screen_actions import ActionScreen
 from core.navigation import navigate
+from core.popup_manager import show_custom_dialog
 
 KV = """
 #:import dp kivy.metrics.dp
@@ -529,6 +532,29 @@ KV = """
                                 text_color: app.ui_text_primary
                                 bold: True
 
+                    MDCard:
+                        radius: [dp(16 * root.layout_scale)]
+                        md_bg_color: app.ui_surface_soft
+                        elevation: 0
+                        ripple_behavior: True
+                        padding: [dp(8 * root.layout_scale)] * 4
+                        on_release: root.open_app_download_settings()
+                        MDBoxLayout:
+                            orientation: "vertical"
+                            spacing: dp(2 * root.layout_scale)
+                            MDIconButton:
+                                icon: "android"
+                                theme_text_color: "Custom"
+                                text_color: app.gold
+                                pos_hint: {"center_x": 0.5}
+                                disabled: True
+                            MDLabel:
+                                text: "App Download\nLink"
+                                halign: "center"
+                                theme_text_color: "Custom"
+                                text_color: app.ui_text_primary
+                                bold: True
+
                 MDLabel:
                     text: "Platform Activity"
                     theme_text_color: "Custom"
@@ -599,6 +625,7 @@ class AdminDashboardScreen(ActionScreen):
         self._screen_generation = 0
         self._dashboard_loading = False
         self._binance_loading = False
+        self._app_download_save_busy = False
 
     def on_pre_enter(self):
         app = MDApp.get_running_app()
@@ -856,6 +883,133 @@ class AdminDashboardScreen(ActionScreen):
 
     def open_admin_notifications(self):
         self._show_popup("Notifications", "No notifications configured yet.")
+
+    def open_app_download_settings(self):
+        content = MDBoxLayout(
+            orientation="vertical",
+            spacing=dp(8),
+            size_hint_y=None,
+            height=dp(270),
+        )
+        customer_page_label = MDLabel(
+            text="Customer page: loading…",
+            size_hint_y=None,
+            height=dp(42),
+            text_size=(dp(270), None),
+            adaptive_height=True,
+        )
+        content.add_widget(customer_page_label)
+        url_field = MDTextField(
+            hint_text="Public APK download link",
+            helper_text="Use a direct HTTPS download link.",
+            helper_text_mode="on_focus",
+            mode="rectangle",
+            size_hint_y=None,
+            height=dp(64),
+        )
+        version_field = MDTextField(
+            hint_text="Version label (optional)",
+            helper_text="For example: 1.2.0",
+            helper_text_mode="on_focus",
+            mode="rectangle",
+            size_hint_y=None,
+            height=dp(64),
+        )
+        content.add_widget(url_field)
+        content.add_widget(version_field)
+        save_button = MDRaisedButton(
+            text="Save download link",
+            size_hint_x=1,
+            size_hint_y=None,
+            height=dp(46),
+        )
+        popup_holder = {"popup": None}
+        save_button.bind(
+            on_release=lambda *_args: self._submit_app_download_settings(
+                url_field, version_field, save_button, popup_holder["popup"]
+            )
+        )
+        content.add_widget(save_button)
+
+        popup = show_custom_dialog(
+            self,
+            title="Customer App Download",
+            content_cls=content,
+            close_label="Close",
+        )
+        if popup is None:
+            return
+        popup_holder["popup"] = popup
+        Thread(
+            target=self._load_app_download_settings_worker,
+            args=(url_field, version_field, customer_page_label, popup),
+            daemon=True,
+        ).start()
+
+    def _load_app_download_settings_worker(self, url_field, version_field, customer_page_label, popup) -> None:
+        try:
+            ok, payload = self._request("GET", "/admin/app-download")
+        except Exception:
+            ok, payload = False, {}
+        Clock.schedule_once(
+            lambda _dt: self._apply_app_download_settings(ok, payload, url_field, version_field, customer_page_label, popup)
+        )
+
+    def _apply_app_download_settings(self, ok: bool, payload: object, url_field, version_field, customer_page_label, popup) -> None:
+        if not ok or not isinstance(payload, dict) or getattr(self, "_active_dialog", None) is not popup:
+            return
+        url_field.text = str(payload.get("download_url") or "")
+        version_field.text = str(payload.get("version") or "")
+        customer_page_label.text = "Customer page: " + str(payload.get("customer_page") or "/download")
+
+    def _submit_app_download_settings(self, url_field, version_field, button, popup) -> None:
+        if popup is None or self._app_download_save_busy:
+            return
+        download_url = str(url_field.text or "").strip()
+        version = str(version_field.text or "").strip()
+        if not download_url:
+            self._show_popup("App Download", "Enter the public APK download link first.")
+            return
+
+        self._app_download_save_busy = True
+        button.disabled = True
+        button.text = "Saving..."
+        Thread(
+            target=self._save_app_download_settings_worker,
+            args=(download_url, version, button, popup),
+            daemon=True,
+        ).start()
+
+    def _save_app_download_settings_worker(self, download_url: str, version: str, button, popup) -> None:
+        try:
+            ok, payload = self._request(
+                "PUT",
+                "/admin/app-download",
+                payload={"download_url": download_url, "version": version},
+            )
+        except Exception:
+            ok, payload = False, {}
+        Clock.schedule_once(
+            lambda _dt: self._apply_saved_app_download_settings(ok, payload, button, popup)
+        )
+
+    def _apply_saved_app_download_settings(self, ok: bool, payload: object, button, popup) -> None:
+        self._app_download_save_busy = False
+        button.disabled = False
+        button.text = "Save download link"
+        if ok and isinstance(payload, dict):
+            if getattr(self, "_active_dialog", None) is popup:
+                popup.dismiss()
+            self._set_feedback("Customer APK link updated.", "success")
+            self._show_popup(
+                "Download Link Updated",
+                "Customers can download the latest APK from " + str(payload.get("customer_page") or "/download") + ".",
+            )
+            return
+
+        detail = payload.get("detail") if isinstance(payload, dict) else None
+        message = str(detail or "Could not save the download link. Check your connection and try again.")
+        self._show_popup("App Download", message)
 
     def open_withdrawals(self):
         self._goto("admin_withdrawals", title="Withdrawals")

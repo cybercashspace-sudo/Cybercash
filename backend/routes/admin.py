@@ -1,10 +1,11 @@
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Body, Depends, HTTPException, Request, status
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, func, or_
 from sqlalchemy.orm import selectinload
 from typing import List, Optional
 from datetime import datetime, timezone
 import json
+from urllib.parse import urlsplit
 import uuid
 
 from .. import schemas # Added import
@@ -24,6 +25,7 @@ from backend.models import (
     Wallet,
 )
 from backend.models import BundleCatalog
+from backend.models.app_download import AppDownloadRelease
 from backend.schemas.agent import AgentResponse, AgentUpdate # Corrected import
 from backend.schemas.account import AccountResponse # Corrected import
 from backend.schemas.payment import PaymentResponse # Corrected import
@@ -1070,6 +1072,92 @@ async def freeze_user_wallet(
         return db_wallet
     finally:
         await db.close()
+
+@router.get("/app-download")
+async def get_app_download_settings(
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+    admin_user: User = Depends(get_admin_user),
+):
+    try:
+        result = await db.execute(select(AppDownloadRelease).filter(AppDownloadRelease.id == 1))
+        release = result.scalars().first()
+        return {
+            "download_url": release.download_url if release else "",
+            "version": release.version if release else "",
+            "updated_at": release.updated_at.isoformat() if release and release.updated_at else None,
+            "customer_page": str(request.base_url).rstrip("/") + "/download",
+        }
+    finally:
+        await db.close()
+
+
+@router.put("/app-download")
+async def update_app_download_settings(
+    request: Request,
+    payload: dict = Body(...),
+    db: AsyncSession = Depends(get_db),
+    admin_user: User = Depends(get_admin_user),
+):
+    download_url = str(payload.get("download_url") or "").strip()
+    version = str(payload.get("version") or "").strip()
+
+    try:
+        parsed_url = urlsplit(download_url)
+        valid_url = (
+            parsed_url.scheme.lower() == "https"
+            and bool(parsed_url.hostname)
+            and not parsed_url.username
+            and not parsed_url.password
+            and len(download_url) <= 2048
+            and not any(character.isspace() for character in download_url)
+        )
+    except ValueError:
+        valid_url = False
+
+    if not valid_url:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Enter a valid public HTTPS APK download link.",
+        )
+    if len(version) > 40 or any(character in version for character in "\r\n"):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Enter a version label up to 40 characters.",
+        )
+
+    try:
+        result = await db.execute(
+            select(AppDownloadRelease).filter(AppDownloadRelease.id == 1).with_for_update()
+        )
+        release = result.scalars().first()
+        if release is None:
+            release = AppDownloadRelease(id=1)
+            db.add(release)
+
+        release.download_url = download_url
+        release.version = version
+        release.updated_by_user_id = admin_user.id
+        await db.commit()
+        await db.refresh(release)
+        return {
+            "download_url": release.download_url,
+            "version": release.version,
+            "updated_at": release.updated_at.isoformat() if release.updated_at else None,
+            "customer_page": str(request.base_url).rstrip("/") + "/download",
+        }
+    except HTTPException:
+        await db.rollback()
+        raise
+    except Exception:
+        await db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="The app download link could not be saved. Please try again.",
+        )
+    finally:
+        await db.close()
+
 
 @router.get("/settings/agent-registration-fee", response_model=float)
 async def get_agent_registration_fee(
