@@ -16,6 +16,7 @@ from core.screen_actions import ActionScreen
 from utils.formatter import safe_float
 from core.paystack_checkout import open_paystack_checkout, warmup_paystack_checkout
 from core.navigation import navigate
+from core.session import session
 from utils.network import normalize_ghana_number
 
 MIN_PAYSTACK_DEPOSIT_GHS = 1.0
@@ -840,11 +841,13 @@ class WalletScreen(ActionScreen):
 
     def _load_deposit_dashboard_worker(self, sequence: int) -> None:
         greeting_text = "Hello"
-        ok, payload = self._request("GET", "/auth/me")
-        if ok and isinstance(payload, dict):
-            first_name = self._extract_first_name(payload)
-            if first_name:
-                greeting_text = f"Hello, {first_name}"
+        try:
+            user_payload = session.get_user() or {}
+        except Exception:
+            user_payload = {}
+        first_name = self._extract_first_name(user_payload)
+        if first_name:
+            greeting_text = f"Hello, {first_name}"
 
         recent_left = "No activity\nyet"
         recent_amount = ""
