@@ -590,7 +590,20 @@ class CyberCashApp(MDApp):
         return bool(getattr(self, "is_admin", False)) or role in {"admin", "super_admin"}
 
     def consume_admin_dashboard_entry(self) -> bool:
+        """Authorize Admin Dashboard entry only for admins coming from Home.
+
+        The ScreenManager can dispatch on_pre_enter just after a short transition.
+        In that window the one-shot flag may already have been consumed or cleared,
+        so also validate the recorded navigation source. This keeps the dashboard
+        reachable from Home without weakening the admin role check.
+        """
+        manager = getattr(self, "root", None)
+        current = str(getattr(manager, "current", "") or "").strip() if manager else ""
+        previous = str(getattr(manager, "previous_screen", "") or "").strip() if manager else ""
+        history = list(getattr(manager, "_cybercash_screen_history", []) or []) if manager else []
+        came_from_home = previous == "home" or bool(history and str(history[-1] or "").strip() == "home")
         authorized = bool(getattr(self, "_admin_dashboard_entry_authorized", False))
+        authorized = authorized or (current == "admin_dashboard" and came_from_home)
         self._admin_dashboard_entry_authorized = False
         return authorized and self._is_admin_account()
 
