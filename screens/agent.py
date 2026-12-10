@@ -423,7 +423,7 @@ KV = """
                                     anchor_y: "center"
 
                                     MDIconButton:
-                                        icon: "wallet-plus"
+                                        icon: "plus"
                                         icon_size: str(20 * root.icon_scale) + "sp"
                                         size_hint: None, None
                                         size: dp(22 * root.layout_scale), dp(22 * root.layout_scale)
@@ -432,7 +432,7 @@ KV = """
                                         disabled: True
 
                             MDLabel:
-                                text: "Fund"
+                                text: "Deposit"
                                 bold: True
                                 valign: "center"
                                 font_style: "Title"
@@ -471,7 +471,7 @@ KV = """
                                     anchor_y: "center"
 
                                     MDIconButton:
-                                        icon: "cash-fast"
+                                        icon: "cash-minus"
                                         icon_size: str(20 * root.icon_scale) + "sp"
                                         size_hint: None, None
                                         size: dp(22 * root.layout_scale), dp(22 * root.layout_scale)
