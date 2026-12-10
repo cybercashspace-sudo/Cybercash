@@ -414,9 +414,11 @@ KV = """
                             MDCard:
                                 size_hint: None, None
                                 size: dp(38 * root.layout_scale), dp(38 * root.layout_scale)
+                                pos_hint: {"center_y": 0.5}
                                 radius: [dp(11 * root.layout_scale)]
                                 md_bg_color: 0.58, 0.40, 0.15, 0.56
                                 elevation: 0
+                                padding: 0
 
                                 AnchorLayout:
                                     anchor_x: "center"
@@ -462,9 +464,11 @@ KV = """
                             MDCard:
                                 size_hint: None, None
                                 size: dp(38 * root.layout_scale), dp(38 * root.layout_scale)
+                                pos_hint: {"center_y": 0.5}
                                 radius: [dp(11 * root.layout_scale)]
                                 md_bg_color: 0.10, 0.24, 0.19, 0.82
                                 elevation: 0
+                                padding: 0
 
                                 AnchorLayout:
                                     anchor_x: "center"
