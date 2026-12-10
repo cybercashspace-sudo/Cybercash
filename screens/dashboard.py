@@ -29,6 +29,7 @@ from core.message_sanitizer import extract_backend_message, sanitize_backend_mes
 from core.paystack_checkout import open_paystack_checkout, warmup_paystack_checkout
 from core.pull_refresh import PullToRefreshMixin
 from core.session import session
+from storage import get_wallet_balance_cache, save_wallet_balance_cache
 from core.popup_manager import show_confirm_dialog, show_custom_dialog, show_message_dialog
 from components.app_snackbar import show_app_snackbar
 from utils.formatter import safe_float
@@ -366,6 +367,14 @@ KV = """
                             font_size: sp(37 * root.text_scale)
                             theme_text_color: "Custom"
                             text_color: app.gold
+                        MDLabel:
+                            text: root.balance_sync_label
+                            size_hint_y: None
+                            height: dp(16 * root.layout_scale)
+                            font_size: sp(11 * root.text_scale)
+                            theme_text_color: "Custom"
+                            text_color: app.ui_text_secondary
+                            shorten: True
 
                 MDBoxLayout:
                     size_hint_y: None
@@ -708,6 +717,7 @@ class DashboardScreen(PullToRefreshMixin, MDScreen):
     balance_loaded = BooleanProperty(False)
     balance_hidden = BooleanProperty(False)
     balance_display = StringProperty("GHS —")
+    balance_sync_label = StringProperty("Loading live balance…")
     is_agent_valid = BooleanProperty(False)
     is_admin_user = BooleanProperty(False)
     notification_badge_text = StringProperty("")
@@ -749,6 +759,64 @@ class DashboardScreen(PullToRefreshMixin, MDScreen):
                 return candidate
         return ""
 
+    def _wallet_cache_account_key(self) -> str:
+        """Create a non-reversible cache namespace from the signed-in account identifier."""
+        app = MDApp.get_running_app()
+        app_state = getattr(app, "app_state", None) if app is not None else None
+        users = [
+            getattr(app_state, "user", {}) if app_state is not None else {},
+            session.get_user() or {},
+        ]
+        for user in users:
+            if not isinstance(user, dict):
+                continue
+            for field in ("momo_number", "phone_number", "phone", "mobile", "identifier", "user_id", "id", "email"):
+                value = str(user.get(field) or "").strip()
+                if not value:
+                    continue
+                normalized = "".join(ch for ch in value if ch.isdigit()) if field in {
+                    "momo_number", "phone_number", "phone", "mobile"
+                } else value.lower()
+                if len(normalized) < 6:
+                    continue
+                return hashlib.sha256(f"{field}:{normalized}".encode("utf-8")).hexdigest()
+        pending_momo = str(getattr(app, "pending_momo", "") or "").strip() if app is not None else ""
+        digits = "".join(ch for ch in pending_momo if ch.isdigit())
+        if len(digits) >= 8:
+            return hashlib.sha256(f"momo_number:{digits}".encode("utf-8")).hexdigest()
+        return ""
+
+    def _restore_cached_wallet_balance(self) -> None:
+        account_key = self._wallet_cache_account_key()
+        cached = get_wallet_balance_cache(account_key) if account_key else None
+        if not isinstance(cached, dict):
+            self.balance_sync_label = "Loading live balance…"
+            return
+        try:
+            balance = float(cached.get("balance"))
+            if not math.isfinite(balance) or balance < 0:
+                return
+        except (TypeError, ValueError, OverflowError):
+            return
+        self.wallet_balance = balance
+        self.balance_loaded = True
+        self._update_balance_display()
+        self.balance_sync_label = "Saved balance · syncing live"
+
+    def _save_wallet_balance_cache(self, balance: float) -> None:
+        account_key = self._wallet_cache_account_key()
+        if not account_key:
+            return
+        try:
+            threading.Thread(
+                target=save_wallet_balance_cache,
+                args=(account_key, balance),
+                daemon=True,
+                name="wallet-balance-cache",
+            ).start()
+        except Exception:
+            pass
+
     def on_pre_enter(self):
         app = MDApp.get_running_app()
         token = str(getattr(app, "access_token", "") or "").strip()
@@ -760,6 +828,10 @@ class DashboardScreen(PullToRefreshMixin, MDScreen):
             self._recent_activity_rows = []
             self._render_recent_activity([])
             self._session_fingerprint = fingerprint
+            if token:
+                self._restore_cached_wallet_balance()
+            else:
+                self.balance_sync_label = "Sign in to load your balance"
         self._refresh_responsive_metrics()
         self.is_admin_user = self._has_admin_access()
         self._refresh_notification_badge()
@@ -1316,6 +1388,8 @@ class DashboardScreen(PullToRefreshMixin, MDScreen):
             self.wallet_balance = balance
             self.balance_loaded = True
             self._update_balance_display()
+            self.balance_sync_label = "Updated just now"
+            self._save_wallet_balance_cache(balance)
             self.dashboard_status = "Balance updated just now"
         elif kind == "transactions" and isinstance(payload, list):
             self._recent_activity_rows = [row for row in payload if isinstance(row, dict)]
