@@ -158,6 +158,29 @@ def _resize_label_text(label: Label):
     )
 
 
+def _make_title_row(title: str, icon: str) -> BoxLayout:
+    row = BoxLayout(
+        orientation="horizontal",
+        size_hint_y=None,
+        height=dp(56),
+        spacing=dp(8),
+    )
+    row.add_widget(_make_dialog_icon(icon))
+    title_label = Label(
+        text=_friendly_title(title),
+        color=_ACCENT_GOLD,
+        halign="left",
+        valign="middle",
+        font_size="18sp",
+        bold=True,
+        shorten=True,
+        size_hint=(1, 1),
+    )
+    title_label.bind(size=lambda label, size: setattr(label, "text_size", size))
+    row.add_widget(title_label)
+    return row
+
+
 class SwipeDismissPopup(Popup):
     """Allow a left-edge right-swipe to close a modal on touch devices."""
 
@@ -184,16 +207,27 @@ class SwipeDismissPopup(Popup):
         return super().on_touch_up(touch)
 
 
-def _make_popup(title: str, content, *, auto_dismiss: bool = False, height: float = 320) -> Popup:
+def _make_popup(
+    title: str,
+    content,
+    *,
+    icon: str = "information-outline",
+    auto_dismiss: bool = False,
+    height: float = 320,
+) -> Popup:
+    popup_content = BoxLayout(orientation="vertical", spacing=dp(4))
+    popup_content.add_widget(_make_title_row(title, icon))
+    popup_content.add_widget(content)
+
     popup = SwipeDismissPopup(
-        title=_friendly_title(title),
-        content=content,
+        title="",
+        content=popup_content,
         auto_dismiss=bool(auto_dismiss),
         size_hint=(0.9, None),
         height=dp(height),
         separator_color=_ACCENT_GOLD,
         title_color=_ACCENT_GOLD,
-        title_size="18sp",
+        title_size=dp(1),
         background_color=_DIALOG_BG_COLOR,
     )
     return popup
@@ -242,8 +276,6 @@ def show_message_dialog(
     message_label = _make_text_label(friendly_message)
     _resize_label_text(message_label)
 
-    container.add_widget(_make_dialog_icon("information-outline"))
-
     scroll = ScrollView(do_scroll_x=False, bar_width=dp(3))
     message_box = BoxLayout(orientation="vertical", size_hint_y=None, padding=[0, 0, dp(4), 0])
     message_box.bind(minimum_height=message_box.setter("height"))
@@ -276,7 +308,13 @@ def show_message_dialog(
     container.add_widget(scroll)
     container.add_widget(actions)
 
-    popup = _make_popup(_friendly_title(title, friendly_message), container, auto_dismiss=False, height=360)
+    popup = _make_popup(
+        _friendly_title(title, friendly_message),
+        container,
+        icon="information-outline",
+        auto_dismiss=False,
+        height=360,
+    )
     _bind_popup_lifecycle(owner, popup)
     popup.bind(on_dismiss=_resolve_close)
     owner._active_dialog = popup
@@ -316,8 +354,6 @@ def show_confirm_dialog(
     message_label = _make_text_label(_friendly_message(message))
     _resize_label_text(message_label)
 
-    container.add_widget(_make_dialog_icon("help-circle-outline"))
-
     scroll = ScrollView(do_scroll_x=False, bar_width=dp(3))
     message_box = BoxLayout(orientation="vertical", size_hint_y=None, padding=[0, 0, dp(4), 0])
     message_box.bind(minimum_height=message_box.setter("height"))
@@ -356,7 +392,13 @@ def show_confirm_dialog(
     container.add_widget(scroll)
     container.add_widget(actions)
 
-    popup = _make_popup(title or "Confirm Action", container, auto_dismiss=False, height=360)
+    popup = _make_popup(
+        title or "Confirm Action",
+        container,
+        icon="help-circle-outline",
+        auto_dismiss=False,
+        height=360,
+    )
     _bind_popup_lifecycle(owner, popup)
     popup.bind(on_dismiss=_resolve_cancel)
     owner._active_dialog = popup
@@ -419,7 +461,13 @@ def show_custom_dialog(
     container.add_widget(content_holder)
     container.add_widget(actions)
 
-    popup = _make_popup(title, container, auto_dismiss=bool(auto_dismiss), height=430)
+    popup = _make_popup(
+        title,
+        container,
+        icon="information-outline",
+        auto_dismiss=bool(auto_dismiss),
+        height=430,
+    )
     _bind_popup_lifecycle(owner, popup)
     popup.bind(on_dismiss=_resolve_close)
     owner._active_dialog = popup
