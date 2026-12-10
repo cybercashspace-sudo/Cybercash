@@ -2,6 +2,7 @@ import json
 import os
 import threading
 import uuid
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Callable
 from datetime import datetime, timezone
 
@@ -749,6 +750,7 @@ class AgentScreen(ResponsiveScreen):
         self._afa_request_uncertain = False
         self._checker_request_in_flight = False
         self._checker_pending_order = None
+        self._agent_load_generation = 0
 
     @staticmethod
     def _resolve_avatar_source() -> str:
@@ -771,6 +773,7 @@ class AgentScreen(ResponsiveScreen):
         self.load_transactions()
 
     def on_leave(self, *_args):
+        self._agent_load_generation += 1
         self._close_more_actions_dialog()
         parent_on_leave = getattr(super(), "on_leave", None)
         if callable(parent_on_leave):
@@ -1437,60 +1440,95 @@ class AgentScreen(ResponsiveScreen):
             self._render_transactions([])
             return
 
+        self._agent_load_generation += 1
+        generation = self._agent_load_generation
         self.status_text = "Loading agent activity..."
-        threading.Thread(target=self._load_transactions_worker, args=(token,), daemon=True).start()
+        threading.Thread(
+            target=self._load_transactions_worker,
+            args=(token, generation),
+            daemon=True,
+        ).start()
 
-    def _load_transactions_worker(self, token: str):
+    def _load_transactions_worker(self, token: str, generation: int):
         headers = {"Authorization": f"Bearer {token}"}
-        structure_payload = {}
-        history_payload = []
-        agent_payload = {}
+        payloads = {"structure": {}, "history": [], "agent": {}}
         error_text = ""
+        endpoints = {
+            "agent": "/agents/me",
+            "structure": "/agent-transactions/me/wallet-structure",
+            "history": "/agent-transactions/me/history",
+        }
 
-        try:
-            agent_resp = requests.get(f"{API_URL}/agents/me", headers=headers, timeout=12)
-            agent_json = agent_resp.json() if agent_resp.content else {}
-            if agent_resp.status_code < 400 and isinstance(agent_json, dict):
-                agent_payload = agent_json
-            elif not error_text:
-                error_text = (
-                    extract_backend_message(agent_json, fallback="Unable to load agent profile.")
-                    if isinstance(agent_json, dict)
-                    else "Unable to load agent profile."
-                )
-        except Exception as exc:
-            if not error_text:
-                error_text = sanitize_backend_message(exc, fallback="Agent profile sync unavailable.")
-
-        try:
-            summary_resp = requests.get(f"{API_URL}/agent-transactions/me/wallet-structure", headers=headers, timeout=12)
-            summary_json = summary_resp.json() if summary_resp.content else {}
-            if summary_resp.status_code < 400 and isinstance(summary_json, dict):
-                structure_payload = summary_json
-            else:
-                error_text = extract_backend_message(summary_json, fallback="Unable to load wallet structure.")
-        except Exception as exc:
-            error_text = sanitize_backend_message(exc, fallback="Summary sync unavailable.")
-
-        try:
-            history_resp = requests.get(f"{API_URL}/agent-transactions/me/history", headers=headers, timeout=12)
-            history_json = history_resp.json() if history_resp.content else []
-            if history_resp.status_code < 400 and isinstance(history_json, list):
-                history_payload = history_json
-            elif not error_text:
-                error_text = extract_backend_message(history_json, fallback="Unable to load transactions.")
-        except Exception as exc:
-            if not error_text:
-                error_text = sanitize_backend_message(exc, fallback="History sync unavailable.")
+        # Fetch independent data together. Paint the balance as soon as its
+        # response arrives so slow profile/history requests cannot delay it.
+        with ThreadPoolExecutor(max_workers=3, thread_name_prefix="agent-dashboard") as executor:
+            futures = {
+                executor.submit(requests.get, f"{API_URL}{path}", headers=headers, timeout=(4, 8)): kind
+                for kind, path in endpoints.items()
+            }
+            for future in as_completed(futures):
+                kind = futures[future]
+                try:
+                    response = future.result()
+                    payload = response.json() if response.content else ({} if kind != "history" else [])
+                    expected = list if kind == "history" else dict
+                    if response.status_code < 400 and isinstance(payload, expected):
+                        payloads[kind] = payload
+                        if kind == "structure":
+                            Clock.schedule_once(
+                                lambda _dt, data=payload, load_id=generation, session_token=token:
+                                    self._apply_agent_balance_progress(data, session_token, load_id),
+                                0,
+                            )
+                    elif not error_text:
+                        fallback = {
+                            "agent": "Unable to load agent profile.",
+                            "structure": "Unable to load wallet structure.",
+                            "history": "Unable to load transactions.",
+                        }[kind]
+                        error_text = extract_backend_message(payload, fallback=fallback)
+                except Exception as exc:
+                    if not error_text:
+                        fallback = {
+                            "agent": "Agent profile sync unavailable.",
+                            "structure": "Summary sync unavailable.",
+                            "history": "History sync unavailable.",
+                        }[kind]
+                        error_text = sanitize_backend_message(exc, fallback=fallback)
 
         Clock.schedule_once(
             lambda _dt: self._apply_agent_data(
-                structure_payload=structure_payload,
-                history_payload=history_payload,
-                agent_payload=agent_payload,
+                structure_payload=payloads["structure"],
+                history_payload=payloads["history"],
+                agent_payload=payloads["agent"],
                 error_text=error_text,
+                token=token,
+                generation=generation,
             )
         )
+
+    def _apply_agent_balance_progress(self, structure_payload: dict, token: str, generation: int):
+        app = MDApp.get_running_app()
+        if generation != self._agent_load_generation or app is None:
+            return
+        if str(getattr(app, "access_token", "") or "").strip() != token:
+            return
+        try:
+            float_balance = float(structure_payload.get("agent_float_balance", 0.0) or 0.0)
+            commission_balance = float(structure_payload.get("agent_commission_balance", 0.0) or 0.0)
+            if not (float_balance == float_balance and commission_balance == commission_balance):
+                return
+        except (TypeError, ValueError, OverflowError):
+            return
+        self.float_display = f"GHS {float_balance:,.2f}"
+        self.commission_display = f"GHS {commission_balance:,.2f}"
+        self.agent_total_balance = float_balance + commission_balance
+        self._update_balance_display()
+        try:
+            tx_count = int(structure_payload.get("agent_transaction_count", 0) or 0)
+            self.total_transactions_label = f"{tx_count} total"
+        except (TypeError, ValueError, OverflowError):
+            pass
 
     def _apply_agent_data(
         self,
@@ -1498,7 +1536,14 @@ class AgentScreen(ResponsiveScreen):
         history_payload: list[dict],
         agent_payload: dict,
         error_text: str,
+        token: str = "",
+        generation: int = 0,
     ):
+        app = MDApp.get_running_app()
+        if generation != self._agent_load_generation or app is None:
+            return
+        if str(getattr(app, "access_token", "") or "").strip() != token:
+            return
         float_balance = 0.0
         commission_balance = 0.0
         if structure_payload:
