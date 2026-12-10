@@ -340,7 +340,7 @@ class P2PTransferScreen(ActionScreen):
 
     def _load_wallet_worker(self, notify: bool) -> None:
         try:
-            ok, payload = self._request("GET", "/wallet/me", timeout=(4, 8))
+            ok, payload = self._request("GET", "/wallet/me", timeout=(1.5, 5))
         except Exception:
             ok, payload = False, {"detail": "Wallet balance is unavailable. Check your connection."}
         Clock.schedule_once(lambda _dt: self._apply_wallet_result(ok, payload, notify))
@@ -557,8 +557,34 @@ class P2PTransferScreen(ActionScreen):
             self.update_transfer_preview("")
             self._transfer_idempotency_key = ""
             self._transfer_idempotency_fingerprint = None
-            self.load_wallet()
-            self.load_fee_status()
+
+            # The transfer response already contains the committed sender
+            # balance and the fee allowance used by the server. Reflect those
+            # authoritative values immediately instead of making two more
+            # requests after every successful send.
+            try:
+                balance = float(payload.get("balance"))
+            except (TypeError, ValueError, OverflowError):
+                balance = float("nan")
+            if math.isfinite(balance) and balance >= 0:
+                self.balance_display = f"GHS {balance:,.2f}"
+                self.wallet_status = "Live balance"
+                self.wallet_is_live = True
+
+            free_limit = self._number(payload.get("p2p_daily_free_limit"), self._p2p_free_limit)
+            sent_before = self._number(payload.get("p2p_total_sent_today_before"), self._p2p_total_sent_today)
+            if free_limit > 0:
+                self._p2p_free_limit = free_limit
+                self._p2p_total_sent_today = round(sent_before + amount, 2)
+                self._p2p_free_remaining = max(0.0, round(free_limit - self._p2p_total_sent_today, 2))
+                self._fee_loaded_at = time.monotonic()
+                self.fee_status_text = f"Free today: GHS {self._p2p_free_remaining:,.2f}"
+                self.update_transfer_preview("")
+
+            # Fall back to a live refresh only if an older backend omits the
+            # committed balance from its transfer response.
+            if not self.wallet_is_live:
+                self.load_wallet()
             return
 
         detail = self._extract_detail(payload)
