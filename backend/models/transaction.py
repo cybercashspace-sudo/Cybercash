@@ -1,10 +1,19 @@
-from sqlalchemy import Column, Integer, String, Numeric, Float, DateTime, ForeignKey, UniqueConstraint
+from sqlalchemy import Column, Integer, String, Numeric, Float, DateTime, ForeignKey, Index, UniqueConstraint
 from sqlalchemy.sql import func
 from sqlalchemy.orm import relationship
 from backend.database import Base
 
 class Transaction(Base):
     __tablename__ = "transactions"
+    __table_args__ = (
+        Index(
+            "ix_transactions_user_type_status_timestamp",
+            "user_id",
+            "type",
+            "status",
+            "timestamp",
+        ),
+    )
 
     id = Column(Integer, primary_key=True, index=True)
     
