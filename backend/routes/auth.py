@@ -578,7 +578,7 @@ async def login(data: LoginSchema, request: Request, db: AsyncSession = Depends(
     user.last_login_ip = request.client.host if request.client else None
     db.add(user)
     await db.commit()
-    await _verify_wallet_for_authenticated_user(db, user.id)
+    # Keep login quick; wallet reconciliation runs in repair/financial flows.
 
     access_token = create_jwt(user.id, token_version=int(user.token_version or 0))
 
@@ -671,7 +671,7 @@ async def access_account(
             user.last_login_device_id = data.device_id
         db.add(user)
         await db.commit()
-        await _verify_wallet_for_authenticated_user(db, user.id)
+        # Keep login quick; wallet reconciliation runs in repair/financial flows.
         token = create_jwt(user.id, token_version=int(user.token_version or 0))
         role = str(user.role or ("agent" if bool(user.is_agent) else "user")).strip().lower()
         return {
