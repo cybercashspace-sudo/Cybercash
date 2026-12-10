@@ -64,7 +64,7 @@ async def _resolve_p2p_total_sent_today(db: AsyncSession, *, user_id: int) -> De
     day_end = day_start + timedelta(days=1)
 
     result = await db.execute(
-        select(Transaction).filter(
+        select(Transaction.metadata_json, Transaction.amount).filter(
             Transaction.user_id == user_id,
             Transaction.type == TransactionType.TRANSFER,
             Transaction.status == "completed",
@@ -72,11 +72,11 @@ async def _resolve_p2p_total_sent_today(db: AsyncSession, *, user_id: int) -> De
             Transaction.timestamp < day_end,
         )
     )
-    transactions = result.scalars().all()
+    transactions = result.all()
 
     total_sent = Decimal("0.00")
-    for tx in transactions:
-        metadata = _safe_load_metadata(tx.metadata_json)
+    for metadata_json, transaction_amount in transactions:
+        metadata = _safe_load_metadata(metadata_json)
         if str(metadata.get("direction", "")).lower() != "send":
             continue
         if str(metadata.get("transfer_kind", "")).lower() != "wallet_transfer":
@@ -84,7 +84,7 @@ async def _resolve_p2p_total_sent_today(db: AsyncSession, *, user_id: int) -> De
 
         transferred_amount = metadata.get("transferred_amount")
         if transferred_amount is None:
-            transferred_amount = abs(Decimal(str(tx.amount or "0.00")))
+            transferred_amount = abs(Decimal(str(transaction_amount or "0.00")))
             fee = Decimal(str(metadata.get("transfer_fee", "0.00")))
             transferred_amount = max(Decimal("0.00"), transferred_amount - fee)
         total_sent += Decimal(str(transferred_amount or "0.00"))
