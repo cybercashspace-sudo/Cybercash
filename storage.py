@@ -2,6 +2,7 @@ import os
 import base64
 import json
 import hashlib
+import math
 import time
 from kivy.app import App
 
@@ -101,6 +102,53 @@ def _write_secure_data(data: dict):
     except Exception:
         pass
 
+
+
+def save_wallet_balance_cache(account_key: str, balance: float, saved_at: float | None = None) -> None:
+    """Persist one encrypted, account-scoped display hint; never store auth credentials here."""
+    if Fernet is None:
+        return
+    try:
+        key = str(account_key or "").strip().lower()
+        amount = float(balance)
+        timestamp = float(saved_at if saved_at is not None else time.time())
+        if len(key) != 64 or not all(ch in "0123456789abcdef" for ch in key):
+            return
+        if not math.isfinite(amount) or amount < 0 or not math.isfinite(timestamp):
+            return
+        data = _read_secure_data()
+        data["wallet_balance_cache"] = {
+            "account_key": key,
+            "balance_cents": int(round(amount * 100)),
+            "saved_at": timestamp,
+        }
+        _write_secure_data(data)
+    except Exception:
+        return
+
+
+def get_wallet_balance_cache(account_key: str, max_age_seconds: float = 86400.0) -> dict | None:
+    """Return a recent cache only for the currently authenticated account."""
+    if Fernet is None:
+        return None
+    try:
+        key = str(account_key or "").strip().lower()
+        if len(key) != 64 or not all(ch in "0123456789abcdef" for ch in key):
+            return None
+        data = _read_secure_data()
+        cached = data.get("wallet_balance_cache")
+        if not isinstance(cached, dict) or cached.get("account_key") != key:
+            return None
+        saved_at = float(cached.get("saved_at", 0) or 0)
+        age = time.time() - saved_at
+        if age < 0 or age > max(0.0, float(max_age_seconds)):
+            return None
+        cents = int(cached.get("balance_cents"))
+        if cents < 0:
+            return None
+        return {"balance": cents / 100.0, "saved_at": saved_at}
+    except Exception:
+        return None
 
 def save_token(token: str):
     try:
