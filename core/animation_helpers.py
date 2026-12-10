@@ -143,7 +143,7 @@ class ShimmerEffect:
         if self.widget is None or self._event is not None:
             return
         self._sync_canvas()
-        self._event = Clock.schedule_interval(self._step, 0.02)
+        self._event = Clock.schedule_interval(self._step, 1 / 30)
 
     def stop(self):
         if self._event is not None:

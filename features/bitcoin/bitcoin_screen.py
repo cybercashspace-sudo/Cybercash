@@ -39,7 +39,7 @@ class BitcoinScreen(ActionScreen):
     def on_enter(self):
         self.load_dashboard()
         if self._price_event is None:
-            self._price_event = Clock.schedule_interval(self.refresh_price, 30)
+            self._price_event = Clock.schedule_interval(self.refresh_price, 60)
 
     def on_leave(self):
         if self._price_event is not None:

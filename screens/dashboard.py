@@ -777,7 +777,7 @@ class DashboardScreen(PullToRefreshMixin, MDScreen):
                 self._notification_event_bus.subscribe(event_name, self._schedule_notification_badge_refresh)
         if not self._refresh_event:
             # Wallet/transaction events refresh immediately; this is only a fallback poll.
-            self._refresh_event = Clock.schedule_interval(lambda _dt: self.load_dashboard_data(), 60)
+            self._refresh_event = Clock.schedule_interval(lambda _dt: self.load_dashboard_data(), 120)
 
     def on_leave(self):
         if self._event_bus is not None:

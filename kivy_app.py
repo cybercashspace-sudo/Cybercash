@@ -11,7 +11,7 @@ ensure_runtime_bootstrap(Path(__file__).resolve().parent)
 
 # Performance Tuning for Low-End Devices
 from kivy.config import Config
-Config.set('graphics', 'max_fps', '40')  # Balance between smoothness and battery
+Config.set('graphics', 'max_fps', '30')  # Lower idle rendering load and battery use
 Config.set('graphics', 'multisamples', '0') # Disable anti-aliasing to save GPU cycles
 
 # Android 14+ can emit noisy SDL HID receiver errors while probing gamepads.
@@ -774,8 +774,8 @@ class CyberCashApp(MDApp):
         self._ensure_background_runtime()
         if not str(getattr(self, "access_token", "") or "").strip():
             return
-        self._schedule_background_service("connectivity", self._probe_connectivity_worker, interval=45.0, initial_delay=5.0)
-        self._schedule_background_service("notifications", self._sync_notifications_worker, interval=30.0, initial_delay=2.0)
+        self._schedule_background_service("connectivity", self._probe_connectivity_worker, interval=120.0, initial_delay=8.0)
+        self._schedule_background_service("notifications", self._sync_notifications_worker, interval=60.0, initial_delay=5.0)
         self._schedule_background_service("session", self._refresh_session_worker, interval=300.0, initial_delay=20.0)
 
     def _apply_connectivity_state(self, online: bool, error: str = "") -> None:

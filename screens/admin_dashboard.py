@@ -614,12 +614,12 @@ class AdminDashboardScreen(ActionScreen):
         self._screen_generation += 1
         self.load_dashboard()
         if self._refresh_event is None:
-            self._refresh_event = Clock.schedule_interval(lambda _dt: self.load_dashboard(silent=True), 30)
+            self._refresh_event = Clock.schedule_interval(lambda _dt: self.load_dashboard(silent=True), 60)
         self.refresh_binance_btc(silent=True)
         if self._binance_refresh_event is None:
             self._binance_refresh_event = Clock.schedule_interval(
                 lambda _dt: self.refresh_binance_btc(silent=True),
-                10,
+                60,
             )
 
     def on_pre_leave(self):
