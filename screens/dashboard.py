@@ -1461,9 +1461,16 @@ class DashboardScreen(PullToRefreshMixin, MDScreen):
             self.wallet_balance = balance
             self.balance_loaded = True
             self._update_balance_display()
+            self.balance_sync_label = "Updated just now"
+            self._save_wallet_balance_cache(balance)
             self.dashboard_status = "Updated just now"
         else:
             self._update_balance_display()
+            self.balance_sync_label = (
+                "Saved balance · refresh unavailable"
+                if self.balance_loaded
+                else "Balance unavailable"
+            )
             self.dashboard_status = (
                 "Couldn’t refresh. Showing your last synced balance."
                 if self.balance_loaded
@@ -1517,6 +1524,7 @@ class DashboardScreen(PullToRefreshMixin, MDScreen):
         self._is_loading = True
         self._load_sequence += 1
         sequence = self._load_sequence
+        self.balance_sync_label = "Refreshing live balance…" if self.balance_loaded else "Loading live balance…"
         self.dashboard_status = "Loading dashboard..."
         try:
             threading.Thread(target=self._load_dashboard_worker, args=(token, sequence), daemon=True).start()
