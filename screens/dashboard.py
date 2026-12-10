@@ -774,9 +774,14 @@ class DashboardScreen(PullToRefreshMixin, MDScreen):
                 value = str(user.get(field) or "").strip()
                 if not value:
                     continue
-                normalized = "".join(ch for ch in value if ch.isdigit()) if field in {
-                    "momo_number", "phone_number", "phone", "mobile"
-                } else value.lower()
+                digits = "".join(ch for ch in value if ch.isdigit())
+                if field in {"momo_number", "phone_number", "phone", "mobile"} or (
+                    field == "identifier" and len(digits) >= 8
+                ):
+                    if len(digits) < 8:
+                        continue
+                    return hashlib.sha256(f"phone:{digits}".encode("utf-8")).hexdigest()
+                normalized = value.lower()
                 if len(normalized) < 6:
                     continue
                 return hashlib.sha256(f"{field}:{normalized}".encode("utf-8")).hexdigest()
