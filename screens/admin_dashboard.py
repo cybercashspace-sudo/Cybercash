@@ -549,7 +549,7 @@ KV = """
                                 pos_hint: {"center_x": 0.5}
                                 disabled: True
                             MDLabel:
-                                text: "App Download\nLink"
+                                text: "App Download\\nLink"
                                 halign: "center"
                                 theme_text_color: "Custom"
                                 text_color: app.ui_text_primary
