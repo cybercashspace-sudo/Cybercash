@@ -102,6 +102,26 @@ for line in text.splitlines():
 if not replaced:
     raise SystemExit("buildozer.spec missing source.dir")
 spec_path.write_text("\n".join(updated) + "\n", encoding="utf-8")
+
+run_number = os.environ.get("GITHUB_RUN_NUMBER", "").strip()
+if run_number:
+    if not run_number.isdigit():
+        raise SystemExit("GITHUB_RUN_NUMBER must be a positive integer.")
+    numeric_version = 100_000_000 + int(run_number)
+    if numeric_version > 2_100_000_000:
+        raise SystemExit("Generated Android versionCode exceeds Android's supported limit.")
+    lines = []
+    inserted = False
+    for line in spec_path.read_text(encoding="utf-8").splitlines():
+        if line.startswith("android.numeric_version ="):
+            continue
+        lines.append(line)
+        if line.startswith("version =") and not inserted:
+            lines.append(f"android.numeric_version = {numeric_version}")
+            inserted = True
+    if not inserted:
+        raise SystemExit("buildozer.spec missing version in [app] section.")
+    spec_path.write_text("\\n".join(lines) + "\\n", encoding="utf-8")
 PY
 
 echo "Staged Android app source:"
@@ -263,7 +283,16 @@ seed_private_app_dir() {
 seed_private_app_dir
 
 build_log="${GITHUB_WORKSPACE:-$(pwd)}/buildozer.log"
-if ! buildozer -v android debug >"$build_log" 2>&1; then
+build_mode="${ANDROID_BUILD_MODE:-debug}"
+case "$build_mode" in
+  debug|release) ;;
+  *)
+    echo "ANDROID_BUILD_MODE must be debug or release." >&2
+    exit 1
+    ;;
+esac
+
+if ! buildozer -v android "$build_mode" >"$build_log" 2>&1; then
   # Buildozer prints the full runner environment on failure. Redact values before
   # the log is uploaded or printed so CI diagnostics cannot expose credentials.
   python3 - "$build_log" <<'PY'
