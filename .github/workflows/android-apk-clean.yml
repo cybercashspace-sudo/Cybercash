@@ -32,6 +32,12 @@ jobs:
       - name: Check out source
         uses: actions/checkout@v4
 
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
       - name: Validate signing secrets and private keystore
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
@@ -59,12 +65,6 @@ jobs:
           keytool -list -keystore "$keystore_path" -storepass "$ANDROID_KEYSTORE_PASSWORD" -alias "$ANDROID_KEY_ALIAS" >/dev/null
           echo "P4A_RELEASE_KEYSTORE=$keystore_path" >> "$GITHUB_ENV"
           echo "Android signing keystore and alias validated."
-
-      - name: Set up Java
-        uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: "17"
 
       - name: Set up Python
         uses: actions/setup-python@v5

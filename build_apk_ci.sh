@@ -121,7 +121,7 @@ if run_number:
             inserted = True
     if not inserted:
         raise SystemExit("buildozer.spec missing version in [app] section.")
-    spec_path.write_text("\\n".join(lines) + "\\n", encoding="utf-8")
+    spec_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 PY
 
 echo "Staged Android app source:"
