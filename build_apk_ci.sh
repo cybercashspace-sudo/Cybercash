@@ -87,6 +87,7 @@ if [ ! -f "$app_src_dir/kivy_app.py" ]; then
 fi
 
 python3 - <<'PY'
+import os
 from pathlib import Path
 
 spec_path = Path("ci_android_src") / "buildozer.spec"
