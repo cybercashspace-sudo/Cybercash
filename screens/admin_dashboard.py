@@ -729,11 +729,16 @@ class AdminDashboardScreen(ActionScreen):
 
         self._dashboard_loading = False
         if not ok or not isinstance(payload, dict):
-            detail = self._extract_detail(payload) or "Unable to load admin dashboard."
+            # Keep the dashboard open when a live request fails. Automatically
+            # navigating back made transient network/API failures look like the
+            # Admin Dashboard tile was broken. Pull down to retry the live data.
+            detail = (
+                "Admin dashboard opened, but live data could not be loaded. "
+                "Check your connection and pull down to retry. If this continues, contact support."
+            )
             self._set_feedback(detail, "warning" if silent else "error")
             if not silent:
                 self._show_popup("Admin Dashboard", detail)
-                self.go_back()
             return
 
         self.platform_balance_text = self._format_ghs(payload.get("platform_balance", 0.0))
