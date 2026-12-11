@@ -629,8 +629,8 @@ class AdminDashboardScreen(ActionScreen):
 
     def on_pre_enter(self):
         app = MDApp.get_running_app()
-        consume_entry = getattr(app, "consume_admin_dashboard_entry", None)
-        if not callable(consume_entry) or not consume_entry():
+        is_admin = getattr(app, "_is_admin_account", None) if app is not None else None
+        if app is None or not callable(is_admin) or not is_admin():
             if app is not None and hasattr(app, "go_to_screen"):
                 app.go_to_screen("home" if getattr(app, "access_token", "") else "login", fallback="login")
             elif self.manager:
