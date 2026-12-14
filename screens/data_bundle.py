@@ -499,7 +499,7 @@ class DataBundleScreen(ActionScreen):
     def _normalize_network(raw_value: str) -> str:
         text = str(raw_value or "").strip().upper()
         if text in {"VODAFONE", "TELECEL"}:
-            return "VODAFONE"
+            return "TELECEL"
         if text in {"AIRTELTIGO", "AIRTEL TIGO", "AT"}:
             return "AIRTELTIGO"
         if text == "MTN":
@@ -524,7 +524,12 @@ class DataBundleScreen(ActionScreen):
         detected_key = "TELECEL" if detected in {"TELECEL", "VODAFONE"} else str(detected or "").strip().upper()
         if detected_key and detected_key != "UNKNOWN":
             if not self.network_source_manual:
-                self.select_network(detected_key, auto=True)
+                if detected_key != self.selected_network:
+                    self.select_network(detected_key, auto=True)
+                elif len(normalize_ghana_number(str(raw_value or ""))) == 10 and not self._catalog_items and not self._catalog_loading:
+                    self.load_catalog()
+                else:
+                    self.network_helper_text = f"Auto-detected: {self._friendly_network_label(detected_key)}"
             elif not self.is_network_selected(detected_key):
                 self.network_helper_text = f"Detected: {self._friendly_network_label(detected_key)}. Tap to switch."
             else:
@@ -545,11 +550,14 @@ class DataBundleScreen(ActionScreen):
             bundle_input = self.ids.get("bundle_input")
             if bundle_input is not None:
                 bundle_input.text = ""
-            if self.show_agent_pricing:
-                self.catalog_hint = "Loading live iData bundles..."
+            phone_input = self.ids.get("phone_input")
+            normalized_phone = normalize_ghana_number(str(phone_input.text or "") if phone_input else "")
+            if len(normalized_phone) == 10:
+                self.catalog_hint = "Loading live iData packages..."
                 self.load_catalog()
             else:
-                self._auto_load_catalog(self.selected_network)
+                self.catalog_hint = "Enter a valid 10-digit phone number to load live packages."
+                self._render_catalog([])
         elif not self.selected_network:
             self.network_helper_text = "Select your network or type it below."
 
@@ -575,11 +583,14 @@ class DataBundleScreen(ActionScreen):
             self.network_helper_text = f"Auto-detected: {self._friendly_network_label(chosen)}"
         else:
             self.network_helper_text = f"Selected: {self._friendly_network_label(chosen)}"
-        if self.show_agent_pricing:
-            self.catalog_hint = "Loading live iData bundles..."
-            self.load_catalog()
-        else:
-            self._auto_load_catalog(chosen)
+        phone_input = self.ids.get("phone_input")
+        normalized_phone = normalize_ghana_number(str(phone_input.text or "") if phone_input else "")
+        if auto and len(normalized_phone) != 10:
+            self.catalog_hint = "Finish entering the phone number to load live packages."
+            self._render_catalog([])
+            return
+        self.catalog_hint = "Loading live iData packages..."
+        self.load_catalog()
 
     def is_network_selected(self, network: str) -> bool:
         return str(self.selected_network or "").strip().upper() == str(network or "").strip().upper()
@@ -707,7 +718,7 @@ class DataBundleScreen(ActionScreen):
         code = self._extract_bundle_code(item)
         name = self._extract_bundle_name(item)
         title = name or code or "Bundle"
-        data_label = self._extract_meta(item, ("data", "size", "bundle_size", "volume"))
+        data_label = self._extract_meta(item, ("data", "data_size", "size", "bundle_size", "volume"))
         validity = self._extract_meta(item, ("validity", "duration", "expiry", "period"))
         provider_label = self._extract_meta(item, ("provider",))
         price_value = self._extract_price(item)
@@ -774,7 +785,7 @@ class DataBundleScreen(ActionScreen):
         else:
             body.add_widget(
                 MDLabel(
-                    text=f"GHS {user_price:,.2f}" if has_price else "Tap to select",
+                    text=f"Price: GHS {user_price:,.2f}" if has_price else "Tap to select",
                     theme_text_color="Custom",
                     text_color=CATALOG_PRICE if has_price else CATALOG_SUBTEXT,
                     font_size=sp(12.5 * text_scale),
@@ -883,6 +894,9 @@ class DataBundleScreen(ActionScreen):
     def _apply_catalog_response(self, network, catalog_key, ok, payload):
         self._catalog_loading = False
         self._finish_pull_refresh()
+        if network != self.selected_network:
+            self.load_catalog()
+            return
         bundle_input = self.ids.get("bundle_input")
         if ok and isinstance(payload, list):
             self._catalog_items = payload
@@ -899,14 +913,14 @@ class DataBundleScreen(ActionScreen):
             codes = [str(item.get("bundle_code", "")).strip() for item in payload if isinstance(item, dict)]
             codes = [code for code in codes if code]
             if self.show_agent_pricing:
-                self.catalog_hint = "Tap a live iData bundle to auto-fill the code."
-                self.bundle_helper_text = "Tap a bundle card to view its catalog price and 10% commission."
+                self.catalog_hint = "Choose a package by data size and price."
+                self.bundle_helper_text = "Each card shows the live data size and your agent price."
             else:
-                self.catalog_hint = "Tap a bundle to auto-fill the code."
-                self.bundle_helper_text = "Tap a bundle card to auto-fill the code."
+                self.catalog_hint = "Choose the data size that fits your needs."
+                self.bundle_helper_text = "Each card shows the live package size and price."
             if codes and bundle_input is not None and not bundle_input.text.strip():
                 bundle_input.text = codes[0]
-            self._set_feedback("Live iData bundle catalog loaded." if self.show_agent_pricing else "Bundle catalog loaded.", "success")
+            self._set_feedback("Live packages are ready. Choose a size and review its price.", "info")
             return
 
         if self.show_agent_pricing or self.catalog_provider == "idata":

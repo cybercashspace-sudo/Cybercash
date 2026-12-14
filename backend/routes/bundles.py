@@ -31,6 +31,8 @@ NETWORK_LABEL_TO_IDATA = {
     "TELECEL": "telecel",
     "VODAFONE": "telecel",
     "AIRTELTIGO": "airteltigo",
+    "AIRTEL TIGO": "airteltigo",
+    "AT": "airteltigo",
 }
 
 
@@ -129,14 +131,14 @@ def _extract_provider_package_id(item: dict[str, Any]) -> int | None:
     value = _first_package_value(
         item,
         (
-            "id",
             "package_id",
             "bundle_id",
             "data_bundle_id",
-            "package",
             "packageId",
             "pa_data-bundle-packages",
             "pa_data_bundle_packages",
+            "id",
+            "package",
             "value",
         ),
     )
@@ -162,9 +164,18 @@ def _extract_package_label(item: dict[str, Any], provider_package_id: int | None
             "dataBundle",
             "size",
             "volume",
+            "label",
         ),
     )
     label = str(value or "").strip()
+    data_size = _first_package_value(item, ("data_size", "bundle_size", "volume"))
+    if not label and data_size is not None:
+        label = str(data_size).strip()
+    # iData uses numeric labels for capacities; normalize every returned
+    # package dynamically rather than relying on a short hardcoded size list.
+    if label and label.replace(".", "", 1).isdigit():
+        number = label.rstrip("0").rstrip(".") if "." in label else label
+        label = f"{number}GB"
     if not label and provider_package_id is not None:
         label = str(provider_package_id)
     return label[:64]

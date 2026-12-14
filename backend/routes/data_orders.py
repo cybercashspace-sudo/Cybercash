@@ -27,6 +27,8 @@ NETWORK_LABEL_TO_IDATA = {
     "TELECEL": "telecel",
     "VODAFONE": "telecel",
     "AIRTELTIGO": "airteltigo",
+    "AIRTEL TIGO": "airteltigo",
+    "AT": "airteltigo",
 }
 
 

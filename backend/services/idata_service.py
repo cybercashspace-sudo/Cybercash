@@ -106,6 +106,13 @@ class IDataService:
     def is_configured(self) -> bool:
         return bool(self.api_key and self.base_url)
 
+    def _api_root(self) -> str:
+        """Use the documented API root even when config contains /place-order."""
+        root = str(self.base_url or "").strip().rstrip("/")
+        if root.lower().endswith("/place-order"):
+            root = root[:-len("/place-order")].rstrip("/")
+        return root
+
     @staticmethod
     def order_receipt(data: dict[str, Any]) -> dict[str, Any]:
         """Keep only fields required by the app; omit provider internals."""
@@ -119,8 +126,7 @@ class IDataService:
             raise IDataApiError("IDATA_BASE_URL is not configured.")
 
         # Accept either the documented API root or the complete endpoint URL.
-        base_url = self.base_url.rstrip("/")
-        url = base_url if base_url.lower().endswith("/place-order") else f"{base_url}/place-order"
+        url = f"{self._api_root()}/place-order"
         headers = {
             "Authorization": f"Bearer {self.api_key}",
             "Content-Type": "application/json",
@@ -498,7 +504,7 @@ class IDataService:
         if not self.base_url:
             raise IDataApiError("IDATA_BASE_URL is not configured.")
 
-        url = f"{self.base_url}/{endpoint.strip('/')}"
+        url = f"{self._api_root()}/{endpoint.strip('/')}"
         headers = {
             "Authorization": f"Bearer {self.api_key}",
             "Content-Type": "application/json",
