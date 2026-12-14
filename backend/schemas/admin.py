@@ -39,3 +39,7 @@ class WalletFreezeRequest(BaseModel):
 class UserStatusUpdateRequest(BaseModel):
     status: Literal["active", "suspended"]
 
+
+class AgentStatusUpdateRequest(BaseModel):
+    status: Literal["active", "suspended"]
+

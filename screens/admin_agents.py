@@ -262,7 +262,8 @@ class AdminAgentsScreen(ActionScreen):
         )
 
         actions = MDBoxLayout(orientation="horizontal", spacing=dp(10 * layout_scale), size_hint_y=None, height=dp(44 * layout_scale))
-        if (status or "").lower() != "active":
+        normalized_status = (status or "").lower()
+        if normalized_status in {"pending", "pending_kyc", "pending_kyc_review"}:
             actions.add_widget(
                 MDRaisedButton(
                     text="Review KYC",
@@ -270,13 +271,24 @@ class AdminAgentsScreen(ActionScreen):
                     on_release=lambda *_args: self.open_agent_approvals(),
                 )
             )
-        else:
+        elif normalized_status == "active":
             actions.add_widget(
                 MDRaisedButton(
-                    text="Approved",
-                    disabled=True,
+                    text="Suspend Agent",
+                    md_bg_color=[0.78, 0.35, 0.35, 1],
+                    on_release=lambda _btn, aid=agent_id: self.update_agent_status(aid, "suspended"),
                 )
             )
+        elif normalized_status == "suspended":
+            actions.add_widget(
+                MDRaisedButton(
+                    text="Reactivate",
+                    md_bg_color=[0.54, 0.82, 0.67, 1],
+                    on_release=lambda _btn, aid=agent_id: self.update_agent_status(aid, "active"),
+                )
+            )
+        else:
+            actions.add_widget(MDRaisedButton(text="Review status", disabled=True))
         actions.add_widget(
             MDRaisedButton(
                 text="Unfreeze" if borrowing_frozen else "Freeze",
@@ -351,6 +363,23 @@ class AdminAgentsScreen(ActionScreen):
         detail = self._extract_detail(payload) or "Unable to update agent."
         self._set_feedback(detail, "error")
         self._show_popup("Agent Controls", detail)
+
+    def update_agent_status(self, agent_id: int, new_status: str) -> None:
+        verb = "suspend" if new_status == "suspended" else "reactivate"
+        success_text = "suspended" if new_status == "suspended" else "reactivated"
+        self._set_feedback("Updating agent status...", "info")
+        ok, payload = self._request(
+            "PUT",
+            f"/admin/agents/{int(agent_id)}/status",
+            payload={"status": new_status},
+        )
+        if ok:
+            self._set_feedback(f"Agent {success_text} successfully.", "success")
+            self.load_agents()
+            return
+        detail = self._extract_detail(payload) or f"Unable to {verb} agent."
+        self._set_feedback(detail, "error")
+        self._show_popup("Agent Status", detail)
 
     def apply_commission(self) -> None:
         agent_id_raw = str(getattr(self.ids.agent_id_field, "text", "") or "").strip()

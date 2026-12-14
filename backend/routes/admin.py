@@ -36,7 +36,8 @@ from backend.schemas.admin import (
     WithdrawalApprovalRequest,
     BankWithdrawalInitiateRequest,
     MomoWithdrawalInitiateRequest,
-    AdminCryptoWithdrawalInitiateRequest
+    AdminCryptoWithdrawalInitiateRequest,
+    AgentStatusUpdateRequest,
 )
 from backend.schemas.wallet import WalletResponse # New Import
 from backend.schemas.loan_admin import LoanOverviewResponse, AgentCreditProfileResponse, LoanPolicyUpdateRequest # New Import
@@ -620,11 +621,64 @@ async def get_all_agents_admin(
     admin_user: User = Depends(get_admin_user)
 ):
     try:
-        query = select(Agent)
+        query = select(Agent).options(selectinload(Agent.user)).order_by(Agent.id.desc())
         if status:
             query = query.filter(Agent.status == status)
         result = await db.execute(query)
         return result.scalars().all()
+    finally:
+        await db.close()
+
+
+@router.put("/agents/{agent_id}/status", response_model=AgentResponse)
+async def update_agent_status_admin(
+    agent_id: int,
+    request: AgentStatusUpdateRequest,
+    db: AsyncSession = Depends(get_db),
+    admin_user: User = Depends(get_admin_user),
+):
+    """Suspend an active agent or reactivate one whose KYC is approved."""
+    try:
+        result = await db.execute(
+            select(Agent)
+            .options(selectinload(Agent.user))
+            .where(Agent.id == agent_id)
+            .with_for_update()
+        )
+        agent = result.scalars().first()
+        if agent is None:
+            raise HTTPException(status_code=404, detail="Agent not found.")
+
+        if request.status == "suspended":
+            if agent.status != "active":
+                raise HTTPException(
+                    status_code=409,
+                    detail="Only active agents can be suspended. Review pending identity submissions from Agent approvals.",
+                )
+            agent.status = "suspended"
+        else:
+            if agent.status != "suspended":
+                raise HTTPException(status_code=409, detail="Only suspended agents can be reactivated.")
+            profile_result = await db.execute(
+                select(AgentProfile).where(AgentProfile.user_id == agent.user_id)
+            )
+            profile = profile_result.scalars().first()
+            if profile is None or profile.kyc_status != "approved":
+                raise HTTPException(
+                    status_code=409,
+                    detail="This agent cannot be reactivated until identity verification is approved.",
+                )
+            agent.status = "active"
+
+        await db.commit()
+        await db.refresh(agent)
+        return agent
+    except HTTPException:
+        await db.rollback()
+        raise
+    except Exception:
+        await db.rollback()
+        raise
     finally:
         await db.close()
 
