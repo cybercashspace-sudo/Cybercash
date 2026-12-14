@@ -204,16 +204,16 @@ def test_withdraw_to_agent_accepts_valid_agent_number_from_one_ghs(client, db_se
     payload = response.json()
     assert payload["recipient_is_agent"] is True
     assert payload["recipient_wallet_id"] == "0241000022"
-    assert float(payload["transfer_fee"]) == 0.01
-    assert float(payload["transfer_fee_rate"]) == 0.01
-    assert float(payload["total_debited"]) == 1.01
+    assert float(payload["transfer_fee"]) == 0.10
+    assert float(payload["transfer_fee_rate"]) == 0.10
+    assert float(payload["total_debited"]) == 1.10
 
     sender_wallet = db_session.query(Wallet).filter(Wallet.user_id == sender.id).first()
     recipient_wallet = db_session.query(Wallet).filter(Wallet.user_id == recipient.id).first()
     db_session.refresh(agent)
     assert sender_wallet is not None
     assert recipient_wallet is not None
-    assert float(sender_wallet.balance) == 18.99
+    assert float(sender_wallet.balance) == 18.9
     assert float(recipient_wallet.balance) == 0.0
     assert float(agent.float_balance) == 8.50
 

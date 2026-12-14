@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from backend import models
 from backend.core.config import settings
 from backend.core.transaction_types import TransactionType
+from backend.core.fees import WITHDRAWAL_FEE_RATE
 from backend.database import get_db
 from backend.schemas.loan_application import LoanApplicationCreate
 from backend.services import loan_service
@@ -31,7 +32,7 @@ P2P_DAILY_FREE_LIMIT_GHS = 100.0
 P2P_TRANSFER_FEE_RATE = 0.005
 INVESTMENT_ALLOWED_DURATIONS_DAYS = (7, 14, 30, 60, 90, 180, 365)
 INVESTMENT_PROFIT_FEE_RATE = 0.10
-WITHDRAW_FEE_RATE = float(getattr(settings, "TRANSACTION_FEE_PERCENTAGE", 0.01) or 0.01)
+WITHDRAW_FEE_RATE = float(WITHDRAWAL_FEE_RATE)
 ESCROW_CREATE_FEE_GHS = float(getattr(settings, "ESCROW_CREATE_FEE_GHS", 5.0) or 5.0)
 ESCROW_RELEASE_FEE_GHS = float(getattr(settings, "ESCROW_RELEASE_FEE_GHS", 5.0) or 5.0)
 INVESTMENT_MIN_AMOUNT_GHS = float(getattr(settings, "INVESTMENT_MIN_AMOUNT_GHS", 10.0) or 10.0)
@@ -510,7 +511,9 @@ async def _handle_withdraw(
     if len(parts) == 1:
         return _submenu("Withdraw", "Amount (GHS):")
     if len(parts) == 2:
-        return _submenu("Withdraw", "Enter PIN:")
+        amount_preview = _parse_amount(parts[1])
+        total_debit = amount_preview + round(amount_preview * WITHDRAW_FEE_RATE, 2)
+        return _submenu("Withdraw", f"Cash-out {_money(amount_preview)}; wallet debit {_money(total_debit)}. Enter PIN:")
 
     agent_phone = _parse_phone(parts[0])
     amount = _parse_amount(parts[1])

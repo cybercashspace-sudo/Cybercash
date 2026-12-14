@@ -20,6 +20,7 @@ from utils.network import normalize_ghana_number
 
 MIN_PAYSTACK_DEPOSIT_GHS = 1.0
 PAYSTACK_WALLET_DEPOSIT_MARKUP = Decimal("0.02")
+WITHDRAWAL_FEE_RATE = Decimal("0.10")
 MIN_WITHDRAW_TO_AGENT_GHS = 1.0
 PAYSTACK_VERIFY_POLL_INTERVAL_SECONDS = 3
 PAYSTACK_VERIFY_MAX_POLLS = 40
@@ -512,7 +513,7 @@ KV = """
                                     Widget:
 
                                     MDLabel:
-                                        text: "Fee 1%"
+                                        text: "Review total"
                                         theme_text_color: "Custom"
                                         text_color: TEXT_SUB
                                         font_size: sp(11.5 * root.text_scale)
@@ -520,7 +521,7 @@ KV = """
                                         halign: "right"
 
                                 MDLabel:
-                                    text: "Send funds to an active agent number. We add a 1% fee and show the total before you confirm."
+                                    text: "Send funds to an active agent number. Review the total wallet debit before confirming."
                                     theme_text_color: "Custom"
                                     text_color: TEXT_SUB
                                     font_size: sp(12 * root.text_scale)
@@ -616,7 +617,7 @@ KV = """
                                     adaptive_height: True
 
                                 MDLabel:
-                                    text: "Your wallet is debited by amount + 1% fee."
+                                    text: "The confirmation shows the amount the agent receives and the total leaving your wallet."
                                     theme_text_color: "Custom"
                                     text_color: TEXT_SUB
                                     font_size: sp(11.5 * root.text_scale)
@@ -738,7 +739,7 @@ class WalletScreen(ActionScreen):
     deposit_due_text = StringProperty(
         "Confirmation is automatic. If it delays, tap Check Status and keep your reference."
     )
-    withdraw_fee_preview = StringProperty("Enter an amount from GHS 1.00. We will show the fee and total debit.")
+    withdraw_fee_preview = StringProperty("Enter an amount from GHS 1.00 to preview the amount delivered and total wallet debit.")
     selected_deposit_quick_amount = StringProperty("")
     selected_withdraw_quick_amount = StringProperty("")
     recent_activity_left = StringProperty("No activity\nyet")
@@ -949,15 +950,13 @@ class WalletScreen(ActionScreen):
             str(int(amount)) if amount in self.WITHDRAW_QUICK_AMOUNTS else ""
         )
         if amount < MIN_WITHDRAW_TO_AGENT_GHS:
-            self.withdraw_fee_preview = "Enter an amount from GHS 1.00. A 1% fee is added to the total debit."
+            self.withdraw_fee_preview = "Enter an amount from GHS 1.00 to preview the amount delivered and total wallet debit."
             return
 
-        fee = round(amount * 0.01, 2)
+        fee = float((Decimal(str(amount)) * WITHDRAWAL_FEE_RATE).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
         total = round(amount + fee, 2)
         self.withdraw_fee_preview = (
-            f"You will send GHS {amount:,.2f}. "
-            f"Fee: GHS {fee:,.2f}. "
-            f"Total debit: GHS {total:,.2f}."
+            f"Agent receives GHS {amount:,.2f}. Total wallet debit: GHS {total:,.2f}."
         )
 
     def set_withdraw_amount(self, amount: float) -> None:
@@ -1544,7 +1543,7 @@ class WalletScreen(ActionScreen):
         if "minimum withdrawal amount is ghs 1.00" in normalized:
             return "Minimum withdrawal amount is GHS 1.00."
         if "insufficient balance" in normalized:
-            return "Insufficient wallet balance for this withdrawal. Amount + 1% fee must be available."
+            return "Your wallet balance is below the total required for this withdrawal. Reduce the amount or add funds."
         if "cannot transfer funds to yourself" in normalized:
             return "Please enter a different agent number. You cannot withdraw to your own number."
         return message or "Withdrawal failed. Please try again."
@@ -1568,10 +1567,10 @@ class WalletScreen(ActionScreen):
             self._show_popup("Invalid Amount", "Minimum withdrawal amount is GHS 1.00.")
             return
 
-        estimated_fee = round(amount * 0.01, 2)
+        estimated_fee = float((Decimal(str(amount)) * WITHDRAWAL_FEE_RATE).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
         estimated_total = round(amount + estimated_fee, 2)
         self._set_feedback(
-            f"Processing withdrawal... Amount: GHS {amount:,.2f}, Fee: GHS {estimated_fee:,.2f}, Total debit: GHS {estimated_total:,.2f}.",
+            f"Processing withdrawal... Agent receives GHS {amount:,.2f}; total wallet debit: GHS {estimated_total:,.2f}.",
             "info",
         )
         self.transfer_busy = True
@@ -1626,9 +1625,8 @@ class WalletScreen(ActionScreen):
             total_debited = float(payload.get("total_debited", estimated_total) or 0.0)
             message = (
                 f"Withdrawal successful to {recipient}.\n"
-                f"Amount: GHS {amount:,.2f}\n"
-                f"Fee (1%): GHS {charged_fee:,.2f}\n"
-                f"Total debited: GHS {total_debited:,.2f}"
+                f"Agent receives: GHS {amount:,.2f}\n"
+                f"Total wallet debit: GHS {total_debited:,.2f}"
             )
             if ref:
                 message = f"{message}\nRef: {ref}"
@@ -1658,7 +1656,7 @@ class WithdrawScreen(WalletScreen):
         super().__init__(**kwargs)
         self.screen_mode = "withdraw"
         self.page_title = "Withdraw"
-        self.page_subtitle = "Enter an agent number and amount. We add a 1% fee and show the total before you confirm."
+        self.page_subtitle = "Enter an active agent number and amount. Review the total wallet debit before confirming."
 
 
 Builder.load_string(KV)

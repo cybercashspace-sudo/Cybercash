@@ -149,9 +149,9 @@ def test_agent_cash_withdrawal_flow(client, db_session):
 
     # 2. Perform Cash Withdrawal
     # Customer withdraws 100.
-    # Fee: 1% = 1.0 (from code logic)
-    # Total Deducted from Customer: 101.0
-    # Customer Wallet: 300 -> 199.0
+    # Fee: 10% = 10.0
+    # Total Deducted from Customer: 110.0
+    # Customer Wallet: 300 -> 190.0
     # Agent Float: 500 -> 600.0
     # Agent Commission: 100 * 0.02 = 2.0
     
@@ -170,7 +170,7 @@ def test_agent_cash_withdrawal_flow(client, db_session):
     db_session.refresh(customer_wallet)
     
     assert agent.float_balance == 600.0
-    assert customer_wallet.balance == 199.0 # 300 - 100 - 1
+    assert customer_wallet.balance == 190.0 # 300 - 100 - 10
     assert agent.commission_balance == 2.0
 
 def test_agent_commission_loan_repayment(client, db_session):

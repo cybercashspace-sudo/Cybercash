@@ -192,6 +192,11 @@ class TransactionScreen(ActionScreen):
         transfer_fee = metadata.get("transfer_fee", 0.0)
         transfer_fee_rate = safe_float(metadata.get("transfer_fee_rate", 0.0))
         total_debited = metadata.get("total_debited", tx.get("amount", 0.0))
+        if transfer_kind == "withdraw_to_agent":
+            return (
+                f"Agent receives GHS {self._format_currency(transferred_amount)} | "
+                f"Total wallet debit GHS {self._format_currency(total_debited)}"
+            )
         fee_label = f"Fee ({transfer_fee_rate * 100:.1f}%)" if transfer_fee_rate > 0 else "Fee"
         if transfer_kind == "wallet_transfer" and transfer_fee_rate > 0:
             feeable_amount = safe_float(metadata.get("p2p_feeable_amount"))

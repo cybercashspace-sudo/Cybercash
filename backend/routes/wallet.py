@@ -28,6 +28,7 @@ from backend.services import loan_service
 from backend.services.transfer_email_outbox import process_transfer_email_outbox
 from backend.services.reconciliation_service import verify_wallet_balance, log_wallet_audit, get_audit_logs_for_user
 from backend.core.transaction_types import TransactionType
+from backend.core.fees import WITHDRAWAL_FEE_RATE
 
 router = APIRouter(prefix="/wallet", tags=["Wallet"])
 ALLOWED_SOURCE_BALANCES = {
@@ -37,7 +38,7 @@ ALLOWED_SOURCE_BALANCES = {
     "investment_balance": "Investment Balance",
 }
 MIN_TRANSFER_AMOUNT_GHS = Decimal("1.00")
-WITHDRAW_TO_AGENT_FEE_RATE = Decimal("0.01")
+WITHDRAW_TO_AGENT_FEE_RATE = WITHDRAWAL_FEE_RATE
 P2P_TRANSFER_FEE_RATE = Decimal("0.005")
 P2P_DAILY_FREE_LIMIT_GHS = Decimal("100.00")
 
@@ -647,17 +648,34 @@ async def transfer_funds(
             transfer_transaction.metadata_json = json.dumps(transfer_metadata, default=str)
         sender_party = _transaction_party_label(current_user)
         recipient_party = _transaction_party_label(recipient_user)
+        sender_message = (
+            f"Withdrawal sent: {request.currency.upper()} {requested_amount:.2f} "
+            f"to {recipient_party}. Total wallet debit: {request.currency.upper()} {required_amount:.2f}. "
+            f"Reference: {transfer_reference}."
+            if is_agent_withdraw
+            else (
+                f"Transfer sent: {request.currency.upper()} {requested_amount:.2f} "
+                f"to {recipient_party}. Fee: {request.currency.upper()} {transfer_fee:.2f}. "
+                f"Reference: {transfer_reference}."
+            )
+        )
+        recipient_message = (
+            f"Withdrawal received: {request.currency.upper()} {requested_amount:.2f} "
+            f"from {sender_party}. Reference: {transfer_reference}."
+            if is_agent_withdraw
+            else (
+                f"Transfer received: {request.currency.upper()} {requested_amount:.2f} "
+                f"from {sender_party}. Fee: {request.currency.upper()} 0.00. "
+                f"Reference: {transfer_reference}."
+            )
+        )
         db.add_all(
             [
                 UserNotification(
                     user_id=current_user.id,
                     notification_type="transfer_sent",
                     title="Transfer sent",
-                    message=(
-                        f"Transfer sent: {request.currency.upper()} {requested_amount:.2f} "
-                        f"to {recipient_party}. Fee: {request.currency.upper()} {transfer_fee:.2f}. " +
-                        f"Reference: {transfer_reference}."
-                    ),
+                    message=sender_message,
                     transaction_id=sender_transaction.id,
                     dedupe_key=f"transaction:{sender_transaction.id}:user:{current_user.id}:success",
                 ),
@@ -665,11 +683,7 @@ async def transfer_funds(
                     user_id=recipient_user.id,
                     notification_type="transfer_received",
                     title="Transfer received",
-                    message=(
-                        f"Transfer received: {request.currency.upper()} {requested_amount:.2f} "
-                        f"from {sender_party}. Fee: {request.currency.upper()} 0.00. " +
-                        f"Reference: {transfer_reference}."
-                    ),
+                    message=recipient_message,
                     transaction_id=recipient_transaction.id,
                     dedupe_key=f"transaction:{recipient_transaction.id}:user:{recipient_user.id}:success",
                 ),

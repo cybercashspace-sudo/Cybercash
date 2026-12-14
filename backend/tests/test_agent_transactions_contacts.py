@@ -57,7 +57,7 @@ def test_agent_cash_withdrawal_by_customer_phone(client, db_session):
 
     db_session.expire_all()
     updated_customer_wallet = db_session.query(Wallet).filter(Wallet.user_id == customer.id).first()
-    assert updated_customer_wallet.balance == 199.0
+    assert updated_customer_wallet.balance == 190.0
 
 
 def test_agent_wallet_structure_and_history(client, db_session):

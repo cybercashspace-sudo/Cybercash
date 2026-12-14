@@ -20,6 +20,7 @@ from backend.services.commission_service import record_commission
 from backend.services import loan_service
 from backend.core.config import settings
 from backend.core.transaction_types import TransactionType
+from backend.core.fees import WITHDRAWAL_FEE_RATE
 from utils.network import normalize_ghana_number
 
 router = APIRouter(
@@ -517,7 +518,9 @@ async def agent_cash_withdrawal(
     # Usually customer pays a fee.
     # e.g., Request 100. Fee 2. Wallet deducted 102. Agent gives 100.
     # Metadata "fee" is handled by engine.
-    withdrawal_fee = request.amount * 0.01 # 1% fee for example, should be from settings
+    withdrawal_fee = (
+        Decimal(str(request.amount)) * WITHDRAWAL_FEE_RATE
+    ).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
     
     try:
         transaction = await transaction_engine.process_transaction(
@@ -527,7 +530,7 @@ async def agent_cash_withdrawal(
             agent_id=agent.id,
             metadata={
                 "commission": float(commission_earned),
-                "fee": withdrawal_fee,
+                "fee": float(withdrawal_fee),
                 "pin_verified": True,
                 "customer_email": request.customer_email,
                 "customer_phone": request.customer_phone,

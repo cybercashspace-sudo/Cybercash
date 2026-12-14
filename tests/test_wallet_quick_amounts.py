@@ -52,7 +52,7 @@ def test_deposit_quick_amount_updates_field_preview_and_selection():
     assert screen.ids["deposit_amount"].text == "50"
     assert screen.deposit_ready is True
     assert screen.deposit_button_text == "Continue to Paystack"
-    assert screen.deposit_preview == "Credited after Paystack confirms."
+    assert screen.deposit_preview == "Pay GHS 51.00 at checkout to receive GHS 50.00 in your wallet."
     assert screen.selected_deposit_quick_amount == "50"
 
 
@@ -62,8 +62,9 @@ def test_withdraw_quick_amount_updates_fee_preview_and_selection():
     WalletScreen.set_withdraw_amount(screen, 20)
 
     assert screen.ids["transfer_amount"].text == "20"
-    assert "Fee: GHS 0.20" in screen.withdraw_fee_preview
-    assert "Total debit: GHS 20.20" in screen.withdraw_fee_preview
+    assert "Agent receives GHS 20.00" in screen.withdraw_fee_preview
+    assert "Total wallet debit: GHS 22.00" in screen.withdraw_fee_preview
+    assert "Fee:" not in screen.withdraw_fee_preview
     assert screen.selected_withdraw_quick_amount == "20"
 
 
@@ -74,7 +75,7 @@ def test_manual_amount_edit_clears_quick_amount_highlight():
     WalletScreen.update_deposit_preview(screen, "10.50")
 
     assert screen.selected_deposit_quick_amount == ""
-    assert screen.deposit_preview == "Credited after Paystack confirms."
+    assert screen.deposit_preview == "Pay GHS 10.71 at checkout to receive GHS 10.50 in your wallet."
 
 
 def test_manual_withdraw_amount_edit_updates_preview_and_clears_selection():
@@ -84,7 +85,7 @@ def test_manual_withdraw_amount_edit_updates_preview_and_clears_selection():
     screen.ids["transfer_amount"].text = "20.50"
 
     assert screen.selected_withdraw_quick_amount == ""
-    assert "Total debit: GHS 20.71" in screen.withdraw_fee_preview
+    assert "Total wallet debit: GHS 22.55" in screen.withdraw_fee_preview
 
 
 def test_invalid_quick_amounts_do_not_change_fields_or_previews():
@@ -114,12 +115,13 @@ def test_every_withdraw_quick_amount_updates_the_amount_and_fee_preview():
         WalletScreen.set_withdraw_amount(screen, amount)
 
         assert screen.preview_update_count == 1
-        fee = round(amount * 0.01, 2)
+        fee = round(amount * 0.10, 2)
         total = round(amount + fee, 2)
         assert screen.ids["transfer_amount"].text == str(amount)
         assert screen.selected_withdraw_quick_amount == str(amount)
-        assert f"Fee: GHS {fee:,.2f}" in screen.withdraw_fee_preview
-        assert f"Total debit: GHS {total:,.2f}" in screen.withdraw_fee_preview
+        assert f"Agent receives GHS {amount:,.2f}" in screen.withdraw_fee_preview
+        assert f"Total wallet debit: GHS {total:,.2f}" in screen.withdraw_fee_preview
+        assert "Fee:" not in screen.withdraw_fee_preview
 
 
 def test_deposit_and_withdraw_use_the_four_button_airtime_navigation():
