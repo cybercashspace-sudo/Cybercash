@@ -9,9 +9,10 @@ import json
 from pydantic import BaseModel
 
 from backend.database import get_db
-from backend.models import User, Agent, Wallet, Transaction, Loan, AgentCheckerOrder
+from backend.models import User, Agent, Wallet, Transaction, Loan, AgentCheckerOrder, UserNotification, Account, LedgerEntry
 from backend.schemas.transaction import TransactionResponse
 from backend.schemas.agent import AgentCashDepositRequest, AgentCashWithdrawalRequest
+from backend.schemas.admin import WalletPayoutRequest
 from backend.dependencies.auth import get_current_user
 from backend.services.ledger_service import LedgerService, get_ledger_service
 from backend.services.transaction_engine import TransactionEngine, get_transaction_engine
@@ -424,6 +425,127 @@ async def agent_checker_retrieve(
             detail="Checker details are temporarily unavailable. Please try again shortly.",
         ) from exc
 
+
+@router.post("/me/commission-to-wallet")
+async def move_agent_commission_to_wallet(
+    request: WalletPayoutRequest,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Move earned agent commissions into the agent's own GHS wallet atomically."""
+    amount = Decimal(str(request.amount)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    if amount <= 0:
+        raise HTTPException(status_code=400, detail="Enter an amount greater than GHS 0.00.")
+
+    try:
+        existing_result = await db.execute(
+            select(Transaction).where(Transaction.idempotency_key == request.idempotency_key)
+        )
+        existing = existing_result.scalars().first()
+        if existing:
+            if existing.user_id != current_user.id or existing.type != "AGENT_COMMISSION_TO_WALLET":
+                raise HTTPException(status_code=409, detail="This request reference was already used.")
+            if Decimal(str(existing.amount or 0)).quantize(Decimal("0.01")) != amount:
+                raise HTTPException(status_code=409, detail="This request reference belongs to a different amount.")
+            wallet_result = await db.execute(select(Wallet).where(Wallet.id == existing.wallet_id))
+            wallet = wallet_result.scalars().first()
+            return {
+                "status": "completed", "amount": float(existing.amount),
+                "wallet_balance": float(wallet.balance if wallet else 0),
+                "reference": f"TRX-{existing.id}", "duplicate": True,
+            }
+
+        agent_result = await db.execute(
+            select(Agent).where(Agent.user_id == current_user.id).with_for_update()
+        )
+        agent = agent_result.scalars().first()
+        if not agent or str(agent.status or "").lower() != "active":
+            raise HTTPException(status_code=403, detail="An active agent account is required.")
+
+        wallet_result = await db.execute(
+            select(Wallet).where(
+                Wallet.user_id == current_user.id,
+                Wallet.currency == "GHS",
+                or_(Wallet.is_deleted.is_(False), Wallet.is_deleted.is_(None)),
+            ).with_for_update()
+        )
+        wallet = wallet_result.scalars().first()
+        if not wallet:
+            raise HTTPException(status_code=404, detail="Your GHS wallet is not available. Contact support.")
+        if wallet.is_frozen:
+            raise HTTPException(status_code=403, detail="Your wallet is temporarily restricted.")
+
+        commission = Decimal(str(agent.commission_balance or 0)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        if amount > commission:
+            raise HTTPException(status_code=400, detail=f"Available commission is GHS {commission:,.2f}.")
+
+        transaction = Transaction(
+            user_id=current_user.id, wallet_id=wallet.id, agent_id=agent.id,
+            type="AGENT_COMMISSION_TO_WALLET", entry_type="credit", amount=amount,
+            currency="GHS", status="completed", provider="internal_ledger",
+            idempotency_key=request.idempotency_key,
+            metadata_json=json.dumps({"source": "agent_commission", "destination": "agent_wallet"}),
+        )
+        db.add(transaction)
+        await db.flush()
+
+        agent.commission_balance = commission - amount
+        wallet.balance = Decimal(str(wallet.balance or 0)) + amount
+        db.add_all([agent, wallet])
+
+        # Commission accruals in legacy flows used either payable account name.
+        # Debit both in proportion to their outstanding credit-normal balances.
+        payable_names = ("Commissions Payable (Liability)", "Accounts Payable (Agent Commission)")
+        account_result = await db.execute(select(Account).where(Account.name.in_(payable_names)).with_for_update())
+        payable_accounts = account_result.scalars().all()
+        journal_lines = []
+        remaining = amount
+        for account in payable_accounts:
+            totals = await db.execute(
+                select(
+                    func.coalesce(func.sum(LedgerEntry.credit), 0),
+                    func.coalesce(func.sum(LedgerEntry.debit), 0),
+                ).where(LedgerEntry.account_id == account.id)
+            )
+            credits, debits = totals.one()
+            available = max(Decimal("0.00"), Decimal(str(credits or 0)) - Decimal(str(debits or 0)))
+            debit = min(remaining, available).quantize(Decimal("0.01"))
+            if debit > 0:
+                journal_lines.append({"account_name": account.name, "debit": debit})
+                remaining -= debit
+            if remaining <= 0:
+                break
+        # Some historical commission credits were stored only on Agent rows.
+        # Keep the transfer auditable while the operational commission balance
+        # remains the authoritative per-agent available amount.
+        if remaining > 0:
+            journal_lines.append({"account_name": "Commissions Payable (Liability)", "debit": remaining})
+        journal_lines.append({"account_name": "Customer Wallets (Liability)", "credit": amount})
+        await LedgerService(db).create_journal_entry(
+            description=f"Agent commission transferred to wallet (agent {agent.id})",
+            ledger_entries_data=journal_lines,
+            transaction=transaction,
+            auto_commit=False,
+        )
+        db.add(UserNotification(
+            user_id=current_user.id, transaction_id=transaction.id,
+            notification_type="commission", title="Commission transferred",
+            message=f"GHS {amount:,.2f} in agent commission was added to your wallet. Reference: TRX-{transaction.id}.",
+            dedupe_key=f"transaction:{transaction.id}:commission-wallet:{current_user.id}",
+        ))
+        await db.commit()
+        return {
+            "status": "completed", "amount": float(amount),
+            "wallet_balance": float(wallet.balance),
+            "commission_balance": float(agent.commission_balance),
+            "reference": f"TRX-{transaction.id}", "duplicate": False,
+        }
+    except HTTPException:
+        await db.rollback()
+        raise
+    except Exception:
+        await db.rollback()
+        raise HTTPException(status_code=503, detail="Could not transfer commission right now. Your balances were not changed; please try again.")
 
 @router.post("/cash-deposit", response_model=TransactionResponse, status_code=status.HTTP_201_CREATED)
 async def agent_cash_deposit(

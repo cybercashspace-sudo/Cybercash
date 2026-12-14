@@ -4,6 +4,7 @@ from sqlalchemy import select, func, or_
 from sqlalchemy.orm import selectinload
 from typing import List, Optional
 from datetime import datetime, timezone
+from decimal import Decimal, ROUND_HALF_UP
 import json
 from urllib.parse import urlsplit
 import uuid
@@ -23,6 +24,7 @@ from backend.models import (
     Transaction,
     User,
     Wallet,
+    UserNotification,
 )
 from backend.models import BundleCatalog
 from backend.models.app_download import AppDownloadRelease
@@ -38,6 +40,7 @@ from backend.schemas.admin import (
     MomoWithdrawalInitiateRequest,
     AdminCryptoWithdrawalInitiateRequest,
     AgentStatusUpdateRequest,
+    WalletPayoutRequest,
 )
 from backend.schemas.wallet import WalletResponse # New Import
 from backend.schemas.loan_admin import LoanOverviewResponse, AgentCreditProfileResponse, LoanPolicyUpdateRequest # New Import
@@ -275,7 +278,7 @@ async def get_admin_dashboard(
             )
         ).scalar_one()
 
-        revenue = (
+        revenue_credits = (
             await db.execute(
                 select(func.coalesce(func.sum(LedgerEntry.credit), 0.0))
                 .select_from(LedgerEntry)
@@ -283,6 +286,15 @@ async def get_admin_dashboard(
                 .where(Account.type == "Revenue")
             )
         ).scalar_one()
+        revenue_debits = (
+            await db.execute(
+                select(func.coalesce(func.sum(LedgerEntry.debit), 0.0))
+                .select_from(LedgerEntry)
+                .join(Account, LedgerEntry.account_id == Account.id)
+                .where(Account.type == "Revenue")
+            )
+        ).scalar_one()
+        revenue = max(0.0, float(revenue_credits or 0.0) - float(revenue_debits or 0.0))
 
         btc_volume = (
             await db.execute(
@@ -1445,6 +1457,116 @@ async def approve_reject_crypto_withdrawal(
         return db_crypto_transaction
     finally:
         await db.close()
+
+
+@router.post("/revenue/withdraw-to-wallet")
+async def transfer_admin_revenue_to_wallet(
+    request: WalletPayoutRequest,
+    db: AsyncSession = Depends(get_db),
+    admin_user: User = Depends(get_admin_user),
+):
+    """Credit an administrator's GHS wallet from currently available ledger revenue."""
+    amount = Decimal(str(request.amount)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    if amount <= 0:
+        raise HTTPException(status_code=400, detail="Enter an amount greater than GHS 0.00.")
+
+    try:
+        existing_result = await db.execute(
+            select(Transaction).where(Transaction.idempotency_key == request.idempotency_key)
+        )
+        existing = existing_result.scalars().first()
+        if existing:
+            if existing.user_id != admin_user.id or existing.type != "ADMIN_REVENUE_TO_WALLET":
+                raise HTTPException(status_code=409, detail="This request reference was already used.")
+            if Decimal(str(existing.amount or 0)).quantize(Decimal("0.01")) != amount:
+                raise HTTPException(status_code=409, detail="This request reference belongs to a different amount.")
+            wallet_result = await db.execute(select(Wallet).where(Wallet.id == existing.wallet_id))
+            wallet = wallet_result.scalars().first()
+            return {
+                "status": "completed", "amount": float(existing.amount),
+                "wallet_balance": float(wallet.balance if wallet else 0),
+                "reference": f"TRX-{existing.id}", "duplicate": True,
+            }
+
+        wallet_result = await db.execute(
+            select(Wallet).where(
+                Wallet.user_id == admin_user.id,
+                Wallet.currency == "GHS",
+                or_(Wallet.is_deleted.is_(False), Wallet.is_deleted.is_(None)),
+            ).with_for_update()
+        )
+        wallet = wallet_result.scalars().first()
+        if not wallet:
+            raise HTTPException(status_code=404, detail="Your GHS wallet is not available. Contact support.")
+        if wallet.is_frozen:
+            raise HTTPException(status_code=403, detail="Your wallet is temporarily restricted.")
+
+        revenue_result = await db.execute(
+            select(Account).where(Account.type == "Revenue").order_by(Account.id).with_for_update()
+        )
+        revenue_accounts = revenue_result.scalars().all()
+        remaining = amount
+        journal_lines = []
+        for account in revenue_accounts:
+            totals = await db.execute(
+                select(
+                    func.coalesce(func.sum(LedgerEntry.credit), 0),
+                    func.coalesce(func.sum(LedgerEntry.debit), 0),
+                ).where(LedgerEntry.account_id == account.id)
+            )
+            credits, debits = totals.one()
+            available = max(Decimal("0.00"), Decimal(str(credits or 0)) - Decimal(str(debits or 0)))
+            debit = min(remaining, available).quantize(Decimal("0.01"))
+            if debit:
+                journal_lines.append({"account_name": account.name, "debit": debit})
+                remaining -= debit
+            if remaining <= 0:
+                break
+
+        if remaining > 0:
+            total_available = amount - remaining
+            raise HTTPException(
+                status_code=400,
+                detail=f"Available revenue is GHS {total_available:,.2f}; enter a lower amount.",
+            )
+
+        transaction = Transaction(
+            user_id=admin_user.id, wallet_id=wallet.id,
+            type="ADMIN_REVENUE_TO_WALLET", entry_type="credit", amount=amount,
+            currency="GHS", status="completed", provider="internal_ledger",
+            idempotency_key=request.idempotency_key,
+            metadata_json=json.dumps({"source": "platform_revenue", "destination": "admin_wallet"}),
+        )
+        db.add(transaction)
+        await db.flush()
+        wallet.balance = Decimal(str(wallet.balance or 0)) + amount
+        db.add(wallet)
+        journal_lines.append({"account_name": "Customer Wallets (Liability)", "credit": amount})
+        await LedgerService(db).create_journal_entry(
+            description=f"Platform revenue transferred to admin wallet (user {admin_user.id})",
+            ledger_entries_data=journal_lines,
+            transaction=transaction,
+            auto_commit=False,
+        )
+        db.add(UserNotification(
+            user_id=admin_user.id, transaction_id=transaction.id,
+            notification_type="revenue", title="Revenue transferred",
+            message=f"GHS {amount:,.2f} in platform revenue was added to your wallet. Reference: TRX-{transaction.id}.",
+            dedupe_key=f"transaction:{transaction.id}:admin-revenue-wallet:{admin_user.id}",
+        ))
+        await db.commit()
+        return {
+            "status": "completed", "amount": float(amount),
+            "wallet_balance": float(wallet.balance),
+            "available_revenue": float(amount - remaining),
+            "reference": f"TRX-{transaction.id}", "duplicate": False,
+        }
+    except HTTPException:
+        await db.rollback()
+        raise
+    except Exception:
+        await db.rollback()
+        raise HTTPException(status_code=503, detail="Could not transfer revenue right now. Your balances were not changed; please try again.")
 
 
 @router.post("/withdrawals/bank/initiate", response_model=PaymentResponse)

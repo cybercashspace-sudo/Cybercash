@@ -257,7 +257,7 @@ KV = """
                     elevation: 0
                     padding: [dp(16 * root.layout_scale), dp(16 * root.layout_scale), dp(16 * root.layout_scale), dp(16 * root.layout_scale)]
                     size_hint_y: None
-                    height: dp(196 * root.layout_scale)
+                    height: dp(238 * root.layout_scale)
 
                     canvas.before:
                         Color:
@@ -368,6 +368,14 @@ KV = """
                             text_color: TEXT_SUB
                             shorten: True
                             shorten_from: "right"
+
+                        MDFillRoundFlatIconButton:
+                            text: "Move commission to wallet"
+                            icon: "wallet-plus-outline"
+                            font_size: sp(12 * root.text_scale)
+                            size_hint_x: None
+                            width: dp(218 * root.layout_scale)
+                            on_release: root.open_commission_transfer_dialog()
 
                         MDLabel:
                             text: root.status_text
@@ -746,6 +754,7 @@ class AgentScreen(ResponsiveScreen):
         super().__init__(**kwargs)
         self.avatar_source = self._resolve_avatar_source()
         self._airtime_order_request_key = None
+        self._commission_transfer_request_key = None
         self._afa_registration_in_flight = False
         self._afa_request_uncertain = False
         self._checker_request_in_flight = False
@@ -968,7 +977,70 @@ class AgentScreen(ResponsiveScreen):
         if ok and action_tag != "checker":
             if message.startswith("Airtime order submitted."):
                 self._airtime_order_request_key = None
+            if action_tag == "commission":
+                self._commission_transfer_request_key = None if ok else self._commission_transfer_request_key
             self.load_transactions()
+
+    def open_commission_transfer_dialog(self) -> None:
+        if str(self.agent_status_display or "").strip().lower() != "active":
+            show_message_dialog(self, title="Agent account unavailable", message="Only active agents can transfer commissions.")
+            return
+
+        content = MDBoxLayout(orientation="vertical", spacing=dp(9), size_hint_y=None)
+        content.bind(minimum_height=content.setter("height"))
+        content.add_widget(MDLabel(
+            text=f"Available commission: {self.commission_display}",
+            theme_text_color="Custom", text_color=[0.95, 0.80, 0.47, 1],
+            font_size="13sp", bold=True, adaptive_height=True,
+        ))
+        content.add_widget(MDLabel(
+            text="Transfer earned commission into your Cyber Cash GHS wallet.",
+            theme_text_color="Custom", text_color=[0.76, 0.78, 0.81, 1],
+            font_size="11.5sp", adaptive_height=True,
+        ))
+        amount_field = MDTextField(
+            hint_text="Amount (GHS)", input_filter="float", mode="rectangle",
+            helper_text="The wallet credit is completed immediately.", helper_text_mode="on_focus",
+        )
+        content.add_widget(amount_field)
+        submit = MDFillRoundFlatIconButton(
+            text="Transfer to wallet", icon="arrow-right-circle-outline",
+            size_hint_x=1,
+        )
+
+        def _submit(*_args):
+            try:
+                amount = round(float(str(amount_field.text or "").replace(",", "").strip()), 2)
+            except (TypeError, ValueError):
+                amount = 0
+            try:
+                available = float(str(self.commission_display).replace("GHS", "").replace(",", "").strip())
+            except (TypeError, ValueError):
+                available = 0
+            if amount <= 0 or amount > available:
+                show_message_dialog(
+                    self, title="Check amount",
+                    message=f"Enter an amount up to your available commission of GHS {available:,.2f}.",
+                )
+                return
+
+            self._close_action_dialog()
+            key = self._commission_transfer_request_key or uuid.uuid4().hex
+            self._commission_transfer_request_key = key
+            self._post_agent_action(
+                "/agent-transactions/me/commission-to-wallet",
+                payload={"amount": amount, "idempotency_key": key},
+                success_message=f"Commission transferred. GHS {amount:,.2f} added to your wallet.",
+                request_key=key,
+                action_tag="commission",
+            )
+
+        submit.bind(on_release=_submit)
+        content.add_widget(submit)
+        self._action_popup = show_custom_dialog(
+            self, title="Commission transfer", content_cls=content,
+            close_label="Close", auto_dismiss=True,
+        )
 
     def _extract_counterparty(self, tx: dict) -> str:
         metadata = {}

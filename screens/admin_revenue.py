@@ -3,6 +3,7 @@ from __future__ import annotations
 from kivy.lang import Builder
 from kivy.metrics import dp
 from kivy.properties import StringProperty
+from kivymd.uix.textfield import MDTextField
 from kivymd.uix.boxlayout import MDBoxLayout
 from kivymd.uix.card import MDCard
 from kivymd.uix.label import MDLabel
@@ -195,6 +196,48 @@ KV = """
                                 font_style: "Title"
                                 bold: True
 
+                MDCard:
+                    radius: [dp(16 * root.layout_scale)]
+                    size_hint_y: None
+                    height: dp(154 * root.layout_scale)
+                    md_bg_color: app.ui_surface_soft
+                    elevation: 0
+                    padding: [dp(12 * root.layout_scale)] * 4
+
+                    MDBoxLayout:
+                        orientation: "vertical"
+                        spacing: dp(7 * root.layout_scale)
+
+                        MDLabel:
+                            text: "Transfer revenue to admin wallet"
+                            theme_text_color: "Custom"
+                            text_color: app.ui_text_primary
+                            bold: True
+                            adaptive_height: True
+
+                        MDBoxLayout:
+                            size_hint_y: None
+                            height: dp(48 * root.layout_scale)
+                            spacing: dp(8 * root.layout_scale)
+
+                            MDTextField:
+                                id: revenue_amount
+                                hint_text: "Amount (GHS)"
+                                input_filter: "float"
+                                mode: "rectangle"
+
+                            MDRaisedButton:
+                                id: revenue_transfer_button
+                                text: "Transfer"
+                                on_release: root.transfer_revenue()
+
+                        MDLabel:
+                            text: "Moves available revenue into your admin wallet."
+                            theme_text_color: "Custom"
+                            text_color: app.ui_text_secondary
+                            font_size: sp(11 * root.text_scale)
+                            adaptive_height: True
+
                 MDLabel:
                     text: "Ledger Accounts"
                     theme_text_color: "Custom"
@@ -239,6 +282,11 @@ class AdminRevenueScreen(ActionScreen):
     deposits_text = StringProperty("GHS 0.00")
     withdrawals_text = StringProperty("GHS 0.00")
     btc_volume_text = StringProperty("0.0000 BTC")
+
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self._revenue_transfer_pending = False
+        self._revenue_transfer_request_key = None
 
     def on_pre_enter(self):
         self.load_revenue()
@@ -359,6 +407,65 @@ class AdminRevenueScreen(ActionScreen):
         self.summary_text = "Sync failed"
         self._set_feedback(detail, "error")
         self._show_popup("Revenue Analytics", detail)
+
+    def transfer_revenue(self) -> None:
+        import uuid
+
+        if self._revenue_transfer_pending:
+            return
+        field = self.ids.get("revenue_amount")
+        try:
+            amount = round(float(str(field.text or "").replace(",", "").strip()), 2)
+        except (TypeError, ValueError):
+            amount = 0
+        if amount <= 0:
+            self._show_popup("Check amount", "Enter a valid amount greater than GHS 0.00.")
+            return
+
+        if not self._revenue_transfer_request_key:
+            self._revenue_transfer_request_key = uuid.uuid4().hex
+        button = self.ids.get("revenue_transfer_button")
+        if button:
+            button.disabled = True
+            button.text = "Working…"
+        self._revenue_transfer_pending = True
+        ok, payload = self._request(
+            "POST",
+            "/admin/revenue/withdraw-to-wallet",
+            payload={"amount": amount, "idempotency_key": self._revenue_transfer_request_key},
+            extra_headers={"Idempotency-Key": self._revenue_transfer_request_key},
+            timeout=20,
+        )
+        self._revenue_transfer_pending = False
+        if button:
+            button.disabled = False
+            button.text = "Transfer"
+
+        if ok and isinstance(payload, dict):
+            reference = str(payload.get("reference") or "").strip()
+            try:
+                completed_amount = float(payload.get("amount", amount) or amount)
+            except (TypeError, ValueError):
+                completed_amount = amount
+            self._revenue_transfer_request_key = None
+            if field:
+                field.text = ""
+            self._show_popup(
+                "Revenue transferred",
+                f"GHS {completed_amount:,.2f} was added to your admin wallet.\nReference: {reference or 'Completed'}.",
+            )
+            self.load_revenue()
+            return
+
+        detail = self._extract_detail(payload) or "Could not transfer revenue. Please try again."
+        # Keep the key after an ambiguous timeout so retrying cannot double credit.
+        status_code = payload.get("_status_code") if isinstance(payload, dict) else None
+        try:
+            if status_code and int(status_code) < 500:
+                self._revenue_transfer_request_key = None
+        except (TypeError, ValueError):
+            pass
+        self._show_popup("Revenue transfer", detail)
 
 
 Builder.load_string(KV)
