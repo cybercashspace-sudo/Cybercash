@@ -9,6 +9,8 @@ class InitiatePaymentResponse(BaseModel):
     authorization_url: str
     access_code: str
     reference: str
+    amount: Optional[float] = None
+    total_payable: Optional[float] = None
 
 class VerifyPaymentResponse(BaseModel):
     status: str
@@ -16,3 +18,4 @@ class VerifyPaymentResponse(BaseModel):
     credited_amount: Optional[float] = None
     wallet_balance: Optional[float] = None
     # Add more fields if needed, e.g., transaction details, amount, currency
+

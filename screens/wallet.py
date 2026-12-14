@@ -1,4 +1,5 @@
 from datetime import datetime
+from decimal import Decimal, ROUND_HALF_UP
 import math
 import threading
 import time
@@ -11,15 +12,14 @@ from kivy.uix.anchorlayout import AnchorLayout
 from kivy.properties import BooleanProperty, ColorProperty, StringProperty
 from kivymd.app import MDApp
 
-from core.event_bus import AppEvents
 from core.screen_actions import ActionScreen
 from utils.formatter import safe_float
 from core.paystack_checkout import open_paystack_checkout, warmup_paystack_checkout
 from core.navigation import navigate
-from core.session import session
 from utils.network import normalize_ghana_number
 
 MIN_PAYSTACK_DEPOSIT_GHS = 1.0
+PAYSTACK_WALLET_DEPOSIT_MARKUP = Decimal("0.02")
 MIN_WITHDRAW_TO_AGENT_GHS = 1.0
 PAYSTACK_VERIFY_POLL_INTERVAL_SECONDS = 3
 PAYSTACK_VERIFY_MAX_POLLS = 40
@@ -304,7 +304,7 @@ KV = """
                                         halign: "right"
 
                                 MDLabel:
-                                    text: "Amount"
+                                    text: "Wallet amount"
                                     theme_text_color: "Custom"
                                     text_color: TEXT_MAIN
                                     bold: True
@@ -312,7 +312,7 @@ KV = """
 
                                 MDTextField:
                                     id: deposit_amount
-                                    hint_text: "Enter amount (GHS)"
+                                    hint_text: "Amount to add to wallet (GHS)"
                                     mode: "rectangle"
                                     input_filter: "float"
                                     on_text: root.update_deposit_preview(self.text)
@@ -748,18 +748,10 @@ class WalletScreen(ActionScreen):
 
     def __init__(self, **kwargs):
         self._setting_withdraw_quick_amount = False
-        self._wallet_event_bus = None
-        self._paystack_recovery_busy = False
-        self._deposit_status_busy = False
-        self._deposit_success_popup_references = set()
         super().__init__(**kwargs)
         self._dashboard_sequence = 0
 
     def on_pre_enter(self):
-        app = MDApp.get_running_app()
-        self._wallet_event_bus = getattr(app, "event_bus", None) if app is not None else None
-        if self._wallet_event_bus is not None:
-            self._wallet_event_bus.subscribe(AppEvents.WALLET_UPDATED, self._on_wallet_balance_reflected)
         resume_deposit = self._restore_pending_deposit_request()
         self._refresh_wallet_balance_async()
         amount_field = self.ids.get("transfer_amount")
@@ -777,9 +769,6 @@ class WalletScreen(ActionScreen):
             Clock.schedule_once(lambda _dt: self.initiate_deposit(), 0.45)
 
     def on_leave(self, *_args):
-        if self._wallet_event_bus is not None:
-            self._wallet_event_bus.unsubscribe(AppEvents.WALLET_UPDATED, self._on_wallet_balance_reflected)
-            self._wallet_event_bus = None
         self._verify_sequence += 1
         self._dashboard_sequence += 1
         parent_on_leave = getattr(super(), "on_leave", None)
@@ -841,13 +830,11 @@ class WalletScreen(ActionScreen):
 
     def _load_deposit_dashboard_worker(self, sequence: int) -> None:
         greeting_text = "Hello"
-        try:
-            user_payload = session.get_user() or {}
-        except Exception:
-            user_payload = {}
-        first_name = self._extract_first_name(user_payload)
-        if first_name:
-            greeting_text = f"Hello, {first_name}"
+        ok, payload = self._request("GET", "/auth/me")
+        if ok and isinstance(payload, dict):
+            first_name = self._extract_first_name(payload)
+            if first_name:
+                greeting_text = f"Hello, {first_name}"
 
         recent_left = "No activity\nyet"
         recent_amount = ""
@@ -1012,7 +999,14 @@ class WalletScreen(ActionScreen):
 
         self.deposit_ready = True
         self.deposit_button_text = "Continue to Paystack"
-        self.deposit_preview = "Credited after Paystack confirms."
+        total_payable = float(
+            (Decimal(str(amount)) * (Decimal("1.00") + PAYSTACK_WALLET_DEPOSIT_MARKUP)).quantize(
+                Decimal("0.01"), rounding=ROUND_HALF_UP
+            )
+        )
+        self.deposit_preview = (
+            f"Pay GHS {total_payable:,.2f} at checkout to receive GHS {amount:,.2f} in your wallet."
+        )
 
     def set_deposit_amount(self, amount: float) -> None:
         field = self.ids.get("deposit_amount")
@@ -1105,16 +1099,6 @@ class WalletScreen(ActionScreen):
         if wallet_balance is not None:
             return f"New balance: GHS {wallet_balance:,.2f}."
         return str(fallback or "").strip() or "Payment successful. Your wallet has been credited instantly."
-
-    def _on_wallet_balance_reflected(self, payload: object) -> None:
-        if not isinstance(payload, dict) or not payload.get("confirmed"):
-            return
-        try:
-            balance = float(payload.get("balance"))
-        except (TypeError, ValueError, OverflowError):
-            return
-        if math.isfinite(balance):
-            self._set_wallet_balance(balance, "Updated just now")
 
     def _set_wallet_balance(self, balance: float, status: str = "Live wallet balance") -> None:
         try:
@@ -1283,6 +1267,20 @@ class WalletScreen(ActionScreen):
                 )
                 return
 
+            wallet_credit = safe_float(payload.get("amount"), amount)
+            total_payable = safe_float(payload.get("total_payable"), None)
+            if total_payable is None and wallet_credit is not None:
+                total_payable = float(
+                    (Decimal(str(wallet_credit)) * (Decimal("1.00") + PAYSTACK_WALLET_DEPOSIT_MARKUP)).quantize(
+                        Decimal("0.01"), rounding=ROUND_HALF_UP
+                    )
+                )
+            checkout_amount_note = (
+                f"Wallet credit: GHS {wallet_credit:,.2f}. Total to pay: GHS {total_payable:,.2f}. "
+                if wallet_credit is not None and total_payable is not None
+                else ""
+            )
+
             self.last_paystack_reference = reference
             checkout_opened = open_paystack_checkout(checkout_url, title="CYBER CASH Paystack", delay_seconds=0.0)
             opened_in_browser = False
@@ -1299,14 +1297,16 @@ class WalletScreen(ActionScreen):
                 )
                 self._show_popup(
                     "Complete Payment",
-                    "Complete the Paystack payment, then return to CYBER CASH. "
+                    checkout_amount_note
+                    + "Complete the Paystack payment, then return to CYBER CASH. "
                     "We'll check automatically, and you can tap Check Status if confirmation delays.",
                 )
             elif opened_in_browser:
                 self._set_feedback("Paystack checkout opened in your browser. Complete payment then return.", "info")
                 self._show_popup(
                     "Complete Payment",
-                    "Paystack checkout opened in your browser. "
+                    checkout_amount_note
+                    + "Paystack checkout opened in your browser. "
                     "After payment, return to the app. We'll confirm automatically, and the browser callback can also update your wallet.",
                 )
             else:
@@ -1314,6 +1314,8 @@ class WalletScreen(ActionScreen):
                 self._show_popup(
                     "Open Paystack Checkout",
                     "We couldn't open the Paystack checkout automatically.\n\n"
+                    + checkout_amount_note
+                    + "\n"
                     f"Link: {checkout_url}\n"
                     f"Reference: {reference}\n\n"
                     "Please open the link in your browser to complete payment, then come back and tap Check Status.",
@@ -1355,19 +1357,11 @@ class WalletScreen(ActionScreen):
         self._show_popup("Deposit Failed", detail)
 
     def _recover_paystack_deposits_async(self, show_idle: bool = False) -> None:
-        if self._paystack_recovery_busy:
-            return
-        self._paystack_recovery_busy = True
-        try:
-            threading.Thread(
-                target=self._recover_paystack_deposits_worker,
-                args=(show_idle,),
-                daemon=True,
-            ).start()
-        except Exception:
-            self._paystack_recovery_busy = False
-            if show_idle:
-                self._set_feedback("Deposit status could not refresh. Try again shortly.", "warning")
+        threading.Thread(
+            target=self._recover_paystack_deposits_worker,
+            args=(show_idle,),
+            daemon=True,
+        ).start()
 
     def _recover_paystack_deposits_worker(self, show_idle: bool) -> None:
         ok, payload = self._request(
@@ -1379,7 +1373,6 @@ class WalletScreen(ActionScreen):
         Clock.schedule_once(lambda _dt: self._handle_recover_paystack_result(ok, payload, show_idle))
 
     def _handle_recover_paystack_result(self, ok: bool, payload: object, show_idle: bool) -> None:
-        self._paystack_recovery_busy = False
         if not ok or not isinstance(payload, dict):
             if show_idle:
                 detail = self._extract_detail(payload) or "Unable to check pending Paystack deposits right now."
@@ -1397,18 +1390,7 @@ class WalletScreen(ActionScreen):
 
         if status_value == "success":
             self._set_feedback(message, "success")
-            try:
-                recovered_count = int(payload.get("recovered_count") or 0)
-            except (TypeError, ValueError):
-                recovered_count = 0
-            new_references = [
-                str(reference or "").strip()
-                for reference in references
-                if str(reference or "").strip() and str(reference or "").strip() not in self._deposit_success_popup_references
-            ]
-            if recovered_count > 0 and new_references:
-                self._deposit_success_popup_references.update(new_references)
-                self._show_popup("Deposit Recovered", message)
+            self._show_popup("Deposit Recovered", message)
         elif show_idle and status_value in {"pending", "idle"}:
             self._set_feedback(message, "info" if status_value == "idle" else "warning")
 
@@ -1466,18 +1448,10 @@ class WalletScreen(ActionScreen):
         wallet_balance = self._coerce_wallet_balance(payload)
         if wallet_balance is not None:
             self._set_wallet_balance(wallet_balance, "Wallet credited via Paystack")
-            app = MDApp.get_running_app()
-            token = str(getattr(app, "access_token", "") or "").strip() if app else ""
-            self._publish_wallet_balance_reflection(wallet_balance, token)
         else:
             self.wallet_status = "Wallet credited via Paystack"
             self._refresh_wallet_balance_async("Wallet credited via Paystack")
         self._set_feedback(friendly_message, "success")
-        reference = str(payload.get("reference") or self.last_paystack_reference or "").strip() if isinstance(payload, dict) else str(self.last_paystack_reference or "").strip()
-        if reference and reference in self._deposit_success_popup_references:
-            return
-        if reference:
-            self._deposit_success_popup_references.add(reference)
         self._show_popup("Deposit Successful", friendly_message)
 
     def _on_paystack_failed(self, message: str) -> None:
@@ -1504,8 +1478,6 @@ class WalletScreen(ActionScreen):
         )
 
     def check_last_deposit_status(self) -> None:
-        if self._deposit_status_busy:
-            return
         reference = str(self.last_paystack_reference or "").strip()
         if not reference:
             self._set_feedback("Checking recent Paystack deposits...", "info")
@@ -1513,7 +1485,6 @@ class WalletScreen(ActionScreen):
             return
 
         self._set_feedback("Checking Paystack payment status...", "info")
-        self._deposit_status_busy = True
         threading.Thread(target=self._check_last_deposit_status_worker, args=(reference,), daemon=True).start()
 
     def _check_last_deposit_status_worker(self, reference: str) -> None:
@@ -1526,7 +1497,6 @@ class WalletScreen(ActionScreen):
         Clock.schedule_once(lambda _dt: self._handle_last_deposit_status(ok, payload))
 
     def _handle_last_deposit_status(self, ok: bool, payload: object) -> None:
-        self._deposit_status_busy = False
         if ok and isinstance(payload, dict):
             status_value = str(payload.get("status", "")).strip().lower()
             message = self._extract_detail(payload) or "Payment status retrieved."
@@ -1577,9 +1547,7 @@ class WalletScreen(ActionScreen):
             return "Insufficient wallet balance for this withdrawal. Amount + 1% fee must be available."
         if "cannot transfer funds to yourself" in normalized:
             return "Please enter a different agent number. You cannot withdraw to your own number."
-        if "frozen" in normalized or "cannot receive funds" in normalized:
-            return "This account cannot receive funds right now. Please use another active agent."
-        return "We couldn't complete this withdrawal. Check the number and balance, then try again."
+        return message or "Withdrawal failed. Please try again."
 
     def transfer_funds(self):
         if self.transfer_busy:
@@ -1657,7 +1625,7 @@ class WalletScreen(ActionScreen):
             charged_fee = float(payload.get("transfer_fee", estimated_fee) or 0.0)
             total_debited = float(payload.get("total_debited", estimated_total) or 0.0)
             message = (
-                f"Withdrawal sent to active agent {recipient}. The agent's float has been credited.\n"
+                f"Withdrawal successful to {recipient}.\n"
                 f"Amount: GHS {amount:,.2f}\n"
                 f"Fee (1%): GHS {charged_fee:,.2f}\n"
                 f"Total debited: GHS {total_debited:,.2f}"
@@ -1668,11 +1636,7 @@ class WalletScreen(ActionScreen):
             self._show_popup("Withdrawal Successful", message)
             self.ids.transfer_recipient.text = ""
             self.ids.transfer_amount.text = ""
-            balance = self._coerce_payload_number(payload, "balance")
-            if balance is not None:
-                self._set_wallet_balance(balance, "Updated just now")
-            else:
-                self._refresh_wallet_balance_async("Wallet updated.")
+            self._refresh_wallet_balance_async("Wallet updated.")
             return
 
         detail = self._extract_detail(payload)
@@ -1698,3 +1662,4 @@ class WithdrawScreen(WalletScreen):
 
 
 Builder.load_string(KV)
+

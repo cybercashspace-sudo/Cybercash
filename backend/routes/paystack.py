@@ -33,6 +33,7 @@ router = APIRouter(prefix="/paystack", tags=["Paystack"])
 
 MIN_PAYSTACK_DEPOSIT_GHS = Decimal("1.00")
 GHS_QUANTIZER = Decimal("0.01")
+WALLET_DEPOSIT_MARKUP_RATE = Decimal("0.02")
 
 
 def _checkout_status_url(request: Request, result: str) -> str:
@@ -197,6 +198,8 @@ def _to_ghs_amount(value) -> Decimal:
         normalized = Decimal(str(value)).quantize(GHS_QUANTIZER, rounding=ROUND_HALF_UP)
     except (InvalidOperation, TypeError):
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid amount.")
+    if not normalized.is_finite():
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid amount.")
     if normalized < MIN_PAYSTACK_DEPOSIT_GHS:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -252,15 +255,41 @@ def _expected_transaction_amount(transaction: Transaction) -> Decimal:
     return Decimal(str(transaction.amount)).quantize(GHS_QUANTIZER, rounding=ROUND_HALF_UP)
 
 
-def _validate_successful_paystack_payload(transaction: Transaction, verification_data: dict) -> Decimal:
-    provider_reference = str(verification_data.get("reference") or "").strip()
-    if provider_reference and provider_reference != str(transaction.provider_reference or "").strip():
+def _parse_transaction_metadata(transaction: Transaction) -> dict:
+    try:
+        value = json.loads(str(transaction.metadata_json or "{}"))
+    except (TypeError, ValueError):
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+def _wallet_deposit_payable_amount(wallet_credit_amount: Decimal) -> Decimal:
+    return (wallet_credit_amount * (Decimal("1.00") + WALLET_DEPOSIT_MARKUP_RATE)).quantize(
+        GHS_QUANTIZER,
+        rounding=ROUND_HALF_UP,
+    )
+
+
+def _expected_paystack_amount(transaction: Transaction) -> Decimal:
+    credit_amount = _expected_transaction_amount(transaction)
+    if transaction.type != TransactionType.FUNDING:
+        return credit_amount
+
+    raw_charge_amount = _parse_transaction_metadata(transaction).get("paystack_charge_amount")
+    if raw_charge_amount is None:
+        # Older pending deposits charged exactly the amount credited.
+        return credit_amount
+    try:
+        return Decimal(str(raw_charge_amount)).quantize(GHS_QUANTIZER, rounding=ROUND_HALF_UP)
+    except (InvalidOperation, TypeError, ValueError):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Payment verification failed due to reference mismatch.",
+            detail="Payment verification failed due to invalid checkout amount.",
         )
 
-    expected_amount = _expected_transaction_amount(transaction)
+
+def _validate_successful_paystack_payload(transaction: Transaction, verification_data: dict) -> Decimal:
+    expected_amount = _expected_paystack_amount(transaction)
     paystack_amount = _kobo_to_ghs(verification_data.get("amount"))
     if paystack_amount != expected_amount:
         raise HTTPException(
@@ -274,7 +303,9 @@ def _validate_successful_paystack_payload(transaction: Transaction, verification
             detail="Payment verification failed due to currency mismatch.",
         )
 
-    return expected_amount
+    # Transaction.amount is the wallet credit. New wallet deposits have a
+    # separate Paystack charge amount recorded in transaction metadata.
+    return _expected_transaction_amount(transaction)
 
 
 async def _complete_paystack_wallet_funding(
@@ -389,7 +420,8 @@ async def initiate_paystack_payment(
     """
     try:
         amount_ghs = _to_ghs_amount(request.amount)
-        amount_kobo = int((amount_ghs * 100).to_integral_value(rounding=ROUND_HALF_UP))
+        payable_ghs = _wallet_deposit_payable_amount(amount_ghs)
+        amount_kobo = int((payable_ghs * 100).to_integral_value(rounding=ROUND_HALF_UP))
         
         # Check if user has a wallet
         result = await db.execute(select(Wallet).filter(Wallet.user_id == current_user.id))
@@ -410,6 +442,8 @@ async def initiate_paystack_payment(
                 metadata={
                     "user_id": str(current_user.id),
                     "purpose": "deposit",
+                    "wallet_credit_amount": f"{amount_ghs:.2f}",
+                    "wallet_charge_amount": f"{payable_ghs:.2f}",
                     "cancel_action": checkout_cancel_url,
                 },
                 callback_url=checkout_callback_url,
@@ -430,6 +464,8 @@ async def initiate_paystack_payment(
                         "authorization_url": payment_data["authorization_url"],
                         "callback_url": checkout_callback_url,
                         "cancel_action": checkout_cancel_url,
+                        "wallet_credit_amount": f"{amount_ghs:.2f}",
+                        "paystack_charge_amount": f"{payable_ghs:.2f}",
                     }
                 ),
             )
@@ -440,7 +476,9 @@ async def initiate_paystack_payment(
             return InitiatePaymentResponse(
                 authorization_url=payment_data["authorization_url"],
                 access_code=payment_data["access_code"],
-                reference=payment_data["reference"]
+                reference=payment_data["reference"],
+                amount=float(amount_ghs),
+                total_payable=float(payable_ghs),
             )
         except HTTPException as e:
             raise e
@@ -875,3 +913,4 @@ async def paystack_webhook(
         return {"message": f"Webhook received, event type: {event_type}"}
     finally:
         await db.close()
+
