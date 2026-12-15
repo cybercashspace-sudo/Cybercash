@@ -630,25 +630,17 @@ class DataBundleScreen(ActionScreen):
         return key
 
     def _auto_load_catalog(self, network: str) -> None:
-        catalog_key = self._catalog_key(network)
-        if self.show_agent_pricing:
-            self._catalog_items = []
-            self._render_catalog([])
-            self.catalog_hint = "Tap Refresh Catalog to load live iData bundles."
-            self.bundle_helper_text = "Select a live iData bundle to see the agent price."
-            return
-        static_payload = STATIC_BUNDLE_CATALOG.get(catalog_key, [])
-        self._catalog_items = list(static_payload)
-        self._render_catalog(static_payload)
-        if static_payload:
-            display_name = "Telecel" if catalog_key == "TELECEL" else catalog_key
-            self.catalog_hint = f"{display_name} sample bundles loaded. Tap Refresh Catalog for live bundles."
-            self.bundle_helper_text = "Tap a bundle card to auto-fill the code."
-            bundle_input = self.ids.get("bundle_input")
-            if static_payload and bundle_input is not None and not bundle_input.text.strip():
-                bundle_input.text = static_payload[0].get("bundle_code", "")
-        else:
-            self.catalog_hint = "No bundles found for the selected network."
+        # Never show demo/static package prices as if they were live. Clear any
+        # previous network's options, then fetch the provider catalog.
+        self._catalog_items = []
+        self._render_catalog([])
+        self.catalog_hint = "Loading live iData packages..."
+        self.bundle_helper_text = (
+            "Live package prices will appear here."
+            if not self.show_agent_pricing
+            else "Live packages will show your agent price."
+        )
+        self.load_catalog()
 
     @staticmethod
     def _extract_bundle_code(item: dict) -> str:
@@ -891,16 +883,27 @@ class DataBundleScreen(ActionScreen):
         params = {"network": network}
         if self.catalog_provider:
             params["provider"] = self.catalog_provider
-        thread = threading.Thread(
-            target=self._load_catalog_worker,
-            args=(generation, network, catalog_key, params),
-            daemon=True,
+        started = self._request_async(
+            "GET",
+            "/api/bundles/catalog",
+            params=params,
+            timeout=(4, 18),
+            callback_args=(generation, network, catalog_key),
+            on_complete=self._on_catalog_request_complete,
         )
-        try:
-            thread.start()
-        except Exception:
+        if not started:
             self._set_feedback("Couldn't start the package lookup. Please try again.", "error")
             self._show_popup("Catalog Unavailable", "We couldn't load live packages. Please try again.")
+
+    def _on_catalog_request_complete(
+        self,
+        ok: bool,
+        payload: object,
+        generation: int,
+        network: str,
+        catalog_key: str,
+    ) -> None:
+        self._apply_catalog_result(generation, network, catalog_key, (ok, payload))
 
     def _load_catalog_worker(self, generation: int, network: str, catalog_key: str, params: dict) -> None:
         try:
