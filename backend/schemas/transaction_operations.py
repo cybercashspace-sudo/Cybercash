@@ -35,21 +35,44 @@ class DataPurchaseRequest(TransactionSecurityContext):
 class EscrowCreateRequest(TransactionSecurityContext):
     amount: float = Field(..., gt=0)
     recipient_wallet_id: str = Field(..., min_length=10, max_length=15)
-    # Escrow debits are verified against the user's stored PIN on the server.
-    # SecretStr prevents accidental representation/logging of the submitted PIN.
-    pin: SecretStr
     fee: float = Field(default=0.0, ge=0)
     description: Optional[str] = None
+    pin: SecretStr = Field(..., min_length=4, max_length=4)
+
+    @field_validator("pin")
+    @classmethod
+    def escrow_pin_must_be_four_digits(cls, value: SecretStr) -> SecretStr:
+        if not value.get_secret_value().isdigit():
+            raise ValueError("Enter your 4-digit transaction PIN.")
+        return value
 
 
 class EscrowReleaseRequest(TransactionSecurityContext):
-    # The server derives the amount and recipient from the locked escrow deal.
+    # The server reads amount and recipient from the locked escrow deal.
     amount: Optional[float] = Field(default=None, gt=0)
-    pin: SecretStr
     escrow_deal_id: Optional[int] = Field(default=None, gt=0)
     recipient_user_id: Optional[int] = Field(default=None, gt=0)
     fee: float = Field(default=0.0, ge=0)
     release_note: Optional[str] = None
+    pin: SecretStr = Field(..., min_length=4, max_length=4)
+
+    @field_validator("pin")
+    @classmethod
+    def escrow_pin_must_be_four_digits(cls, value: SecretStr) -> SecretStr:
+        if not value.get_secret_value().isdigit():
+            raise ValueError("Enter your 4-digit transaction PIN.")
+        return value
+
+
+class EscrowReleaseApprovalRequest(BaseModel):
+    pin: SecretStr = Field(..., min_length=4, max_length=4)
+
+    @field_validator("pin")
+    @classmethod
+    def escrow_pin_must_be_four_digits(cls, value: SecretStr) -> SecretStr:
+        if not value.get_secret_value().isdigit():
+            raise ValueError("Enter your 4-digit transaction PIN.")
+        return value
 
 
 class InvestmentCreateRequest(TransactionSecurityContext):

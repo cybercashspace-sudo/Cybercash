@@ -15,6 +15,7 @@ from backend.schemas.transaction_operations import (
     DataPurchaseRequest,
     EscrowCreateRequest,
     EscrowReleaseRequest,
+    EscrowReleaseApprovalRequest,
     InvestmentCreateRequest,
     InvestmentOTPRequest,
     InvestmentPayoutRequest,
@@ -220,6 +221,7 @@ async def create_escrow(
     transaction_engine: TransactionEngine = Depends(get_transaction_engine),
 ):
     try:
+        await _verify_investment_pin(db, current_user.id, request.pin.get_secret_value())
         recipient_wallet_id = normalize_ghana_number(request.recipient_wallet_id or "").strip()
         if not recipient_wallet_id:
             raise HTTPException(
@@ -263,11 +265,7 @@ async def create_escrow(
             str(recipient.momo_number or recipient.phone_number or recipient_wallet_id)
         )
 
-        # Never trust the client-provided `pin_verified` flag. This is set only
-        # after the server validates the submitted PIN against the account hash.
-        await _verify_investment_pin(db, current_user.id, request.pin.get_secret_value())
-        # Escrow security policy is server-defined; ignore client-supplied
-        # risk overrides, limits, channels, and biometric assertions.
+        # Security assertions and risk limits are owned by the server.
         metadata = {
             "pin_verified": True,
             "biometric_verified": False,
@@ -285,28 +283,24 @@ async def create_escrow(
                 "release_fee": ESCROW_RELEASE_FEE_GHS,
                 "receiver_net_amount": max(float(request.amount) - ESCROW_RELEASE_FEE_GHS, 0.0),
                 "deal_status": "active",
+                "release_approvals": {"sender": False, "recipient": False},
                 "deal_created_at": datetime.utcnow().isoformat(),
                 "escrow_fee_currency": "GHS",
             }
         )
-        transaction = await transaction_engine.process_transaction(
+        return await transaction_engine.process_transaction(
             user_id=current_user.id,
             transaction_type=TransactionType.ESCROW_CREATE,
             amount=request.amount,
             metadata=metadata,
-            defer_commit=True,
         )
-        await db.commit()
-        await db.refresh(transaction)
-        await transaction_engine.run_post_commit_hooks(transaction, metadata)
-        return transaction
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
     finally:
         await db.close()
 
 
-@router.post("/escrow/release", response_model=TransactionResponse, status_code=status.HTTP_201_CREATED)
+@router.post("/escrow/release", response_model=dict, status_code=status.HTTP_200_OK)
 async def release_escrow(
     request: EscrowReleaseRequest,
     db: AsyncSession = Depends(get_db),
@@ -320,7 +314,7 @@ async def release_escrow(
         )
     return await release_escrow_deal(
         deal_id=request.escrow_deal_id,
-        request=request,
+        request=EscrowReleaseApprovalRequest(pin=request.pin),
         db=db,
         current_user=current_user,
         transaction_engine=transaction_engine,
@@ -332,39 +326,83 @@ async def get_escrow_deals(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    """
-    List escrow deals created by the current user + held funds summary context.
-    """
+    """List only deals where the signed-in user is the sender or recipient."""
     try:
         tx_result = await db.execute(
             select(Transaction)
             .filter(
-                Transaction.user_id == current_user.id,
                 Transaction.type == TransactionType.ESCROW_CREATE,
+                (Transaction.user_id == current_user.id)
+                | Transaction.metadata_json.like(f'%"recipient_id"%{int(current_user.id)}%'),
             )
             .order_by(Transaction.timestamp.desc())
+            .limit(100)
         )
-        deals = tx_result.scalars().all()
+        all_deals = tx_result.scalars().all()
+        participant_ids = set()
+        parsed = []
+        for deal in all_deals:
+            metadata = _parse_metadata(deal.metadata_json)
+            try:
+                recipient_id = int(metadata.get("recipient_id"))
+            except (TypeError, ValueError):
+                continue
+            if int(deal.user_id) != int(current_user.id) and recipient_id != int(current_user.id):
+                continue
+            participant_ids.update((int(deal.user_id), recipient_id))
+            parsed.append((deal, metadata, recipient_id))
+        users_result = await db.execute(select(User).filter(User.id.in_(participant_ids))) if participant_ids else None
+        participants = {
+            int(user.id): user
+            for user in (users_result.scalars().all() if users_result is not None else [])
+        }
 
         output = []
-        for deal in deals:
-            metadata = _parse_metadata(deal.metadata_json)
+        for deal, metadata, recipient_id in parsed:
             deal_status = metadata.get("deal_status", "active")
+            sender = participants.get(int(deal.user_id))
+            recipient = participants.get(recipient_id)
+            role = "sender" if int(deal.user_id) == int(current_user.id) else "recipient"
+            approvals = metadata.get("release_approvals")
+            if not isinstance(approvals, dict):
+                approvals = {"sender": False, "recipient": False}
+            sender_name = str(getattr(sender, "full_name", None) or "Sender")
+            recipient_name = str(getattr(recipient, "full_name", None) or "Recipient")
+            sender_number = normalize_ghana_number(str(
+                getattr(sender, "momo_number", None) or getattr(sender, "phone_number", None) or ""
+            ))
+            recipient_number = normalize_ghana_number(str(
+                metadata.get("recipient_wallet_id")
+                or getattr(recipient, "momo_number", None)
+                or getattr(recipient, "phone_number", None)
+                or ""
+            ))
+            masked_number = lambda number: f"••••{number[-4:]}" if len(number) >= 4 else "Not available"
             output.append(
                 {
                     "deal_id": deal.id,
-                    "amount": deal.amount,
-                    "fee": metadata.get("fee", 0.0),
-                    "create_fee": metadata.get("fee", 0.0),
-                    "release_fee": metadata.get("release_fee", ESCROW_RELEASE_FEE_GHS),
-                    "receiver_net_amount": max(
-                        float(deal.amount or 0.0) - float(metadata.get("release_fee", ESCROW_RELEASE_FEE_GHS) or 0.0),
-                        0.0,
-                    ),
+                    "amount": float(deal.amount or 0.0),
+                    "fee": float(metadata.get("fee", 0.0) or 0.0),
+                    "create_fee": float(metadata.get("fee", 0.0) or 0.0),
+                    "release_fee": float(metadata.get("release_fee", ESCROW_RELEASE_FEE_GHS) or 0.0),
+                    "receiver_net_amount": float(metadata.get(
+                        "receiver_net_amount",
+                        max(float(deal.amount or 0.0) - ESCROW_RELEASE_FEE_GHS, 0.0),
+                    )),
                     "currency": deal.currency,
                     "status": deal_status,
-                    "recipient_user_id": metadata.get("recipient_id"),
-                    "recipient_wallet_id": metadata.get("recipient_wallet_id"),
+                    "role": role,
+                    "sender_user_id": int(deal.user_id),
+                    "sender_name": sender_name,
+                    "sender_number": masked_number(sender_number),
+                    "recipient_user_id": recipient_id,
+                    "recipient_name": recipient_name,
+                    "recipient_wallet_id": masked_number(recipient_number),
+                    "release_approvals": {
+                        "sender": bool(approvals.get("sender")),
+                        "recipient": bool(approvals.get("recipient")),
+                    },
+                    "my_release_approved": bool(approvals.get(role)),
                     "description": metadata.get("description") or f"Escrow Deal #{deal.id}",
                     "created_at": deal.timestamp.isoformat() if deal.timestamp else None,
                     "released_at": metadata.get("released_at"),
@@ -378,22 +416,20 @@ async def get_escrow_deals(
         await db.close()
 
 
-@router.post("/escrow/{deal_id}/release", response_model=TransactionResponse, status_code=status.HTTP_201_CREATED)
+@router.post("/escrow/{deal_id}/release", response_model=dict, status_code=status.HTTP_200_OK)
+@router.post("/escrow/{deal_id}/approve-release", response_model=dict, status_code=status.HTTP_200_OK)
 async def release_escrow_deal(
     deal_id: int,
-    request: EscrowReleaseRequest,
+    request: EscrowReleaseApprovalRequest,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
     transaction_engine: TransactionEngine = Depends(get_transaction_engine),
 ):
-    """
-    Release a specific escrow deal by deal id.
-    """
+    """Record one participant's release approval; release only after both approve."""
     try:
         deal_result = await db.execute(
             select(Transaction).filter(
                 Transaction.id == deal_id,
-                Transaction.user_id == current_user.id,
                 Transaction.type == TransactionType.ESCROW_CREATE,
             ).with_for_update()
         )
@@ -402,30 +438,84 @@ async def release_escrow_deal(
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Escrow deal not found.")
 
         metadata = _parse_metadata(deal_tx.metadata_json)
-        deal_status = metadata.get("deal_status", "active")
-        if deal_status == "released":
-            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Escrow deal already released.")
-        if deal_status == "disputed":
-            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Escrow deal is under dispute.")
-
         recipient_id = metadata.get("recipient_id")
-        if recipient_id is None:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Escrow deal recipient is missing.",
-            )
         try:
             recipient_id_int = int(recipient_id)
         except (TypeError, ValueError):
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Escrow deal recipient is invalid.",
-            )
-        if recipient_id_int == current_user.id:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Escrow recipient must be a different user.",
-            )
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Escrow deal recipient is invalid.")
+        sender_id = int(deal_tx.user_id)
+        if int(current_user.id) == sender_id:
+            role = "sender"
+        elif int(current_user.id) == recipient_id_int:
+            role = "recipient"
+        else:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Escrow deal not found.")
+
+        deal_status = str(metadata.get("deal_status", "active") or "active").lower()
+        if deal_status == "released":
+            release_id = metadata.get("release_transaction_id")
+            release_result = await db.execute(
+                select(Transaction).filter(
+                    Transaction.id == release_id,
+                    Transaction.type == TransactionType.ESCROW_RELEASE,
+                )
+            ) if release_id else None
+            release_tx = release_result.scalars().first() if release_result is not None else None
+            return {
+                "deal_id": deal_id,
+                "status": "released",
+                "release_transaction_id": int(release_tx.id) if release_tx else None,
+                "amount": float(deal_tx.amount or 0.0),
+                "release_fee": float(metadata.get("release_fee", ESCROW_RELEASE_FEE_GHS) or 0.0),
+                "receiver_net_amount": float(metadata.get("receiver_net_amount", 0.0) or 0.0),
+                "message": "This escrow deal has already been released.",
+            }
+        if deal_status == "disputed":
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Escrow deal is under dispute.")
+        if deal_status not in {"active", "release_pending"}:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Escrow deal is not available for approval.")
+
+        approvals = metadata.get("release_approvals")
+        if not isinstance(approvals, dict):
+            approvals = {"sender": False, "recipient": False}
+        if approvals.get(role):
+            return {
+                "deal_id": deal_id,
+                "status": "release_pending",
+                "my_release_approved": True,
+                "release_approvals": approvals,
+                "amount": float(deal_tx.amount or 0.0),
+                "release_fee": float(metadata.get("release_fee", ESCROW_RELEASE_FEE_GHS) or 0.0),
+                "receiver_net_amount": float(metadata.get("receiver_net_amount", 0.0) or 0.0),
+                "message": "Your approval is recorded. The other participant must also approve.",
+            }
+
+        # Verify only after participant authorization so unrelated users cannot
+        # cause a PIN lockout through guessed escrow identifiers.
+        await _verify_investment_pin(db, current_user.id, request.pin.get_secret_value())
+
+        approvals[role] = True
+        metadata["release_approvals"] = approvals
+        metadata["deal_status"] = "release_pending"
+        metadata["last_approval_at"] = datetime.utcnow().isoformat()
+        deal_tx.metadata_json = json.dumps(metadata)
+        db.add(deal_tx)
+
+        amount = float(deal_tx.amount or 0.0)
+        release_fee = float(metadata.get("release_fee", ESCROW_RELEASE_FEE_GHS) or 0.0)
+        receiver_net = float(metadata.get("receiver_net_amount", max(amount - release_fee, 0.0)) or 0.0)
+        if not (bool(approvals.get("sender")) and bool(approvals.get("recipient"))):
+            await db.commit()
+            return {
+                "deal_id": deal_id,
+                "status": "release_pending",
+                "my_release_approved": True,
+                "release_approvals": approvals,
+                "amount": amount,
+                "release_fee": release_fee,
+                "receiver_net_amount": receiver_net,
+                "message": "Your approval is recorded. Funds will release after the other participant approves.",
+            }
 
         recipient_result = await db.execute(select(User).filter(User.id == recipient_id_int))
         recipient = recipient_result.scalars().first()
@@ -444,10 +534,8 @@ async def release_escrow_deal(
                 detail="Escrow recipient registered number is invalid.",
             )
 
-        await _verify_investment_pin(db, current_user.id, request.pin.get_secret_value())
-
         release_tx = await transaction_engine.process_transaction(
-            user_id=current_user.id,
+            user_id=sender_id,
             transaction_type=TransactionType.ESCROW_RELEASE,
             amount=float(deal_tx.amount),
             metadata={
@@ -463,27 +551,21 @@ async def release_escrow_deal(
                 "daily_limit": 100000.0,
                 "biometric_threshold": 2500.0,
             },
-            defer_commit=True,
         )
 
-        metadata["deal_status"] = "released"
-        metadata["released_at"] = datetime.utcnow().isoformat()
-        metadata["release_transaction_id"] = release_tx.id
-        metadata["release_fee"] = ESCROW_RELEASE_FEE_GHS
-        metadata["recipient_wallet_id"] = recipient_wallet_id
-        metadata["receiver_net_amount"] = max(float(deal_tx.amount or 0.0) - ESCROW_RELEASE_FEE_GHS, 0.0)
-        deal_tx.metadata_json = json.dumps(metadata)
-        db.add(deal_tx)
-        await db.commit()
-        await db.refresh(release_tx)
-        await transaction_engine.run_post_commit_hooks(
-            release_tx,
-            {
-                "recipient_id": recipient_id_int,
-                "escrow_deal_id": deal_id,
-            },
-        )
-        return release_tx
+        return {
+            "deal_id": deal_id,
+            "status": "released",
+            "release_transaction_id": int(release_tx.id),
+            "amount": amount,
+            "release_fee": release_fee,
+            "receiver_net_amount": receiver_net,
+            "message": "Both participants approved. Funds were released to the recipient.",
+        }
+    except HTTPException:
+        raise
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
     finally:
         await db.close()
 
@@ -495,14 +577,11 @@ async def dispute_escrow_deal(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    """
-    Flag an escrow deal as disputed.
-    """
+    """Allow either participant to freeze the deal for review."""
     try:
         deal_result = await db.execute(
             select(Transaction).filter(
                 Transaction.id == deal_id,
-                Transaction.user_id == current_user.id,
                 Transaction.type == TransactionType.ESCROW_CREATE,
             ).with_for_update()
         )
@@ -511,20 +590,26 @@ async def dispute_escrow_deal(
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Escrow deal not found.")
 
         metadata = _parse_metadata(deal_tx.metadata_json)
-        deal_status = metadata.get("deal_status", "active")
+        try:
+            participant_ids = {int(deal_tx.user_id), int(metadata.get("recipient_id"))}
+        except (TypeError, ValueError):
+            participant_ids = {int(deal_tx.user_id)}
+        if int(current_user.id) not in participant_ids:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Escrow deal not found.")
+
+        deal_status = str(metadata.get("deal_status", "active") or "active").lower()
         if deal_status == "released":
-            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Cannot dispute a released deal.")
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Cannot dispute a released deal.")
         if deal_status == "disputed":
-            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Escrow deal is already under dispute.")
-        reason = str(reason or "Dispute raised by user").strip()[:500]
+            return {"deal_id": deal_id, "status": "disputed", "message": "This deal is already under review."}
 
         metadata["deal_status"] = "disputed"
         metadata["disputed_at"] = datetime.utcnow().isoformat()
-        metadata["dispute_reason"] = reason
+        metadata["dispute_reason"] = " ".join(str(reason or "Dispute raised by participant").split())[:240]
         deal_tx.metadata_json = json.dumps(metadata)
         db.add(deal_tx)
         await db.commit()
-        return {"deal_id": deal_id, "status": "disputed", "reason": reason}
+        return {"deal_id": deal_id, "status": "disputed", "message": "Deal frozen for review."}
     finally:
         await db.close()
 

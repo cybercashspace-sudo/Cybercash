@@ -148,15 +148,45 @@ class TransactionEngine:
         The core engine that processes ALL transactions.
         Unified Flow: Request -> Validation -> Lock -> Ledger -> Balance Update -> Notification
         """
+        metadata = dict(metadata or {})
         amount = _money(amount)
         
         # 1. Validation (Balance, Limits)
+        normalized_type = normalize_transaction_type(transaction_type)
+        escrow_release_key = None
+        if normalized_type == TransactionType.ESCROW_RELEASE:
+            escrow_deal_id = metadata.get("escrow_deal_id")
+            try:
+                escrow_release_prefix = f"escrow-release:{int(escrow_deal_id)}:attempt-"
+            except (TypeError, ValueError):
+                raise ValueError("Escrow deal reference is invalid.")
+            existing_result = await self.db.execute(
+                select(Transaction).filter(
+                    Transaction.idempotency_key.like(f"{escrow_release_prefix}%")
+                ).with_for_update()
+            )
+            release_attempts = existing_result.scalars().all()
+            completed_release = next(
+                (item for item in release_attempts if str(item.status or "").lower() == "completed"),
+                None,
+            )
+            if completed_release:
+                return completed_release
+            if any(str(item.status or "").lower() == "pending" for item in release_attempts):
+                raise ValueError("Escrow release is already being processed. Refresh the deal status.")
+            last_attempt = 0
+            for item in release_attempts:
+                try:
+                    last_attempt = max(last_attempt, int(str(item.idempotency_key).rsplit("-", 1)[1]))
+                except (IndexError, TypeError, ValueError):
+                    continue
+            escrow_release_key = f"{escrow_release_prefix}{last_attempt + 1}"
+
         wallet = await self._get_wallet(user_id)
         if wallet.is_frozen:
             raise ValueError("Wallet is frozen.")
 
         # Specific validations based on transaction type
-        normalized_type = normalize_transaction_type(transaction_type)
         await self._run_pre_validation_checks(
             user_id=user_id,
             tx_type=normalized_type,
@@ -179,6 +209,7 @@ class TransactionEngine:
             amount=amount,
             status="pending",
             metadata_json=json.dumps(metadata or {}),
+            idempotency_key=escrow_release_key,
         )
         provider = str((metadata or {}).get("provider", "") or "").strip()
         provider_reference = str((metadata or {}).get("provider_reference", "") or "").strip()
@@ -197,11 +228,43 @@ class TransactionEngine:
                 description=f"{normalized_type} for user {user_id}",
                 ledger_entries_data=ledger_entries,
                 transaction=transaction,
-                auto_commit=not defer_commit,
+                auto_commit=False,
             )
 
             # 5. Update Denormalized Wallet Balances (The "State Change")
             await self._update_wallet_balances(transaction, wallet, agent_id, metadata)
+
+            if normalized_type == TransactionType.ESCROW_RELEASE:
+                escrow_deal_id = int(metadata["escrow_deal_id"])
+                deal_result = await self.db.execute(
+                    select(Transaction).filter(
+                        Transaction.id == escrow_deal_id,
+                        Transaction.user_id == user_id,
+                        Transaction.type == TransactionType.ESCROW_CREATE,
+                    ).with_for_update()
+                )
+                deal_tx = deal_result.scalars().first()
+                if not deal_tx:
+                    raise ValueError("Escrow deal not found for release.")
+                deal_metadata = _parse_metadata_json(deal_tx.metadata_json)
+                approvals = deal_metadata.get("release_approvals")
+                if (
+                    str(deal_metadata.get("deal_status", "")).lower() != "release_pending"
+                    or not isinstance(approvals, dict)
+                    or not bool(approvals.get("sender"))
+                    or not bool(approvals.get("recipient"))
+                ):
+                    raise ValueError("Both escrow participants must approve before funds can be released.")
+                deal_metadata["deal_status"] = "released"
+                deal_metadata["released_at"] = datetime.utcnow().isoformat()
+                deal_metadata["release_transaction_id"] = int(transaction.id)
+                deal_metadata["release_fee"] = float(_money(metadata.get("fee", ESCROW_RELEASE_FEE_GHS)))
+                deal_metadata["recipient_wallet_id"] = metadata.get("recipient_wallet_id")
+                deal_metadata["receiver_net_amount"] = float(
+                    _money(amount - _money(metadata.get("fee", ESCROW_RELEASE_FEE_GHS)))
+                )
+                deal_tx.metadata_json = json.dumps(deal_metadata)
+                self.db.add(deal_tx)
 
             commission_amount = _money((metadata or {}).get("commission", 0.0))
             if agent_id and commission_amount and normalized_type != TransactionType.AIRTIME:
@@ -280,6 +343,7 @@ class TransactionEngine:
                     currency=wallet.currency or "GHS",
                     status="failed",
                     metadata_json=json.dumps(failure_metadata),
+                    idempotency_key=escrow_release_key,
                 )
                 self.db.add(failed_tx)
                 await self.db.commit()
@@ -600,7 +664,7 @@ class TransactionEngine:
                     Transaction.id == escrow_deal_id_int,
                     Transaction.user_id == wallet.user_id,
                     Transaction.type == TransactionType.ESCROW_CREATE,
-                )
+                ).with_for_update()
             )
             deal_tx = deal_result.scalars().first()
             if not deal_tx:
@@ -608,7 +672,13 @@ class TransactionEngine:
 
             deal_metadata = _parse_metadata_json(deal_tx.metadata_json)
             deal_status = str(deal_metadata.get("deal_status", "active")).strip().lower()
-            if deal_status != "active":
+            approvals = deal_metadata.get("release_approvals")
+            if (
+                deal_status != "release_pending"
+                or not isinstance(approvals, dict)
+                or not bool(approvals.get("sender"))
+                or not bool(approvals.get("recipient"))
+            ):
                 raise ValueError(f"Escrow deal is not releasable. Current status: {deal_status}.")
 
             expected_recipient = deal_metadata.get("recipient_id")
@@ -1071,9 +1141,18 @@ class TransactionEngine:
                 notification_key=f"transaction:{transaction_id}:user:{recipient_id}:success",
             )
         elif transaction_type == TransactionType.ESCROW_CREATE:
+            gross_amount = _money(amount)
+            release_fee = _money(metadata.get("release_fee", ESCROW_RELEASE_FEE_GHS))
+            receiver_net = max(gross_amount - release_fee, Decimal("0.00"))
             await self._send_notification(
                 recipient_id,
-                "CyberCash: A new escrow deal is ready for you. Sign in to review the details.",
+                (
+                    "Cyber Cash: An incoming escrow deal is waiting for your review. "
+                    f"Amount protected: GHS {gross_amount:,.2f}. "
+                    f"Release fee: GHS {release_fee:,.2f}. "
+                    f"Expected receiver payout: GHS {receiver_net:,.2f}. "
+                    "Review the terms in Escrow before approving completion."
+                ),
                 subject="New escrow deal",
                 notification_key=f"transaction:{transaction_id}:user:{recipient_id}:success",
             )

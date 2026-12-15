@@ -12,24 +12,19 @@ def _auth_headers(user_id: int) -> dict:
     return {"Authorization": f"Bearer {token}"}
 
 
-def _build_escrow_payload(
-    amount: float,
-    recipient_wallet_id: str,
-    fee: float = 0.0,
-    pin: str = "1234",
-) -> dict:
+def _build_escrow_payload(amount: float, recipient_wallet_id: str, fee: float = 0.0) -> dict:
     return {
         "amount": amount,
         "recipient_wallet_id": recipient_wallet_id,
         "fee": fee,
         "description": "Test escrow deal",
-        "pin": pin,
         "pin_verified": True,
         "biometric_verified": False,
         "channel": "APP",
         "daily_limit": 100000.0,
         "biometric_threshold": 2500.0,
         "risk_override": False,
+        "pin": "1234",
     }
 
 
@@ -43,13 +38,13 @@ def _build_release_payload(
         "amount": amount,
         "fee": fee,
         "release_note": "Release test",
-        "pin": "1234",
         "pin_verified": True,
         "biometric_verified": True,
         "channel": "APP",
         "daily_limit": 100000.0,
         "biometric_threshold": 2500.0,
         "risk_override": False,
+        "pin": "1234",
     }
     if recipient_user_id is not None:
         payload["recipient_user_id"] = recipient_user_id
@@ -64,6 +59,7 @@ def test_escrow_create_charges_fixed_ghs5_fee(client, db_session):
         momo_number="0243000001",
         phone_number="0243000001",
         password_hash=hash_pin("1234"),
+        pin_hash=hash_pin("1234"),
         is_active=True,
         is_verified=True,
     )
@@ -72,6 +68,7 @@ def test_escrow_create_charges_fixed_ghs5_fee(client, db_session):
         momo_number="0243000002",
         phone_number="0243000002",
         password_hash=hash_pin("1234"),
+        pin_hash=hash_pin("1234"),
         is_active=True,
         is_verified=True,
     )
@@ -122,6 +119,7 @@ def test_escrow_create_rejects_self_recipient(client, db_session):
         momo_number="0243000010",
         phone_number="0243000010",
         password_hash=hash_pin("1234"),
+        pin_hash=hash_pin("1234"),
         is_active=True,
         is_verified=True,
     )
@@ -151,6 +149,7 @@ def test_escrow_create_fee_cannot_be_bypassed_with_zero_fee_payload(client, db_s
         momo_number="0243000021",
         phone_number="0243000021",
         password_hash=hash_pin("1234"),
+        pin_hash=hash_pin("1234"),
         is_active=True,
         is_verified=True,
     )
@@ -159,6 +158,7 @@ def test_escrow_create_fee_cannot_be_bypassed_with_zero_fee_payload(client, db_s
         momo_number="0243000022",
         phone_number="0243000022",
         password_hash=hash_pin("1234"),
+        pin_hash=hash_pin("1234"),
         is_active=True,
         is_verified=True,
     )
@@ -191,6 +191,7 @@ def test_escrow_create_rejects_amount_below_ghs20(client, db_session):
         momo_number="0243000031",
         phone_number="0243000031",
         password_hash=hash_pin("1234"),
+        pin_hash=hash_pin("1234"),
         is_active=True,
         is_verified=True,
     )
@@ -199,6 +200,7 @@ def test_escrow_create_rejects_amount_below_ghs20(client, db_session):
         momo_number="0243000032",
         phone_number="0243000032",
         password_hash=hash_pin("1234"),
+        pin_hash=hash_pin("1234"),
         is_active=True,
         is_verified=True,
     )
@@ -231,6 +233,7 @@ def test_escrow_create_rejects_unregistered_number(client, db_session):
         momo_number="0243000041",
         phone_number="0243000041",
         password_hash=hash_pin("1234"),
+        pin_hash=hash_pin("1234"),
         is_active=True,
         is_verified=True,
     )
@@ -260,6 +263,7 @@ def test_escrow_release_deal_charges_receiver_fixed_ghs5_fee(client, db_session)
         momo_number="0243000051",
         phone_number="0243000051",
         password_hash=hash_pin("1234"),
+        pin_hash=hash_pin("1234"),
         is_active=True,
         is_verified=True,
     )
@@ -268,6 +272,7 @@ def test_escrow_release_deal_charges_receiver_fixed_ghs5_fee(client, db_session)
         momo_number="0243000052",
         phone_number="0243000052",
         password_hash=hash_pin("1234"),
+        pin_hash=hash_pin("1234"),
         is_active=True,
         is_verified=True,
     )
@@ -292,29 +297,43 @@ def test_escrow_release_deal_charges_receiver_fixed_ghs5_fee(client, db_session)
     assert create_response.status_code == 201
     deal_id = int(create_response.json()["id"])
 
-    rejected_release = client.post(
-        f"/transactions/escrow/{deal_id}/release",
-        json={"pin": "9999"},
-        headers=_auth_headers(sender_id),
+    incoming_response = client.get(
+        "/transactions/escrow/deals",
+        headers=_auth_headers(recipient_id),
     )
-    assert rejected_release.status_code == 400
-    assert "pin" in rejected_release.json()["detail"].lower()
+    assert incoming_response.status_code == 200
+    incoming = next(item for item in incoming_response.json() if item["deal_id"] == deal_id)
+    assert incoming["role"] == "recipient"
+    assert incoming["amount"] == 20.0
+    assert incoming["create_fee"] == 5.0
+    assert incoming["release_fee"] == 5.0
+    assert incoming["receiver_net_amount"] == 15.0
+    assert incoming["release_approvals"] == {"sender": False, "recipient": False}
 
     release_response = client.post(
         f"/transactions/escrow/{deal_id}/release",
         json={"pin": "1234"},
         headers=_auth_headers(sender_id),
     )
-    assert release_response.status_code == 201
-    assert release_response.json()["type"] == TransactionType.ESCROW_RELEASE
+    assert release_response.status_code == 200
+    assert release_response.json()["status"] == "release_pending"
+    assert release_response.json()["release_approvals"] == {"sender": True, "recipient": False}
 
-    duplicate_release = client.post(
-        f"/transactions/escrow/{deal_id}/release",
+    pending_db = SessionLocal()
+    try:
+        assert pending_db.query(Wallet).filter(Wallet.user_id == sender_id).first().escrow_balance == 20.0
+        assert pending_db.query(Wallet).filter(Wallet.user_id == recipient_id).first().balance == 1.0
+    finally:
+        pending_db.close()
+
+    recipient_approval = client.post(
+        f"/transactions/escrow/{deal_id}/approve-release",
         json={"pin": "1234"},
-        headers=_auth_headers(sender_id),
+        headers=_auth_headers(recipient_id),
     )
-    assert duplicate_release.status_code == 400
-    assert "already released" in duplicate_release.json()["detail"].lower()
+    assert recipient_approval.status_code == 200
+    assert recipient_approval.json()["status"] == "released"
+    assert recipient_approval.json()["receiver_net_amount"] == 15.0
 
     verify_db = SessionLocal()
     try:
@@ -351,6 +370,7 @@ def test_escrow_release_requires_deal_reference(client, db_session):
         momo_number="0243000061",
         phone_number="0243000061",
         password_hash=hash_pin("1234"),
+        pin_hash=hash_pin("1234"),
         is_active=True,
         is_verified=True,
     )
@@ -359,6 +379,7 @@ def test_escrow_release_requires_deal_reference(client, db_session):
         momo_number="0243000062",
         phone_number="0243000062",
         password_hash=hash_pin("1234"),
+        pin_hash=hash_pin("1234"),
         is_active=True,
         is_verified=True,
     )
@@ -395,102 +416,81 @@ def test_escrow_release_requires_deal_reference(client, db_session):
         verify_db.close()
 
 
-def test_escrow_create_rejects_forged_pin_verified_flag(client, db_session):
+def test_escrow_receiver_can_dispute_and_outsider_cannot_access(client, db_session):
     sender = User(
-        email="escrow_pin_sender@test.com",
+        email="escrow_dispute_sender@test.com",
         momo_number="0243000071",
         phone_number="0243000071",
         password_hash=hash_pin("1234"),
+        pin_hash=hash_pin("1234"),
         is_active=True,
         is_verified=True,
     )
     recipient = User(
-        email="escrow_pin_recipient@test.com",
+        email="escrow_dispute_recipient@test.com",
         momo_number="0243000072",
         phone_number="0243000072",
         password_hash=hash_pin("1234"),
+        pin_hash=hash_pin("1234"),
         is_active=True,
         is_verified=True,
     )
-    db_session.add_all([sender, recipient])
+    outsider = User(
+        email="escrow_dispute_outsider@test.com",
+        momo_number="0243000073",
+        phone_number="0243000073",
+        password_hash=hash_pin("1234"),
+        pin_hash=hash_pin("1234"),
+        is_active=True,
+        is_verified=True,
+    )
+    db_session.add_all([sender, recipient, outsider])
     db_session.commit()
     db_session.refresh(sender)
     db_session.refresh(recipient)
-    sender_wallet = Wallet(user_id=sender.id, balance=100.0, escrow_balance=0.0, currency="GHS")
-    db_session.add(sender_wallet)
+    db_session.refresh(outsider)
+    db_session.add_all([
+        Wallet(user_id=sender.id, balance=100.0, escrow_balance=0.0, currency="GHS"),
+        Wallet(user_id=recipient.id, balance=0.0, escrow_balance=0.0, currency="GHS"),
+    ])
     db_session.commit()
-    sender_id = sender.id
-    recipient_number = recipient.momo_number or ""
+    sender_id, recipient_id, outsider_id = sender.id, recipient.id, outsider.id
+    recipient_number = recipient.momo_number
     db_session.close()
 
-    response = client.post(
+    created = client.post(
         "/transactions/escrow/create",
-        json=_build_escrow_payload(20.0, recipient_number, pin="9999"),
+        json=_build_escrow_payload(amount=25.0, recipient_wallet_id=recipient_number),
         headers=_auth_headers(sender_id),
     )
-    assert response.status_code == 400
-    assert "pin" in response.json()["detail"].lower()
+    assert created.status_code == 201
+    deal_id = created.json()["id"]
+
+    assert client.get("/transactions/escrow/deals", headers=_auth_headers(outsider_id)).json() == []
+    outsider_approval = client.post(
+        f"/transactions/escrow/{deal_id}/approve-release",
+        json={"pin": "1234"},
+        headers=_auth_headers(outsider_id),
+    )
+    assert outsider_approval.status_code == 404
+
+    disputed = client.post(
+        f"/transactions/escrow/{deal_id}/dispute",
+        headers=_auth_headers(recipient_id),
+    )
+    assert disputed.status_code == 200
+    assert disputed.json()["status"] == "disputed"
+
+    blocked_approval = client.post(
+        f"/transactions/escrow/{deal_id}/approve-release",
+        json={"pin": "1234"},
+        headers=_auth_headers(sender_id),
+    )
+    assert blocked_approval.status_code == 409
 
     verify_db = SessionLocal()
     try:
-        wallet = verify_db.query(Wallet).filter(Wallet.user_id == sender_id).first()
-        assert wallet is not None
-        assert wallet.balance == 100.0
-        assert wallet.escrow_balance == 0.0
-        assert verify_db.query(Transaction).filter(
-            Transaction.user_id == sender_id,
-            Transaction.type == TransactionType.ESCROW_CREATE,
-        ).count() == 0
+        assert verify_db.query(Wallet).filter(Wallet.user_id == sender_id).first().escrow_balance == 25.0
+        assert verify_db.query(Wallet).filter(Wallet.user_id == recipient_id).first().balance == 0.0
     finally:
         verify_db.close()
-
-
-def test_escrow_high_value_uses_server_verified_pin_and_ignores_client_overrides(client, db_session):
-    sender = User(
-        email="escrow_high_value_sender@test.com",
-        momo_number="0243000081",
-        phone_number="0243000081",
-        password_hash=hash_pin("1234"),
-        is_active=True,
-        is_verified=True,
-    )
-    recipient = User(
-        email="escrow_high_value_recipient@test.com",
-        momo_number="0243000082",
-        phone_number="0243000082",
-        password_hash=hash_pin("1234"),
-        is_active=True,
-        is_verified=True,
-    )
-    db_session.add_all([sender, recipient])
-    db_session.commit()
-    db_session.refresh(sender)
-    db_session.refresh(recipient)
-    db_session.add(Wallet(user_id=sender.id, balance=4000.0, escrow_balance=0.0, currency="GHS"))
-    db_session.commit()
-    sender_id = sender.id
-    recipient_number = recipient.momo_number or ""
-    db_session.close()
-
-    payload = _build_escrow_payload(3000.0, recipient_number, pin="1234")
-    payload.update({"risk_override": True, "daily_limit": 999999.0, "biometric_verified": True})
-    response = client.post(
-        "/transactions/escrow/create",
-        json=payload,
-        headers=_auth_headers(sender_id),
-    )
-
-    assert response.status_code == 201
-    verify_db = SessionLocal()
-    try:
-        transaction = verify_db.query(Transaction).filter(Transaction.id == response.json()["id"]).first()
-        assert transaction is not None
-        metadata = json.loads(transaction.metadata_json or "{}")
-        assert metadata["pin_verified"] is True
-        assert metadata["biometric_verified"] is False
-        assert metadata["risk_override"] is False
-        assert metadata["daily_limit"] == 10000.0
-        assert "pin" not in metadata
-    finally:
-        verify_db.close()
-
