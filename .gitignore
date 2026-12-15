@@ -54,3 +54,10 @@ user_data
 user_data.json
 wsl_echo_test.txt
 wsl_write_test.txt
+
+# Local recovery snapshots, PostgreSQL exports, and downloaded database tooling
+backups/workspace-snapshots/
+tools/postgres17/
+*.dump
+*.sqlite
+*.sqlite3
