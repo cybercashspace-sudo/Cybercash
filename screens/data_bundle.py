@@ -327,7 +327,7 @@ class DataBundleScreen(ActionScreen):
         self._purchase_idempotency_key = ""
         self._purchase_idempotency_fingerprint: tuple[str, str, str] | None = None
 
-    def _submit_purchase_request(self, payload: dict, on_complete) -> bool:
+    def _submit_purchase_request_async(self, payload: dict, on_complete) -> bool:
         if self._purchase_in_flight or time.monotonic() < self._purchase_blocked_until:
             self._set_feedback("This order was just submitted. Check its status before trying again.", "warning")
             return False
@@ -1102,7 +1102,7 @@ class DataBundleScreen(ActionScreen):
                 return
             self._set_feedback("Submitting your data bundle order?", "info")
             self._set_order_status("pending")
-            self._submit_purchase_request(
+            self._submit_purchase_request_async(
                 {"network": network, "phone": phone, "bundle_id": int(bundle_id)},
                 lambda ok, response, price=float(price_value): self._finish_agent_bundle_purchase(ok, response, price),
             )
@@ -1118,7 +1118,7 @@ class DataBundleScreen(ActionScreen):
         self._ensure_purchase_idempotency_key(network, phone, bundle_code)
         self._set_feedback("Submitting your data bundle order?", "info")
         self._set_order_status("pending")
-        self._submit_purchase_request(
+        self._submit_purchase_request_async(
             {"network": network, "bundle_code": bundle_code, "phone": phone},
             self._finish_user_bundle_purchase,
         )
