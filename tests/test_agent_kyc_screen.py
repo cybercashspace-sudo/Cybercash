@@ -419,4 +419,3 @@ def test_kyc_form_locks_only_for_pending_or_approved_status():
         AgentKycScreen._apply_status(harness, {"ok": True, "data": {"kyc_status": status}})
         assert harness.form_locked is locked
         assert harness.can_submit is (not locked)
-\n

@@ -749,7 +749,7 @@ class InvestmentScreen(ActionScreen):
         # Keep the idempotency key when delivery is uncertain (timeouts and server
         # errors may happen after the transaction commits). Only definitive client
         # rejections are safe to retry with a fresh key.
-        if 400 <= status_code < 500 and status_code not in {400, 408, 409, 425, 429}:
+        if 400 <= status_code < 500 and status_code not in {408, 409, 425, 429}:
             self._pending_investment_request_id = ""
             self._pending_investment_terms = None
             self._pending_investment_pin = ""

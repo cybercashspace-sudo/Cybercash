@@ -95,7 +95,7 @@ def test_live_wallet_load_uses_the_authenticated_wallet_endpoint_and_short_timeo
     screen = _Harness()
     P2PTransferScreen._load_wallet_worker(screen, notify=False)
 
-    assert calls == [("GET", "/wallet/me", {"timeout": (4, 8)})]
+    assert calls == [("GET", "/wallet/me", {"timeout": (1.5, 5)})]
     assert screen.balance_display == "GHS 27.50"
     assert screen.wallet_is_live is True
 
