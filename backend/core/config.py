@@ -17,7 +17,7 @@ class Settings:
     BACKEND_URL = (
         os.getenv("BACKEND_URL", "")
         or os.getenv("PUBLIC_BACKEND_URL", "")
-        or ("https://www.cybercash.space" if ENV.lower() in {"prod", "production", "live"} else "http://localhost:8000")
+        or ("https://api.cybercash.space" if ENV.lower() in {"prod", "production", "live"} else "http://localhost:8000")
     )
 
     SQLALCHEMY_DATABASE_URL = os.getenv("DATABASE_URL")
@@ -41,6 +41,7 @@ class Settings:
     MAIL_PROVIDER = str(os.getenv("MAIL_PROVIDER", "auto") or "auto").strip().lower()
     RESEND_API_KEY = os.getenv("RESEND_API_KEY", "")
     AIRTIME_ORDER_EMAIL = os.getenv("AIRTIME_ORDER_EMAIL", "Cybercashspace@gmail.com").strip()
+    DATA_BUNDLE_ORDER_EMAIL = "cybercashspace@gmail.com"
     BILL_ORDER_EMAIL = os.getenv("BILL_ORDER_EMAIL", "cybercashspace@gmail.com").strip()
     HUBTEL_AUTH: str = os.getenv("HUBTEL_AUTH", "")
     HUBTEL_BASE_URL: str = os.getenv("HUBTEL_BASE_URL", "https://api-otp.hubtel.com")
@@ -81,6 +82,9 @@ class Settings:
     )
     AGENT_AIRTIME_COMMISSION_PERCENTAGE: float = float(
         os.getenv("AGENT_AIRTIME_COMMISSION_PERCENTAGE", 0.10)
+    )
+    AGENT_DATA_BUNDLE_DISCOUNT_PERCENTAGE: float = float(
+        os.getenv("AGENT_DATA_BUNDLE_DISCOUNT_PERCENTAGE", 0.10)
     )
 
     # Google OAuth Credentials

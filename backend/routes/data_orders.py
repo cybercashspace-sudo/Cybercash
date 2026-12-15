@@ -8,17 +8,15 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from backend.core.config import settings
 from backend.database import get_db
 from backend.dependencies.auth import get_current_user
-from backend.models import Agent, BundleCatalog, DataOrder, Payment, Transaction, User, Wallet
+from backend.models import Agent, BundleCatalog, DataBundleEmailOutbox, DataOrder, Payment, Transaction, User, Wallet
 from backend.schemas.data_order import AgentDataOrderPurchaseResponse, AgentDataOrderRequest, DataOrderResponse
 from backend.services.commission_service import record_commission
-from backend.services.idata_service import IDataApiError, IDataService
 from backend.services.ledger_service import LedgerService, get_ledger_service
 from backend.services.notification import NotificationService
 from utils.network import detect_network, normalize_ghana_number
 
 
 router = APIRouter(prefix="/agent", tags=["Agent Data"])
-idata_service = IDataService()
 notification_service = NotificationService()
 
 SUPPORTED_NETWORKS_IDATA = {"mtn", "telecel", "airteltigo"}
@@ -165,20 +163,14 @@ async def purchase_data_as_agent(
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Unsupported network.")
 
         bundle = await _resolve_idata_bundle_catalog(db, bundle_id=request.bundle_id, network_system=system_network)
-        provider_package_id = _extract_idata_package_id(bundle)
-        if provider_package_id is None:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Bundle is missing iData package id. Update BundleCatalog.metadata_json with idata_package_id.",
-            )
+        provider_package_id = _extract_idata_package_id(bundle) or int(bundle.id)
 
-        # Protect agent float/wallet and the provider from an accidental retry
-        # while iData is still resolving the same recipient/package order.
+        # Avoid duplicate charges while the matching manual order is pending.
         pending_result = await db.execute(
             select(DataOrder.id)
             .filter(
                 DataOrder.user_id == current_user.id,
-                DataOrder.provider == "idata",
+                DataOrder.provider.in_(("idata", "manual")),
                 DataOrder.status == "pending",
                 DataOrder.network == idata_network,
                 DataOrder.phone == phone,
@@ -189,18 +181,15 @@ async def purchase_data_as_agent(
         if pending_result.scalar_one_or_none() is not None:
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
-                detail="A matching data bundle order is still processing. Check its status before placing it again.",
+                detail="A matching data bundle order is awaiting manual completion. Check its status before placing it again.",
             )
 
         selling_price = float(bundle.amount or 0.0)
         if selling_price <= 0:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Bundle price is not configured.")
-        commission_rate = float(getattr(settings, "AGENT_DATA_BUNDLE_COMMISSION_PERCENTAGE", 0.10) or 0.0)
-        commission_rate = min(max(commission_rate, 0.0), 1.0)
-        discount_amount = round(min(selling_price, selling_price * commission_rate), 2)
-        # Charge the catalog price once. The 10% discount is credited to the
-        # agent commission balance only after iData confirms successful delivery.
-        amount_to_deduct = round(selling_price, 2)
+        discount_rate = min(max(float(getattr(settings, "AGENT_DATA_BUNDLE_DISCOUNT_PERCENTAGE", 0.10) or 0.0), 0.0), 1.0)
+        discount_amount = round(selling_price * discount_rate, 2)
+        amount_to_deduct = round(max(selling_price - discount_amount, 0.0), 2)
         if amount_to_deduct <= 0:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Bundle price is not configured.")
 
@@ -209,7 +198,8 @@ async def purchase_data_as_agent(
         if not user_wallet:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Wallet not found for current user.")
 
-        commission_earned = discount_amount
+        commission_rate = float(getattr(agent, "commission_rate", 0.0) or 0.0)
+        commission_earned = round(selling_price * commission_rate, 2)
 
         funding_source = "agent_float"
         if float(getattr(agent, "float_balance", 0.0) or 0.0) >= amount_to_deduct:
@@ -233,80 +223,17 @@ async def purchase_data_as_agent(
             amount=amount_to_deduct,
             currency=str(bundle.currency or "GHS").upper(),
             status="pending",
-            provider="idata",
+            provider="manual",
         )
         db.add(user_wallet)
         db.add(agent)
         db.add(data_order)
         await db.flush()
 
-        if not idata_service.is_configured():
-            raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail="iData provider is not configured. Set IDATA_API_KEY and IDATA_BASE_URL.",
-            )
-
-        provider_response: dict
-        try:
-            provider_response = await idata_service.place_order(
-                network=idata_network,
-                beneficiary=phone,
-                bundle_package_id=int(provider_package_id),
-            )
-        except IDataApiError as exc:
-            if exc.outcome_unknown:
-                # Keep the order pending and the debit reserved: retrying here
-                # could place the same bundle twice if iData accepted it.
-                provider_response = {"status": "pending"}
-            else:
-                data_order.status = "failed"
-                data_order.provider_response_json = json.dumps({"error": "Data provider order request failed."})
-
-                if funding_source == "agent_float":
-                    agent.float_balance = float(agent.float_balance or 0.0) + amount_to_deduct
-                else:
-                    user_wallet.balance = float(user_wallet.balance or 0.0) + amount_to_deduct
-
-                db.add(agent)
-                db.add(user_wallet)
-                db.add(data_order)
-                await db.commit()
-                raise HTTPException(
-                    status_code=status.HTTP_502_BAD_GATEWAY,
-                    detail=exc.public_order_rejection(refunded=True),
-                ) from exc
-
-        provider_reference = None
-        for key in ("transaction_id", "order_id", "reference", "id"):
-            value = provider_response.get(key) if isinstance(provider_response, dict) else None
-            if value:
-                provider_reference = str(value)
-                break
-        provider_status = str(provider_response.get("status", "") or "").strip().lower()
+        provider_reference = f"AGDATA-{uuid.uuid4().hex}"
+        provider_status = "pending"
         pending_statuses = {"pending", "processing", "queued", "ordered", "submitted", "received"}
-        success_statuses = {"success", "successful", "completed", "ok"}
-        provider_receipt = idata_service.order_receipt(provider_response)
-        if provider_status in success_statuses and not provider_reference:
-            provider_status = "pending"
-            provider_receipt["status"] = "pending"
-        if provider_status not in pending_statuses and provider_status not in success_statuses:
-            data_order.status = "failed"
-            data_order.provider_response_json = json.dumps({"provider_response": provider_receipt})
-
-            if funding_source == "agent_float":
-                agent.float_balance = float(agent.float_balance or 0.0) + amount_to_deduct
-            else:
-                user_wallet.balance = float(user_wallet.balance or 0.0) + amount_to_deduct
-
-            db.add(agent)
-            db.add(user_wallet)
-            db.add(data_order)
-            await db.commit()
-            raise HTTPException(
-                status_code=status.HTTP_502_BAD_GATEWAY,
-                detail="The provider couldn't confirm this data order. Your balance has been refunded. Please try again later.",
-            )
-
+        provider_receipt = {"status": "pending", "fulfillment": "manual", "reference": provider_reference}
         order_status = "pending" if provider_status in pending_statuses else "completed"
         payment_status = "pending" if order_status == "pending" else "successful"
         transaction_status = "pending" if order_status == "pending" else "completed"
@@ -323,7 +250,7 @@ async def purchase_data_as_agent(
         payment = Payment(
             user_id=current_user.id,
             agent_id=agent.id,
-            processor="idata",
+            processor="manual",
             type="agent_data_bundle_sale",
             amount=amount_to_deduct,
             currency=str(bundle.currency or "GHS").upper(),
@@ -334,6 +261,7 @@ async def purchase_data_as_agent(
                 {
                     "phone_number": phone,
                     "network_provider": system_network,
+                    "bundle_code": bundle.bundle_code,
                     "bundle_catalog_id": bundle.id,
                     "idata_package_id": int(provider_package_id),
                     "data_order_id": data_order.id,
@@ -359,28 +287,48 @@ async def purchase_data_as_agent(
             currency=str(bundle.currency or "GHS").upper(),
             commission_earned=commission_to_accrue,
             status=transaction_status,
-            provider="idata",
+            provider="manual",
             provider_reference=provider_reference or our_ref,
             metadata_json=json.dumps(
                 {
                     "payment_id": payment.id,
                     "data_order_id": data_order.id,
                     "bundle_catalog_id": bundle.id,
-                    "idata_package_id": int(provider_package_id),
+                    "bundle_code": bundle.bundle_code,
                     "network": system_network,
-                    "phone_number": phone,
-                    "beneficiary": phone,
-                    "bundle_name": str(getattr(bundle, "bundle_code", "") or "Data bundle"),
+                    "phone": phone,
+                    "idata_package_id": int(provider_package_id),
                     "user_price": round(selling_price, 2),
                     "agent_discount": discount_amount,
                     "agent_price": amount_to_deduct,
                     "funding_source": funding_source,
                     "provider_status": provider_status or order_status,
+                    "fulfillment": "manual",
+                    "reference": provider_reference,
                 }
             ),
         )
         db.add(transaction)
         await db.flush()
+
+        outbox = DataBundleEmailOutbox(
+            transaction_id=transaction.id,
+            idempotency_key=f"data-bundle:{transaction.id}:operations",
+        )
+        db.add(outbox)
+        await db.flush()
+        outbox_id = int(outbox.id)
+
+        funding_account = "Agent Float (Liability)" if funding_source == "agent_float" else "Customer Wallets (Liability)"
+        await ledger_service.create_journal_entry(
+            description=f"Agent {agent.id} data bundle order reserved for manual completion",
+            ledger_entries_data=[
+                {"account_name": funding_account, "debit": amount_to_deduct, "credit": 0.0},
+                {"account_name": "Data Bundle Orders Payable (Liability)", "debit": 0.0, "credit": amount_to_deduct},
+            ],
+            payment=payment,
+            transaction=transaction,
+        )
 
         if commission_to_accrue > 0:
             agent.commission_balance = float(getattr(agent, "commission_balance", 0.0) or 0.0) + commission_to_accrue
@@ -424,14 +372,14 @@ async def purchase_data_as_agent(
 
         await db.commit()
 
+        from backend.services.data_bundle_email_outbox import schedule_data_bundle_email
+
+        schedule_data_bundle_email(outbox_id)
+
         if order_status != "completed":
             await notification_service.send_to_user(
                 current_user,
-                (
-                    f"Cyber Cash data bundle update: your {system_network} bundle for {phone} is processing. "
-                    f"Amount charged: {bundle.currency or 'GHS'} {amount_to_deduct:.2f}. "
-                    f"Reference: {provider_reference or our_ref}. Check the app for status updates."
-                ),
+                f"CyberCash: Your {bundle.bundle_code} data bundle order is reserved for manual completion. Reference: {provider_reference}.",
                 subject="Data bundle purchase update",
                 idempotency_key=f"data-order:{data_order.id}:user:{current_user.id}:processing",
             )
@@ -447,9 +395,6 @@ async def purchase_data_as_agent(
             transaction_id=transaction.id,
             payment_id=payment.id,
             provider_response=provider_receipt,
-            commission_earned=commission_to_accrue,
-            commission_balance=round(float(getattr(agent, "commission_balance", 0.0) or 0.0), 2),
-            effective_price=round(max(amount_to_deduct - commission_to_accrue, 0.0), 2),
         )
     finally:
         await db.close()

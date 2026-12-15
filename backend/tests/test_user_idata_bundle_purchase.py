@@ -3,10 +3,11 @@ from __future__ import annotations
 import json
 
 from backend.core.security import create_access_token
-from backend.models import BundleCatalog, Transaction, User, Wallet
+from backend.models import BundleCatalog, DataBundleEmailOutbox, Transaction, User, Wallet
 
 
 def test_user_can_purchase_idata_bundle_via_bundles_route(client, db_session, monkeypatch):
+    monkeypatch.setattr("backend.services.data_bundle_email_outbox.schedule_data_bundle_email", lambda _outbox_id: None)
     user = User(
         email="idata_user@example.com",
         password_hash="hashedpassword",
@@ -42,21 +43,11 @@ def test_user_can_purchase_idata_bundle_via_bundles_route(client, db_session, mo
     bundles_route.idata_service.base_url = "https://idatagh.test/wp-json/custom/v1"
     provider_calls = []
 
-    async def _fake_place_order(*, network: str, beneficiary: str, bundle_package_id: int) -> dict:
-        provider_calls.append((network, beneficiary, bundle_package_id))
-        assert network == "mtn"
-        assert beneficiary == "0241234567"
-        assert bundle_package_id == 5
-        return {
-            "status": "success",
-            "order_id": 1669242,
-            "amount": 8.3,
-            "network": "MTN",
-            "beneficiary": "0241234567",
-            "provider_debug": "must not be persisted",
-        }
+    async def _unexpected_place_order(**_kwargs) -> dict:
+        provider_calls.append(_kwargs)
+        raise AssertionError("Manual data orders must not call the unreliable provider API.")
 
-    monkeypatch.setattr(bundles_route.idata_service, "place_order", _fake_place_order, raising=True)
+    monkeypatch.setattr(bundles_route.idata_service, "place_order", _unexpected_place_order, raising=True)
 
     async def _fake_sync_idata_catalog(db, *, network: str) -> list:
         return []
@@ -73,25 +64,24 @@ def test_user_can_purchase_idata_bundle_via_bundles_route(client, db_session, mo
     )
     assert response.status_code == 201, response.text
     payload = response.json()
-    assert payload["status"] == "completed"
+    assert payload["status"] == "pending"
     assert payload["type"].lower() == "data"
     assert float(payload["amount"]) == 5.0
     public_metadata = json.loads(payload["metadata_json"])
-    assert public_metadata["provider_order_id"] == "1669242"
-    assert "idata_package_id" not in public_metadata
-    assert "provider_debug" not in public_metadata
+    assert public_metadata["reference"]
 
     db_session.refresh(wallet)
     assert wallet.balance == 15.0
 
     tx_row = db_session.query(Transaction).filter(Transaction.id == payload["id"]).first()
     assert tx_row is not None
-    assert tx_row.status == "completed"
-    assert tx_row.provider == "idata"
+    assert tx_row.status == "pending"
+    assert tx_row.provider == "manual"
     assert tx_row.provider_reference
     stored = json.loads(tx_row.metadata_json)
-    assert stored["provider_response"]["order_id"] == 1669242
-    assert "provider_debug" not in stored["provider_response"]
+    assert stored["fulfillment"] == "manual"
+    assert "provider_response" not in stored
+    assert db_session.query(DataBundleEmailOutbox).filter_by(transaction_id=tx_row.id).count() == 1
 
     retry_response = client.post(
         "/api/bundles/purchase",
@@ -100,7 +90,7 @@ def test_user_can_purchase_idata_bundle_via_bundles_route(client, db_session, mo
     )
     assert retry_response.status_code == 201, retry_response.text
     assert retry_response.json()["id"] == payload["id"]
-    assert len(provider_calls) == 1
+    assert provider_calls == []
     db_session.refresh(wallet)
     assert wallet.balance == 15.0
 

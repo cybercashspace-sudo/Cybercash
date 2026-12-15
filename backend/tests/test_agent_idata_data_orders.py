@@ -5,11 +5,12 @@ import json
 import pytest
 
 from backend.core.security import create_access_token
-from backend.models import Agent, BundleCatalog, Commission, DataOrder, Payment, Transaction, User, Wallet
+from backend.models import Agent, BundleCatalog, DataBundleEmailOutbox, DataOrder, Payment, Transaction, User, Wallet
 
 
 @pytest.mark.asyncio
 async def test_agent_can_purchase_idata_bundle(client, db_session, monkeypatch):
+    monkeypatch.setattr("backend.services.data_bundle_email_outbox.schedule_data_bundle_email", lambda _outbox_id: None)
     # Arrange: agent user + wallet
     user = User(
         email="agent@example.com",
@@ -32,7 +33,7 @@ async def test_agent_can_purchase_idata_bundle(client, db_session, monkeypatch):
     bundle = BundleCatalog(
         network="MTN",
         bundle_code="IDATA_TEST",
-        amount=5.0,
+        amount=8.3,
         currency="GHS",
         provider="idata",
         is_active=True,
@@ -43,26 +44,6 @@ async def test_agent_can_purchase_idata_bundle(client, db_session, monkeypatch):
     db_session.refresh(wallet)
     db_session.refresh(agent)
     db_session.refresh(bundle)
-
-    # The rate is explicitly set so this regression is independent of deploy env.
-    from backend.core.config import settings
-    from backend.routes import data_orders as data_orders_route
-
-    monkeypatch.setattr(settings, "AGENT_DATA_BUNDLE_COMMISSION_PERCENTAGE", 0.10, raising=False)
-    data_orders_route.idata_service.api_key = "test_idata_key"
-    data_orders_route.idata_service.base_url = "https://idatagh.test/wp-json/custom/v1"
-
-    async def _fake_place_order(*, network: str, beneficiary: str, bundle_package_id: int) -> dict:
-        assert network == "mtn"
-        assert beneficiary == "0241234567"
-        assert bundle_package_id == 5
-        return {"status": "success", "order_id": "IDATA_ORDER_123"}
-
-    async def _fake_wallet_balance() -> dict:
-        return {"balance": 1000.0}
-
-    monkeypatch.setattr(data_orders_route.idata_service, "place_order", _fake_place_order, raising=True)
-    monkeypatch.setattr(data_orders_route.idata_service, "wallet_balance", _fake_wallet_balance, raising=True)
 
     token = create_access_token(data={"sub": user.email})
     headers = {"Authorization": f"Bearer {token}"}
@@ -77,19 +58,14 @@ async def test_agent_can_purchase_idata_bundle(client, db_session, monkeypatch):
     # Assert
     assert response.status_code == 201, response.text
     payload = response.json()
-    assert payload["order"]["status"] == "completed"
-    assert payload["order"]["status_label"] == "Complete"
-    assert payload["order"]["provider"] == "idata"
-    assert payload["provider_response"]["order_id"] == "IDATA_ORDER_123"
-    assert float(payload["order"]["amount"]) == 5.0
-    assert float(payload["commission_earned"]) == 0.5
-    assert float(payload["commission_balance"]) == 0.5
-    assert float(payload["effective_price"]) == 4.5
+    assert payload["order"]["status"] == "pending"
+    assert payload["order"]["status_label"] == "Pending"
+    assert payload["order"]["provider"] == "manual"
+    assert payload["provider_response"]["fulfillment"] == "manual"
+    assert float(payload["order"]["amount"]) == 7.47
 
     db_session.refresh(wallet)
-    db_session.refresh(agent)
-    assert wallet.balance == 45.0
-    assert agent.commission_balance == 0.5
+    assert float(wallet.balance) == 42.53
 
     # Order + transaction persisted.
     order_row = db_session.query(DataOrder).filter(DataOrder.id == payload["order"]["id"]).first()
@@ -99,21 +75,20 @@ async def test_agent_can_purchase_idata_bundle(client, db_session, monkeypatch):
 
     tx_row = db_session.query(Transaction).filter(Transaction.id == payload["transaction_id"]).first()
     assert tx_row is not None
-    assert tx_row.provider == "idata"
-    assert float(tx_row.amount) == 5.0
-    assert float(tx_row.commission_earned) == 0.5
-
-    commission_row = db_session.query(Commission).filter(Commission.transaction_id == tx_row.id).one()
-    assert float(commission_row.amount) == 0.5
-    assert commission_row.status == "accrued"
+    assert tx_row.provider == "manual"
+    assert tx_row.status == "pending"
+    assert tx_row.commission_earned == 0
+    assert db_session.query(DataBundleEmailOutbox).filter_by(transaction_id=tx_row.id).count() == 1
 
     payment_row = db_session.query(Payment).filter(Payment.id == payload["payment_id"]).first()
     assert payment_row is not None
-    assert payment_row.processor == "idata"
+    assert payment_row.processor == "manual"
+    assert payment_row.status == "pending"
 
 
 @pytest.mark.asyncio
 async def test_agent_idata_order_status_label_shows_ordered_when_provider_reports_ordered(client, db_session, monkeypatch):
+    monkeypatch.setattr("backend.services.data_bundle_email_outbox.schedule_data_bundle_email", lambda _outbox_id: None)
     user = User(
         email="agent-ordered@example.com",
         password_hash="hashedpassword",
@@ -147,23 +122,6 @@ async def test_agent_idata_order_status_label_shows_ordered_when_provider_report
     db_session.refresh(agent)
     db_session.refresh(bundle)
 
-    from backend.routes import data_orders as data_orders_route
-
-    data_orders_route.idata_service.api_key = "test_idata_key"
-    data_orders_route.idata_service.base_url = "https://idatagh.test/wp-json/custom/v1"
-
-    async def _fake_place_order(*, network: str, beneficiary: str, bundle_package_id: int) -> dict:
-        assert network == "mtn"
-        assert beneficiary == "0241234567"
-        assert bundle_package_id == 5
-        return {"status": "ordered", "order_id": "IDATA_ORDER_456"}
-
-    async def _fake_wallet_balance() -> dict:
-        return {"balance": 1000.0}
-
-    monkeypatch.setattr(data_orders_route.idata_service, "place_order", _fake_place_order, raising=True)
-    monkeypatch.setattr(data_orders_route.idata_service, "wallet_balance", _fake_wallet_balance, raising=True)
-
     token = create_access_token(data={"sub": user.email})
     headers = {"Authorization": f"Bearer {token}"}
 
@@ -176,15 +134,9 @@ async def test_agent_idata_order_status_label_shows_ordered_when_provider_report
     assert response.status_code == 201, response.text
     payload = response.json()
     assert payload["order"]["status"] == "pending"
-    assert payload["order"]["status_label"] == "Ordered"
-    assert payload["provider_response"]["status"] == "ordered"
-    assert float(payload["commission_earned"]) == 0.0
-    assert float(payload["commission_balance"]) == 0.0
-    assert float(payload["effective_price"]) == 5.0
-    db_session.refresh(wallet)
-    db_session.refresh(agent)
-    assert wallet.balance == 45.0
-    assert agent.commission_balance == 0.0
+    assert payload["order"]["status_label"] == "Pending"
+    assert payload["provider_response"]["status"] == "pending"
+    assert payload["provider_response"]["fulfillment"] == "manual"
 
 
 def test_non_agent_cannot_purchase_idata_bundle(client, db_session):
@@ -213,6 +165,7 @@ def test_non_agent_cannot_purchase_idata_bundle(client, db_session):
 
 @pytest.mark.asyncio
 async def test_agent_cannot_repeat_matching_pending_idata_order(client, db_session, monkeypatch):
+    monkeypatch.setattr("backend.services.data_bundle_email_outbox.schedule_data_bundle_email", lambda _outbox_id: None)
     user = User(
         email="agent-pending@example.com",
         password_hash="hashedpassword",
@@ -249,23 +202,13 @@ async def test_agent_cannot_repeat_matching_pending_idata_order(client, db_sessi
         network="mtn",
         phone="0241234567",
         bundle_id=5,
-        amount=5.0,
+        amount=4.5,
         currency="GHS",
         status="pending",
         provider="idata",
     )
     db_session.add(pending_order)
     db_session.commit()
-
-    from backend.routes import data_orders as data_orders_route
-
-    data_orders_route.idata_service.api_key = "test_idata_key"
-    data_orders_route.idata_service.base_url = "https://idatagh.test/wp-json/custom/v1"
-
-    async def _unexpected_provider_call(**_kwargs):
-        raise AssertionError("A duplicate pending order must not reach iData.")
-
-    monkeypatch.setattr(data_orders_route.idata_service, "place_order", _unexpected_provider_call)
 
     token = create_access_token(data={"sub": user.email})
     response = client.post(
@@ -275,7 +218,7 @@ async def test_agent_cannot_repeat_matching_pending_idata_order(client, db_sessi
     )
 
     assert response.status_code == 409, response.text
-    assert "still processing" in response.json()["detail"]
+    assert "awaiting manual completion" in response.json()["detail"]
     db_session.refresh(wallet)
     db_session.refresh(agent)
     assert wallet.balance == 50.0

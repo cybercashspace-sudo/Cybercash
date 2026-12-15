@@ -38,6 +38,7 @@ class LedgerService:
             {"name": "Customer Crypto Balances (Liability)", "type": "Liability", "description": "Cryptocurrency owed to customers in their crypto wallets."},
             {"name": "Commissions Payable (Liability)", "type": "Liability", "description": "Commissions earned by agents, not yet paid out."},
             {"name": "Accounts Payable (Agent Commission)", "type": "Liability", "description": "Commission payable to agents from airtime/data sales."},
+            {"name": "Data Bundle Orders Payable (Liability)", "type": "Liability", "description": "Customer-funded data bundle orders awaiting manual fulfillment."},
 
             # Revenue
             {"name": "Revenue - Agent Fees", "type": "Revenue", "description": "Revenue from agent registration fees."},
