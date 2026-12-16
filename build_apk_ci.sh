@@ -261,7 +261,12 @@ seed_private_app_dir() {
 seed_private_app_dir
 
 build_log="${GITHUB_WORKSPACE:-$(pwd)}/buildozer.log"
-if ! buildozer -v android debug >"$build_log" 2>&1; then
+build_mode="${ANDROID_BUILD_MODE:-debug}"
+case "$build_mode" in
+  debug|release) ;;
+  *) echo "Unsupported ANDROID_BUILD_MODE: $build_mode (expected debug or release)." >&2; exit 2 ;;
+esac
+if ! buildozer -v android "$build_mode" >"$build_log" 2>&1; then
   # Buildozer prints the full runner environment on failure. Redact values before
   # the log is uploaded or printed so CI diagnostics cannot expose credentials.
   python3 - "$build_log" <<'PY'
