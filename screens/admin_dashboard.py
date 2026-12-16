@@ -1,21 +1,24 @@
 from __future__ import annotations
 
 from threading import Thread
+from urllib.parse import urlsplit
 
 from kivy.clock import Clock
 from kivy.core.clipboard import Clipboard
 from kivy.lang import Builder
 from kivy.metrics import dp
 from kivy.properties import StringProperty
+from kivy.uix.button import Button
+from kivy.uix.popup import Popup
+from kivy.uix.scrollview import ScrollView
+from kivy.uix.textinput import TextInput
 from kivymd.app import MDApp
 from kivymd.uix.boxlayout import MDBoxLayout
-from kivymd.uix.button import MDRaisedButton
-from kivymd.uix.textfield import MDTextField
 from kivymd.uix.label import MDLabel
+from api.client import api_client
 
 from core.screen_actions import ActionScreen
 from core.navigation import navigate
-from core.popup_manager import show_custom_dialog
 
 KV = """
 #:import dp kivy.metrics.dp
@@ -400,6 +403,29 @@ KV = """
                         elevation: 0
                         ripple_behavior: True
                         padding: [dp(8 * root.layout_scale)] * 4
+                        on_release: root.open_app_update_manager()
+                        MDBoxLayout:
+                            orientation: "vertical"
+                            spacing: dp(2 * root.layout_scale)
+                            MDIconButton:
+                                icon: "cellphone-arrow-down"
+                                theme_text_color: "Custom"
+                                text_color: app.gold
+                                pos_hint: {"center_x": 0.5}
+                                disabled: True
+                            MDLabel:
+                                text: "Publish App\\nUpdate"
+                                halign: "center"
+                                theme_text_color: "Custom"
+                                text_color: app.ui_text_primary
+                                bold: True
+
+                    MDCard:
+                        radius: [dp(16 * root.layout_scale)]
+                        md_bg_color: app.ui_surface_soft
+                        elevation: 0
+                        ripple_behavior: True
+                        padding: [dp(8 * root.layout_scale)] * 4
                         on_release: root.open_agent_approvals()
                         MDBoxLayout:
                             orientation: "vertical"
@@ -532,29 +558,6 @@ KV = """
                                 text_color: app.ui_text_primary
                                 bold: True
 
-                    MDCard:
-                        radius: [dp(16 * root.layout_scale)]
-                        md_bg_color: app.ui_surface_soft
-                        elevation: 0
-                        ripple_behavior: True
-                        padding: [dp(8 * root.layout_scale)] * 4
-                        on_release: root.open_app_download_settings()
-                        MDBoxLayout:
-                            orientation: "vertical"
-                            spacing: dp(2 * root.layout_scale)
-                            MDIconButton:
-                                icon: "android"
-                                theme_text_color: "Custom"
-                                text_color: app.gold
-                                pos_hint: {"center_x": 0.5}
-                                disabled: True
-                            MDLabel:
-                                text: "App Download\\nLink"
-                                halign: "center"
-                                theme_text_color: "Custom"
-                                text_color: app.ui_text_primary
-                                bold: True
-
                 MDLabel:
                     text: "Platform Activity"
                     theme_text_color: "Custom"
@@ -625,12 +628,13 @@ class AdminDashboardScreen(ActionScreen):
         self._screen_generation = 0
         self._dashboard_loading = False
         self._binance_loading = False
-        self._app_download_save_busy = False
+        self._app_update_popup = None
+        self._app_update_publishing = False
 
     def on_pre_enter(self):
         app = MDApp.get_running_app()
-        is_admin = getattr(app, "_is_admin_account", None) if app is not None else None
-        if app is None or not callable(is_admin) or not is_admin():
+        consume_entry = getattr(app, "consume_admin_dashboard_entry", None)
+        if not callable(consume_entry) or not consume_entry():
             if app is not None and hasattr(app, "go_to_screen"):
                 app.go_to_screen("home" if getattr(app, "access_token", "") else "login", fallback="login")
             elif self.manager:
@@ -641,12 +645,12 @@ class AdminDashboardScreen(ActionScreen):
         self._screen_generation += 1
         self.load_dashboard()
         if self._refresh_event is None:
-            self._refresh_event = Clock.schedule_interval(lambda _dt: self.load_dashboard(silent=True), 60)
+            self._refresh_event = Clock.schedule_interval(lambda _dt: self.load_dashboard(silent=True), 30)
         self.refresh_binance_btc(silent=True)
         if self._binance_refresh_event is None:
             self._binance_refresh_event = Clock.schedule_interval(
                 lambda _dt: self.refresh_binance_btc(silent=True),
-                60,
+                10,
             )
 
     def on_pre_leave(self):
@@ -665,6 +669,13 @@ class AdminDashboardScreen(ActionScreen):
             except Exception:
                 pass
             self._binance_refresh_event = None
+
+        if self._app_update_popup is not None:
+            try:
+                self._app_update_popup.dismiss()
+            except Exception:
+                pass
+            self._app_update_popup = None
 
     @staticmethod
     def _format_ghs(value: object) -> str:
@@ -729,16 +740,11 @@ class AdminDashboardScreen(ActionScreen):
 
         self._dashboard_loading = False
         if not ok or not isinstance(payload, dict):
-            # Keep the dashboard open when a live request fails. Automatically
-            # navigating back made transient network/API failures look like the
-            # Admin Dashboard tile was broken. Pull down to retry the live data.
-            detail = (
-                "Admin dashboard opened, but live data could not be loaded. "
-                "Check your connection and pull down to retry. If this continues, contact support."
-            )
+            detail = self._extract_detail(payload) or "Unable to load admin dashboard."
             self._set_feedback(detail, "warning" if silent else "error")
             if not silent:
                 self._show_popup("Admin Dashboard", detail)
+                self.go_back()
             return
 
         self.platform_balance_text = self._format_ghs(payload.get("platform_balance", 0.0))
@@ -883,138 +889,183 @@ class AdminDashboardScreen(ActionScreen):
         Clipboard.copy(address)
         self._set_feedback("Binance BTC address copied.", "success")
 
+    @staticmethod
+    def _release_text_field(hint: str, *, multiline: bool = False) -> TextInput:
+        return TextInput(
+            hint_text=hint,
+            multiline=multiline,
+            size_hint_y=None,
+            height=dp(54 if not multiline else 118),
+            padding=[dp(12), dp(12), dp(12), dp(8)],
+            foreground_color=(0.95, 0.95, 0.95, 1),
+            hint_text_color=(0.68, 0.70, 0.74, 1),
+            cursor_color=(0.94, 0.79, 0.46, 1),
+            background_color=(0.11, 0.13, 0.17, 1),
+            background_normal="",
+            background_active="",
+            font_size="15sp",
+        )
+
+    def open_app_update_manager(self) -> None:
+        if self._app_update_popup is not None:
+            return
+
+        form = MDBoxLayout(
+            orientation="vertical",
+            spacing=dp(10),
+            padding=[dp(14), dp(12), dp(14), dp(12)],
+            size_hint_y=None,
+            height=dp(520),
+        )
+        guidance = MDLabel(
+            text="Use the same package and signing key. Increase the APK's version and build number.",
+            theme_text_color="Custom",
+            text_color=(0.80, 0.82, 0.86, 1),
+            halign="left",
+            valign="middle",
+            size_hint_y=None,
+            height=dp(52),
+            font_size="13sp",
+        )
+        guidance.bind(width=lambda widget, width: setattr(widget, "text_size", (width, None)))
+        form.add_widget(guidance)
+        version = self._release_text_field("Version name (example: 1.0.1)")
+        build = self._release_text_field("Android build number (higher than the current APK)")
+        apk_url = self._release_text_field("HTTPS link to the signed APK")
+        notes = self._release_text_field("What's new? (optional)", multiline=True)
+        for field in (version, build, apk_url, notes):
+            form.add_widget(field)
+
+        status = MDLabel(
+            text="",
+            theme_text_color="Custom",
+            text_color=(1.0, 0.67, 0.58, 1),
+            halign="left",
+            valign="middle",
+            size_hint_y=None,
+            height=dp(54),
+            font_size="12sp",
+        )
+        status.bind(width=lambda widget, width: setattr(widget, "text_size", (width, None)))
+        form.add_widget(status)
+
+        actions = MDBoxLayout(orientation="horizontal", spacing=dp(10), size_hint_y=None, height=dp(46))
+        cancel = Button(
+            text="Cancel", size_hint_x=1, background_normal="",
+            background_color=(0.20, 0.23, 0.28, 1), color=(0.95, 0.95, 0.95, 1),
+        )
+        publish = Button(
+            text="Publish update", size_hint_x=1, background_normal="",
+            background_color=(0.94, 0.79, 0.46, 1), color=(0.10, 0.10, 0.10, 1), bold=True,
+        )
+        actions.add_widget(cancel)
+        actions.add_widget(publish)
+        form.add_widget(actions)
+
+        scroll = ScrollView(do_scroll_x=False, bar_width=dp(3))
+        scroll.add_widget(form)
+        popup = Popup(
+            title="App Update",
+            content=scroll,
+            size_hint=(0.94, 0.86),
+            auto_dismiss=True,
+            separator_color=(0.94, 0.79, 0.46, 1),
+            background_color=(0.08, 0.10, 0.14, 0.98),
+        )
+        self._app_update_popup = popup
+        popup.bind(on_dismiss=lambda *_: setattr(self, "_app_update_popup", None))
+        cancel.bind(on_release=lambda *_: popup.dismiss())
+        publish.bind(on_release=lambda *_: self._publish_app_update(
+            popup, publish, status, version, build, apk_url, notes
+        ))
+        popup.open()
+
+    def _publish_app_update(self, popup, button, status, version, build, apk_url, notes) -> None:
+        if self._app_update_publishing:
+            return
+
+        version_value = str(version.text or "").strip()
+        build_value = str(build.text or "").strip()
+        url_value = str(apk_url.text or "").strip()
+        try:
+            build_number = int(build_value)
+        except (TypeError, ValueError):
+            status.text = "Enter a whole-number build number greater than zero."
+            return
+        try:
+            parsed_url = urlsplit(url_value)
+            _ = parsed_url.port
+        except ValueError:
+            parsed_url = None
+        if not version_value or len(version_value) > 32:
+            status.text = "Enter the APK version, such as 1.0.1."
+            return
+        if build_number < 1:
+            status.text = "The build number must be greater than zero."
+            return
+        if not parsed_url or parsed_url.scheme.lower() != "https" or not parsed_url.hostname:
+            status.text = "Use a valid HTTPS link to the signed APK."
+            return
+
+        token_headers = self._auth_headers()
+        if not token_headers:
+            status.text = "Please sign in again before publishing an update."
+            return
+        payload = {
+            "version": version_value,
+            "build_number": build_number,
+            "apk_url": url_value,
+            "release_notes": str(notes.text or "").strip()[:1200],
+        }
+        self._app_update_publishing = True
+        button.disabled = True
+        button.text = "Publishing..."
+
+        def worker():
+            try:
+                result = api_client.request(
+                    "PUT", "/app-updates/admin/publish", payload=payload,
+                    headers=token_headers, timeout=(4, 10), failover=False,
+                )
+                ok = bool(result.get("ok"))
+                data = result.get("data", {})
+            except Exception:
+                ok, data = False, {"detail": "The update could not be published. Check the connection and try again."}
+            Clock.schedule_once(lambda _dt: self._complete_app_update_publish(
+                popup, button, status, ok, data
+            ), 0)
+
+        try:
+            Thread(target=worker, daemon=True).start()
+        except Exception:
+            self._app_update_publishing = False
+            button.disabled = False
+            button.text = "Publish update"
+            status.text = "The update could not be published. Please try again."
+
+    def _complete_app_update_publish(self, popup, button, status, ok: bool, payload: object) -> None:
+        self._app_update_publishing = False
+        if self._app_update_popup is not popup:
+            return
+        if not ok or not isinstance(payload, dict):
+            detail = self._extract_detail(payload) or "The update could not be published. Please try again."
+            status.text = str(detail)[:180]
+            button.disabled = False
+            button.text = "Publish update"
+            return
+        popup.dismiss()
+        release = payload.get("release") if isinstance(payload.get("release"), dict) else {}
+        version = str(release.get("version") or "").strip()
+        self._show_popup(
+            "Update published",
+            f"Version {version or 'new'} is now available. Users will be prompted the next time they open the app, or while their dashboard is active.",
+        )
+
     def open_admin_profile(self):
         self._show_popup("Admin Profile", "Admin tools are restricted to accounts with role='admin'.")
 
     def open_admin_notifications(self):
         self._show_popup("Notifications", "No notifications configured yet.")
-
-    def open_app_download_settings(self):
-        content = MDBoxLayout(
-            orientation="vertical",
-            spacing=dp(8),
-            size_hint_y=None,
-            height=dp(270),
-        )
-        customer_page_label = MDLabel(
-            text="Customer page: https://www.cybercash.space",
-            size_hint_y=None,
-            height=dp(42),
-            text_size=(dp(270), None),
-            adaptive_height=True,
-        )
-        content.add_widget(customer_page_label)
-        url_field = MDTextField(
-            hint_text="Public APK download link",
-            helper_text="Use a direct HTTPS download link.",
-            helper_text_mode="on_focus",
-            mode="rectangle",
-            size_hint_y=None,
-            height=dp(64),
-        )
-        version_field = MDTextField(
-            hint_text="Version label (optional)",
-            helper_text="For example: 1.2.0",
-            helper_text_mode="on_focus",
-            mode="rectangle",
-            size_hint_y=None,
-            height=dp(64),
-        )
-        content.add_widget(url_field)
-        content.add_widget(version_field)
-        save_button = MDRaisedButton(
-            text="Save download link",
-            size_hint_x=1,
-            size_hint_y=None,
-            height=dp(46),
-        )
-        popup_holder = {"popup": None}
-        save_button.bind(
-            on_release=lambda *_args: self._submit_app_download_settings(
-                url_field, version_field, save_button, popup_holder["popup"]
-            )
-        )
-        content.add_widget(save_button)
-
-        popup = show_custom_dialog(
-            self,
-            title="Customer App Download",
-            content_cls=content,
-            close_label="Close",
-        )
-        if popup is None:
-            return
-        popup_holder["popup"] = popup
-        Thread(
-            target=self._load_app_download_settings_worker,
-            args=(url_field, version_field, customer_page_label, popup),
-            daemon=True,
-        ).start()
-
-    def _load_app_download_settings_worker(self, url_field, version_field, customer_page_label, popup) -> None:
-        try:
-            ok, payload = self._request("GET", "/admin/app-download")
-        except Exception:
-            ok, payload = False, {}
-        Clock.schedule_once(
-            lambda _dt: self._apply_app_download_settings(ok, payload, url_field, version_field, customer_page_label, popup)
-        )
-
-    def _apply_app_download_settings(self, ok: bool, payload: object, url_field, version_field, customer_page_label, popup) -> None:
-        if not ok or not isinstance(payload, dict) or getattr(self, "_active_dialog", None) is not popup:
-            return
-        url_field.text = str(payload.get("download_url") or "")
-        version_field.text = str(payload.get("version") or "")
-        customer_page_label.text = "Customer page: " + str(payload.get("customer_page") or "/download")
-
-    def _submit_app_download_settings(self, url_field, version_field, button, popup) -> None:
-        if popup is None or self._app_download_save_busy:
-            return
-        download_url = str(url_field.text or "").strip()
-        version = str(version_field.text or "").strip()
-        if not download_url:
-            self._show_popup("App Download", "Enter the public APK download link first.")
-            return
-
-        self._app_download_save_busy = True
-        button.disabled = True
-        button.text = "Saving..."
-        Thread(
-            target=self._save_app_download_settings_worker,
-            args=(download_url, version, button, popup),
-            daemon=True,
-        ).start()
-
-    def _save_app_download_settings_worker(self, download_url: str, version: str, button, popup) -> None:
-        try:
-            ok, payload = self._request(
-                "PUT",
-                "/admin/app-download",
-                payload={"download_url": download_url, "version": version},
-            )
-        except Exception:
-            ok, payload = False, {}
-        Clock.schedule_once(
-            lambda _dt: self._apply_saved_app_download_settings(ok, payload, button, popup)
-        )
-
-    def _apply_saved_app_download_settings(self, ok: bool, payload: object, button, popup) -> None:
-        self._app_download_save_busy = False
-        button.disabled = False
-        button.text = "Save download link"
-        if ok and isinstance(payload, dict):
-            if getattr(self, "_active_dialog", None) is popup:
-                popup.dismiss()
-            self._set_feedback("Customer APK link updated.", "success")
-            self._show_popup(
-                "Download Link Updated",
-                "Customers can download the latest APK from " + str(payload.get("customer_page") or "/download") + ".",
-            )
-            return
-
-        detail = payload.get("detail") if isinstance(payload, dict) else None
-        message = str(detail or "Could not save the download link. Check your connection and try again.")
-        self._show_popup("App Download", message)
 
     def open_withdrawals(self):
         self._goto("admin_withdrawals", title="Withdrawals")

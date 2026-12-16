@@ -1,10 +1,10 @@
 from pydantic import BaseModel, ConfigDict, Field
 from typing import Optional, Literal
 
+
 class WalletPayoutRequest(BaseModel):
     amount: float = Field(..., gt=0, le=100000000)
     idempotency_key: str = Field(..., min_length=8, max_length=100, pattern=r"^[A-Za-z0-9._:-]+$")
-
 
 class WithdrawalApprovalRequest(BaseModel):
     status: Literal["approved", "rejected"]

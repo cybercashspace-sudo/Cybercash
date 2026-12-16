@@ -1,7 +1,6 @@
 import os
 import logging
 import asyncio
-import json
 import secrets
 
 from fastapi import FastAPI, HTTPException, status
@@ -9,7 +8,6 @@ from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import inspect, text
 
 from backend.database import async_engine, async_session, Base
-from backend.core.transaction_types import TransactionType, normalize_transaction_type
 from backend.routes import (
     auth,
     wallet,
@@ -37,6 +35,7 @@ from backend.routes import (
     data_orders,
     otp,
     notifications,
+    app_updates,
 )
 from backend.services import transaction_email_outbox as _transaction_email_outbox
 from backend.services import push_notifications as _push_notifications
@@ -78,43 +77,6 @@ def _mask_secret(value: str, prefix: int = 3, suffix: int = 2) -> str:
     return f"{raw[:prefix]}***{raw[-suffix:]}"
 
 
-def _legacy_transaction_entry_type(tx_type: str, user_id: int, metadata_json: str | None) -> str:
-    """Match the transaction engine's credit/debit rule for legacy rows."""
-    try:
-        normalized_type = normalize_transaction_type(str(tx_type or ""))
-    except (TypeError, ValueError):
-        normalized_type = str(tx_type or "").strip().upper()
-
-    try:
-        metadata = json.loads(metadata_json) if metadata_json else {}
-    except (TypeError, ValueError, json.JSONDecodeError):
-        metadata = {}
-    if not isinstance(metadata, dict):
-        metadata = {}
-
-    if normalized_type in {
-        TransactionType.FUNDING,
-        TransactionType.AGENT_DEPOSIT,
-        TransactionType.LOAN_DISBURSE,
-        TransactionType.INVESTMENT_PAYOUT,
-        TransactionType.BTC_DEPOSIT,
-        TransactionType.CARD_WITHDRAW,
-    }:
-        return "credit"
-
-    if normalized_type == TransactionType.TRANSFER:
-        return "credit" if str(metadata.get("direction", "") or "").strip().lower() == "receive" else "debit"
-
-    if normalized_type == TransactionType.ESCROW_RELEASE:
-        recipient_id = metadata.get("recipient_id")
-        try:
-            if recipient_id is None or int(recipient_id) == int(user_id):
-                return "credit"
-        except (TypeError, ValueError):
-            pass
-    return "debit"
-
-
 def _patch_datetime_type() -> str:
     dialect_name = ""
     try:
@@ -133,41 +95,10 @@ def _apply_schema_patches(sync_conn) -> None:
 
     # -------- TRANSACTIONS PATCH --------
     if "transactions" in inspector.get_table_names():
-        tx_column_info = {c["name"]: c for c in inspector.get_columns("transactions")}
-        tx_cols = set(tx_column_info)
+        tx_cols = {c["name"] for c in inspector.get_columns("transactions")}
         if "metadata_json" not in tx_cols:
             sync_conn.execute(
                 text("ALTER TABLE transactions ADD COLUMN metadata_json VARCHAR")
-            )
-
-        entry_type_column = tx_column_info.get("entry_type")
-        if entry_type_column is None:
-            sync_conn.execute(text("ALTER TABLE transactions ADD COLUMN entry_type VARCHAR"))
-
-        # Reconcile pre-entry_type rows with the same rules used by the ledger.
-        # Never assume all legacy rows are debits: deposits, payouts and received
-        # transfers are credits, and escrow release direction depends on metadata.
-        legacy_rows = sync_conn.execute(
-            text(
-                "SELECT id, type, user_id, metadata_json FROM transactions "
-                "WHERE entry_type IS NULL ORDER BY id"
-            )
-        ).fetchall()
-        if legacy_rows:
-            sync_conn.execute(
-                text("UPDATE transactions SET entry_type = :entry_type WHERE id = :id"),
-                [
-                    {
-                        "id": row[0],
-                        "entry_type": _legacy_transaction_entry_type(row[1], row[2], row[3]),
-                    }
-                    for row in legacy_rows
-                ],
-            )
-
-        if getattr(getattr(sync_conn, "dialect", None), "name", "") == "postgresql":
-            sync_conn.execute(
-                text("ALTER TABLE transactions ALTER COLUMN entry_type SET NOT NULL")
             )
 
     # -------- AGENT API KEYS PATCH --------
@@ -300,18 +231,6 @@ def _apply_schema_patches(sync_conn) -> None:
         ):
             if column not in profile_cols:
                 sync_conn.execute(text(f"ALTER TABLE agent_profiles ADD COLUMN {column} TEXT"))
-
-    # Existing agent KYC outbox rows are retained; allow identity-only users
-    # to use the same durable email queue without creating a fake Agent record.
-    if "agent_kyc_email_outbox" in inspector.get_table_names():
-        outbox_columns = {c["name"]: c for c in inspector.get_columns("agent_kyc_email_outbox")}
-        agent_column = outbox_columns.get("agent_id")
-        if agent_column and not agent_column.get("nullable", True):
-            dialect = getattr(getattr(sync_conn, "dialect", None), "name", "")
-            if dialect == "postgresql":
-                sync_conn.execute(
-                    text("ALTER TABLE agent_kyc_email_outbox ALTER COLUMN agent_id DROP NOT NULL")
-                )
 
     # -------- LOANS PATCH --------
     if "loans" in inspector.get_table_names():
@@ -454,15 +373,15 @@ async def startup_background_tasks():
         from backend.services.data_bundle_email_outbox import run_data_bundle_email_outbox_worker
 
         asyncio.create_task(run_data_bundle_email_outbox_worker())
-        from backend.services.bill_order_email_outbox import run_bill_order_email_outbox_worker
-
-        asyncio.create_task(run_bill_order_email_outbox_worker())
         from backend.services.transaction_email_outbox import run_transaction_email_outbox_worker
 
         asyncio.create_task(run_transaction_email_outbox_worker())
         from backend.services.airtime_cash_review_outbox import run_airtime_cash_review_email_worker
 
         asyncio.create_task(run_airtime_cash_review_email_worker())
+        from backend.services.bill_order_email_outbox import run_bill_order_email_outbox_worker
+
+        asyncio.create_task(run_bill_order_email_outbox_worker())
         from backend.services.agent_kyc_email_outbox import run_agent_kyc_email_outbox_worker
 
         asyncio.create_task(run_agent_kyc_email_outbox_worker())
@@ -515,6 +434,7 @@ app.include_router(payouts.router)
 app.include_router(settings_routes.router)
 app.include_router(otp.router)
 app.include_router(notifications.router)
+app.include_router(app_updates.router)
 
 # ==========================================
 # ADMIN DASHBOARD ENDPOINT

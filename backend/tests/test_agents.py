@@ -1,9 +1,10 @@
 import pytest
 import json
+from decimal import Decimal
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
-from backend.models import User, Agent, Wallet, LedgerEntry, JournalEntry
+from backend.models import DataBundleEmailOutbox, Payment, Transaction, User, Agent, Wallet, LedgerEntry, JournalEntry
 from backend.core.security import create_access_token
 from backend.schemas.agent import AgentCreate
 from backend.core.config import settings
@@ -311,29 +312,22 @@ def test_agent_airtime_retry_with_same_idempotency_key_does_not_double_reserve(c
     assert db_session.query(AirtimeOrderEmailOutbox).count() == 1
 
 
-def test_agent_sell_data_bundle_success(client: TestClient, db_session: Session, active_agent_user_with_float: User, active_agent_user_with_float_headers: dict):
-    from backend.models import Payment, Transaction # Import here if not already at top
+def test_agent_sell_data_bundle_success(client: TestClient, db_session: Session, active_agent_user_with_float: User, active_agent_user_with_float_headers: dict, monkeypatch):
+    monkeypatch.setattr("backend.services.data_bundle_email_outbox.schedule_data_bundle_email", lambda _outbox_id: None)
     initial_float = active_agent_user_with_float.agent.float_balance
     data_bundle_amount = 75.0
-    commission_rate = active_agent_user_with_float.agent.commission_rate
-    commission_earned = data_bundle_amount * float(commission_rate)
     amount_to_deduct = data_bundle_amount
 
-    # Mock MomoService to return successful for this specific call
-    from unittest.mock import patch
-    with patch("backend.services.momo.MomoService.initiate_data_bundle_payment") as mock_momo:
-        mock_momo.return_value = {"status": "successful", "message": "Data bundle bought", "processor_transaction_id": "MOMO_DATA_TEST_ID"}
-
-        response = client.post(
-            "/agents/me/sell-data-bundle",
-            json={
-                "phone_number": "233241234567",
-                "amount": data_bundle_amount,
-                "currency": "GHS",
-                "network_provider": "Vodafone"
-            },
-            headers=active_agent_user_with_float_headers
-        )
+    response = client.post(
+        "/agents/me/sell-data-bundle",
+        json={
+            "phone_number": "233241234567",
+            "amount": data_bundle_amount,
+            "currency": "GHS",
+            "network_provider": "Vodafone"
+        },
+        headers=active_agent_user_with_float_headers
+    )
     
     assert response.status_code == 200
     assert response.json()["float_balance"] == float(initial_float) - amount_to_deduct
@@ -342,49 +336,31 @@ def test_agent_sell_data_bundle_success(client: TestClient, db_session: Session,
     payment = db_session.query(Payment).filter_by(agent_id=active_agent_user_with_float.agent.id, type="agent_data_bundle_sale").first()
     assert payment is not None
     assert payment.amount == data_bundle_amount
-    assert payment.status == "successful"
-    assert json.loads(payment.metadata_json)["commission_earned"] == commission_earned
+    assert payment.status == "pending"
+    assert json.loads(payment.metadata_json)["fulfillment"] == "manual"
 
     # Verify Transaction record
     transaction = db_session.query(Transaction).filter_by(agent_id=active_agent_user_with_float.agent.id, type="agent_data_bundle_sale").first()
     assert transaction is not None
     assert transaction.amount == data_bundle_amount
-    assert transaction.status == "completed"
-    assert transaction.commission_earned == commission_earned
+    assert transaction.status == "pending"
+    assert transaction.commission_earned == 0
+    assert db_session.query(DataBundleEmailOutbox).filter_by(transaction_id=transaction.id).count() == 1
 
     # Verify ledger entries
     journal_entry = db_session.query(JournalEntry).filter(
-        JournalEntry.description.like(f"Agent {active_agent_user_with_float.agent.id} data bundle sale to 233241234567")
+        JournalEntry.description.like(f"Agent {active_agent_user_with_float.agent.id} data bundle order reserved%")
     ).first()
     assert journal_entry is not None
 
     ledger_entries = db_session.query(LedgerEntry).filter(LedgerEntry.journal_entry_id == journal_entry.id).all()
-    assert len(ledger_entries) == 6 # Cash collected, float consumed, cost of sales, revenue, and commission.
+    assert len(ledger_entries) == 2
     assert sum((entry.debit for entry in ledger_entries), 0) == sum((entry.credit for entry in ledger_entries), 0)
 
-    # Debit to Cash (Agent Float)
-    cash_float_debit = next((e for e in ledger_entries if "Cash (Agent Float)" in e.account.name), None)
-    assert cash_float_debit is not None
-    assert cash_float_debit.debit == 0.0 # It's a credit to float
-    assert cash_float_debit.credit == amount_to_deduct
-
-    # Credit to Revenue - Data Bundle Sales
-    revenue_credit = next((e for e in ledger_entries if "Revenue - Data Bundle Sales" in e.account.name), None)
-    assert revenue_credit is not None
-    assert revenue_credit.debit == 0.0
-    assert revenue_credit.credit == data_bundle_amount
-
-    # Debit to Commission Expense (Agent)
-    commission_expense_debit = next((e for e in ledger_entries if "Commission Expense (Agent)" in e.account.name), None)
-    assert commission_expense_debit is not None
-    assert commission_expense_debit.debit == commission_earned
-    assert commission_expense_debit.credit == 0.0
-
-    # Credit to Accounts Payable (Agent Commission)
-    accounts_payable_credit = next((e for e in ledger_entries if "Accounts Payable (Agent Commission)" in e.account.name), None)
-    assert accounts_payable_credit is not None
-    assert accounts_payable_credit.debit == 0.0
-    assert accounts_payable_credit.credit == commission_earned
+    funding_debit = next((e for e in ledger_entries if e.account.name == "Agent Float (Liability)"), None)
+    payable_credit = next((e for e in ledger_entries if e.account.name == "Data Bundle Orders Payable (Liability)"), None)
+    assert funding_debit is not None and funding_debit.debit == amount_to_deduct
+    assert payable_credit is not None and payable_credit.credit == amount_to_deduct
 
 
 def test_agent_sell_data_bundle_insufficient_float(client: TestClient, active_agent_user_with_float: User, active_agent_user_with_float_headers: dict):
@@ -435,29 +411,24 @@ def test_agent_sell_data_bundle_agent_profile_not_found(client: TestClient, db_s
     assert "Agent profile not found for current user" in response.json()["detail"]
 
 
-def test_agent_sell_data_bundle_momo_service_failure_reverts_float(client: TestClient, db_session: Session, active_agent_user_with_float: User, active_agent_user_with_float_headers: dict):
+def test_agent_sell_data_bundle_manual_request_stays_pending(client: TestClient, db_session: Session, active_agent_user_with_float: User, active_agent_user_with_float_headers: dict, monkeypatch):
+    monkeypatch.setattr("backend.services.data_bundle_email_outbox.schedule_data_bundle_email", lambda _outbox_id: None)
     initial_float = active_agent_user_with_float.agent.float_balance
     data_bundle_amount = 50.0
 
-    # Mock MomoService to return failed status
-    from unittest.mock import patch
-    with patch("backend.services.momo.MomoService.initiate_data_bundle_payment") as mock_momo:
-        mock_momo.return_value = {"status": "failed", "message": "Momo service error"}
-
-        response = client.post(
-            "/agents/me/sell-data-bundle",
-            json={
-                "phone_number": "233241234567",
-                "amount": data_bundle_amount,
-                "currency": "GHS",
-                "network_provider": "Vodafone"
-            },
-            headers=active_agent_user_with_float_headers
-        )
+    response = client.post(
+        "/agents/me/sell-data-bundle",
+        json={
+            "phone_number": "233241234567",
+            "amount": data_bundle_amount,
+            "currency": "GHS",
+            "network_provider": "Vodafone"
+        },
+        headers=active_agent_user_with_float_headers
+    )
     
-    assert response.status_code == 500
-    assert "Momo service error" in response.json()["detail"]
+    assert response.status_code == 200, response.text
 
-    # Verify that agent's float balance was reverted
+    # The amount is held while operations completes the order.
     db_session.refresh(active_agent_user_with_float.agent)
-    assert active_agent_user_with_float.agent.float_balance == initial_float
+    assert active_agent_user_with_float.agent.float_balance == initial_float - Decimal(str(data_bundle_amount))

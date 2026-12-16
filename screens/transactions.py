@@ -10,7 +10,6 @@ from kivymd.uix.label import MDLabel
 
 from core.screen_actions import ActionScreen
 from utils.formatter import safe_float
-from utils.transaction_details import transaction_detail_message
 
 KV = """
 #:import dp kivy.metrics.dp
@@ -146,7 +145,43 @@ class TransactionScreen(ActionScreen):
         return cleaned[:120] if cleaned else fallback
 
     def _transaction_detail_message(self, tx: dict) -> str:
-        return transaction_detail_message(tx, self._friendly_title(tx))
+        currency = self._clean_detail(tx.get("currency"), "GHS").upper()
+        amount = abs(safe_float(tx.get("amount", 0.0)))
+        fee = tx.get("fee")
+        fee_text = f"{currency} {self._format_currency(fee)}" if fee is not None else "Not provided"
+        reference = self._clean_detail(tx.get("reference"))
+        raw_timestamp = str(tx.get("timestamp", "") or "")
+        timestamp = self._friendly_time(raw_timestamp)
+        try:
+            parsed_timestamp = datetime.fromisoformat(raw_timestamp.replace("Z", "+00:00"))
+            if parsed_timestamp.tzinfo is None:
+                parsed_timestamp = parsed_timestamp.replace(tzinfo=timezone.utc)
+            timestamp = parsed_timestamp.astimezone().strftime("%d %b %Y, %I:%M %p")
+        except (TypeError, ValueError, OverflowError):
+            pass
+        lines = [
+            f"Type: {self._friendly_title(tx)}",
+            f"Amount: {currency} {self._format_currency(amount)}",
+            f"Fees: {fee_text}",
+        ]
+        sender = self._clean_detail(tx.get("sender_name"), "")
+        sender_number = self._clean_detail(tx.get("sender_number"), "")
+        receiver = self._clean_detail(tx.get("receiver_name"), "")
+        receiver_number = self._clean_detail(tx.get("receiver_number"), "")
+        account_name = self._clean_detail(tx.get("username"), "")
+        account_number = self._clean_detail(tx.get("momo_number"), "")
+        if sender or sender_number:
+            lines.append(f"Sender: {sender or 'CyberCash user'}{f' ({sender_number})' if sender_number else ''}")
+        if receiver or receiver_number:
+            lines.append(f"Receiver: {receiver or 'CyberCash user'}{f' ({receiver_number})' if receiver_number else ''}")
+        if not sender and not receiver and (account_name or account_number):
+            lines.append(f"Account: {account_name or 'CyberCash user'}{f' ({account_number})' if account_number else ''}")
+        lines.extend([
+            f"Date: {timestamp}",
+            f"Reference: {reference}",
+            f"Status: {self._clean_detail(tx.get('status'), 'Pending').title()}",
+        ])
+        return "\n".join(lines)
 
     def _show_transaction_details(self, tx: dict) -> None:
         self._show_popup("Transaction details", self._transaction_detail_message(tx))
@@ -276,25 +311,39 @@ class TransactionScreen(ActionScreen):
         if getattr(self, "_transactions_loading", False):
             return
         self._transactions_loading = True
+        container = self.ids.tx_list
+        if not container.children or getattr(self, "_transaction_placeholder", None) in container.children:
+            self._show_transactions_placeholder("Loading transactions...")
         self._set_feedback("Refreshing transactions...", "info")
-        started = self._request_async(
+        self._request_async(
             "GET",
             "/wallet/transactions/me",
             params={"limit": 50},
-            on_complete=self._apply_transactions_response,
+            callback=self._on_transactions_loaded,
         )
-        if not started:
-            self._transactions_loading = False
-            self._set_feedback("Could not start refresh. Please try again.", "error")
-            self._finish_pull_refresh()
 
-    def _apply_transactions_response(self, ok, payload):
+    def _show_transactions_placeholder(self, text: str) -> None:
+        container = self.ids.tx_list
+        container.clear_widgets()
+        placeholder = MDLabel(
+            text=text,
+            size_hint_y=None,
+            height=dp(58 * float(self.layout_scale or 1.0)),
+            halign="center",
+            valign="middle",
+            theme_text_color="Custom",
+            text_color=[0.74, 0.76, 0.80, 1],
+        )
+        container.add_widget(placeholder)
+        self._transaction_placeholder = placeholder
+
+    def _on_transactions_loaded(self, ok, payload):
         self._transactions_loading = False
         self._finish_pull_refresh()
         container = self.ids.tx_list
-        container.clear_widgets()
 
         if ok and isinstance(payload, list):
+            container.clear_widgets()
             transactions = [row for row in payload[:50] if isinstance(row, dict)]
             self.summary_text = f"{len(transactions)} item(s)"
             if not transactions:
@@ -325,13 +374,15 @@ class TransactionScreen(ActionScreen):
 
             for tx in transactions:
                 container.add_widget(self._build_item(tx))
-            self._set_feedback("Transactions loaded.", "success")
+            self._set_feedback("Transactions loaded.", "info")
             return
 
         detail = self._extract_detail(payload) or "Unable to fetch transactions."
         self.summary_text = "Sync failed"
+        placeholder = getattr(self, "_transaction_placeholder", None)
+        if placeholder is not None and placeholder in container.children:
+            placeholder.text = "Could not load transactions. Pull down to try again."
         self._set_feedback(detail, "error")
-        self._show_popup("Transaction Sync Error", detail)
 
 
 Builder.load_string(KV)

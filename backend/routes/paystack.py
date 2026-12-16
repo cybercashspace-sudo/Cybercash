@@ -913,4 +913,3 @@ async def paystack_webhook(
         return {"message": f"Webhook received, event type: {event_type}"}
     finally:
         await db.close()
-

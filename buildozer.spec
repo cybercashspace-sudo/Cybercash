@@ -15,16 +15,12 @@ p4a.url = https://github.com/kivy/python-for-android.git
 p4a.branch = v2024.01.21
 orientation = portrait
 fullscreen = 0
-android.permissions = INTERNET,ACCESS_NETWORK_STATE,VIBRATE,POST_NOTIFICATIONS,READ_EXTERNAL_STORAGE,READ_MEDIA_IMAGES
+android.permissions = INTERNET,ACCESS_NETWORK_STATE,VIBRATE,READ_EXTERNAL_STORAGE,READ_MEDIA_IMAGES
 android.api = 34
-android.release_artifact = apk
 android.minapi = 24
 android.ndk = 25b
 android.archs = arm64-v8a, armeabi-v7a
 android.enable_androidx = True
-android.add_src = android_src
-android.add_resources = android_res
-android.gradle_dependencies = com.google.firebase:firebase-messaging:26.0.2
 android.accept_sdk_license = True
 android.logcat_filters = *:S python:D
 

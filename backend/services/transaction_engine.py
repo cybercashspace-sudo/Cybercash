@@ -6,7 +6,7 @@ import json
 from datetime import datetime
 from decimal import Decimal, ROUND_HALF_UP
 from backend.database import get_db
-from backend.models import Transaction, Wallet, User, Agent, Account, CryptoWallet, VirtualCard, Loan, RiskEvent, UserNotification, AirtimeOrderEmailOutbox
+from backend.models import Transaction, Wallet, User, Agent, Account, CryptoWallet, VirtualCard, Loan, RiskEvent, UserNotification, AirtimeOrderEmailOutbox, DataBundleEmailOutbox
 from backend.core.transaction_types import TransactionType, normalize_transaction_type
 from backend.services.ledger_service import LedgerService, get_ledger_service
 from backend.services.commission_service import record_commission
@@ -212,6 +212,9 @@ class TransactionEngine:
             idempotency_key=escrow_release_key,
         )
         provider = str((metadata or {}).get("provider", "") or "").strip()
+        if normalized_type == TransactionType.DATA:
+            provider = "manual"
+            (metadata or {}).update({"fulfillment": "manual", "provider": "manual"})
         provider_reference = str((metadata or {}).get("provider_reference", "") or "").strip()
         if provider:
             transaction.provider = provider
@@ -267,7 +270,7 @@ class TransactionEngine:
                 self.db.add(deal_tx)
 
             commission_amount = _money((metadata or {}).get("commission", 0.0))
-            if agent_id and commission_amount and normalized_type != TransactionType.AIRTIME:
+            if agent_id and commission_amount and normalized_type not in {TransactionType.AIRTIME, TransactionType.DATA}:
                 await record_commission(
                     self.db,
                     agent_id=agent_id,
@@ -280,11 +283,13 @@ class TransactionEngine:
                     metadata={"source": "transaction_engine"},
                 )
 
-            # Airtime has no live fulfilment API: keep it pending and notify
-            # operations after the funds are reserved in the same commit.
+            # Manual airtime and data orders remain pending until operations
+            # completes them. Queue the email in the same transaction as the debit.
             manual_airtime = normalized_type == TransactionType.AIRTIME
-            transaction.status = "pending" if manual_airtime else "completed"
+            manual_data = normalized_type == TransactionType.DATA
+            transaction.status = "pending" if (manual_airtime or manual_data) else "completed"
             airtime_outbox_id = None
+            data_outbox_id = None
             if manual_airtime:
                 outbox = AirtimeOrderEmailOutbox(
                     transaction_id=transaction.id,
@@ -301,28 +306,48 @@ class TransactionEngine:
                     message=f"Your airtime order is pending manual completion. Reference: AIR-{transaction.id}.",
                     dedupe_key=f"transaction:{transaction.id}:airtime:submitted",
                 ))
+            elif manual_data:
+                metadata = _parse_metadata_json(transaction.metadata_json)
+                reference = f"DATA-{transaction.id}"
+                metadata["reference"] = reference
+                metadata["fulfillment"] = "manual"
+                transaction.provider_reference = reference
+                transaction.metadata_json = json.dumps(metadata)
+                outbox = DataBundleEmailOutbox(
+                    transaction_id=transaction.id,
+                    idempotency_key=f"data-bundle:{transaction.id}:operations",
+                )
+                self.db.add(outbox)
+                await self.db.flush()
+                data_outbox_id = int(outbox.id)
+                self.db.add(UserNotification(
+                    user_id=user_id,
+                    transaction_id=transaction.id,
+                    notification_type="data_bundle",
+                    title="Data bundle order submitted",
+                    message=f"Your data bundle order is pending manual completion. Reference: {reference}.",
+                    dedupe_key=f"transaction:{transaction.id}:data-bundle:submitted",
+                ))
             else:
                 _add_success_notification(self.db, transaction)
-            if defer_commit:
-                # Escrow routes hold the deal-row lock and commit the payout,
-                # ledger entries, wallet changes, and deal state together.
-                await self.db.flush()
-            else:
-                await self.db.commit()
-                await self.db.refresh(transaction)
+            await self.db.commit()
+            await self.db.refresh(transaction)
             if airtime_outbox_id:
                 from backend.services.manual_airtime import schedule_manual_airtime_email
 
                 schedule_manual_airtime_email(airtime_outbox_id)
-            if not defer_commit:
-                try:
-                    await self._run_post_commit_hooks(transaction, metadata)
-                except Exception as hook_error:
-                    logger.warning(
-                        "Post-commit transaction hook failed for transaction_id=%s (error_type=%s)",
-                        transaction.id,
-                        type(hook_error).__name__,
-                    )
+            if data_outbox_id:
+                from backend.services.data_bundle_email_outbox import schedule_data_bundle_email
+
+                schedule_data_bundle_email(data_outbox_id)
+            try:
+                await self._run_post_commit_hooks(transaction, metadata)
+            except Exception as hook_error:
+                logger.warning(
+                    "Post-commit transaction hook failed for transaction_id=%s (error_type=%s)",
+                    transaction.id,
+                    type(hook_error).__name__,
+                )
 
             return transaction
 
@@ -360,13 +385,7 @@ class TransactionEngine:
         Executes Ledger and Wallet updates.
         """
         result = await self.db.execute(
-            select(Transaction)
-            .filter(Transaction.id == transaction_id)
-            .with_for_update()
-            # The caller may have read this row before waiting on the lock.
-            # Refresh its state under the lock so a second webhook/poll cannot
-            # apply a stale pending status and credit the wallet twice.
-            .execution_options(populate_existing=True)
+            select(Transaction).filter(Transaction.id == transaction_id).with_for_update()
         )
         transaction = result.scalars().first()
         
@@ -433,17 +452,6 @@ class TransactionEngine:
             await self.db.rollback()
             logger.error(f"Transaction confirmation failed: {str(e)}")
             raise e
-
-    async def run_post_commit_hooks(self, transaction: Transaction, metadata: Optional[Dict[str, Any]] = None) -> None:
-        """Run follow-up work without making a committed transaction appear failed."""
-        try:
-            await self._run_post_commit_hooks(transaction, metadata)
-        except Exception as hook_error:
-            logger.warning(
-                "Post-commit transaction hook failed for transaction_id=%s (error_type=%s)",
-                transaction.id,
-                type(hook_error).__name__,
-            )
 
     async def _run_post_commit_hooks(self, transaction: Transaction, metadata: Optional[Dict[str, Any]] = None) -> None:
         metadata = metadata or {}
@@ -738,21 +746,17 @@ class TransactionEngine:
                 raise ValueError("Recipient registered number does not match recipient account.")
 
         biometric_threshold = _money(metadata.get("biometric_threshold", 2500.0))
-        # Escrow and investment routes verify the transaction PIN against the
-        # user record before entering the engine. The app does not use biometrics.
-        server_pin_verified = (
-            tx_type in {
-                TransactionType.ESCROW_CREATE,
-                TransactionType.ESCROW_RELEASE,
-                TransactionType.INVESTMENT_CREATE,
-                TransactionType.INVESTMENT_PAYOUT,
-            }
+        # Investment endpoints verify the transaction PIN against the user record
+        # before entering the engine. That server-side PIN check is the supported
+        # high-value confirmation for the app, which does not use biometrics.
+        investment_pin_verified = (
+            tx_type in {TransactionType.INVESTMENT_CREATE, TransactionType.INVESTMENT_PAYOUT}
             and bool(metadata.get("pin_verified", False))
         )
         if (
             amount >= biometric_threshold
             and not metadata.get("biometric_verified", False)
-            and not server_pin_verified
+            and not investment_pin_verified
         ):
             raise ValueError("Additional verification is required for this high-value transaction.")
 
@@ -862,6 +866,10 @@ class TransactionEngine:
         elif tx_type == TransactionType.AIRTIME and str(metadata.get("fulfillment") or "").lower() == "manual":
             entries.append({"account_name": "Customer Wallets (Liability)", "debit": amount})
             entries.append({"account_name": "Airtime Orders Payable (Liability)", "credit": amount})
+
+        elif tx_type == TransactionType.DATA and str(metadata.get("fulfillment") or "").lower() == "manual":
+            entries.append({"account_name": "Customer Wallets (Liability)", "debit": amount})
+            entries.append({"account_name": "Data Bundle Orders Payable (Liability)", "credit": amount})
 
         elif tx_type in [TransactionType.AIRTIME, TransactionType.DATA]:
             cost = _money(metadata.get("cost_price", amount * Decimal("0.95"))) # Assume 5% margin if not specified

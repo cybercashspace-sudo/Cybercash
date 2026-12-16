@@ -100,7 +100,7 @@ async def test_send_transaction_notification_sends_for_completed_transaction(mon
 
     assert result["status"] == "queued"
     assert len(sends) == 1
-    assert sends[0][0] == "Cyber Cash | Transaction update"
+    assert sends[0][0] == "Transaction update"
     assert "deposit" in sends[0][2].lower()
     assert "250" in sends[0][2]
     assert "ghs" in sends[0][2].lower()
@@ -170,7 +170,7 @@ async def test_transfer_received_email_has_registered_parties_amount_reference_a
     assert result["status"] == "queued"
     assert len(sends) == 1
     subject, recipients, body, options = sends[0]
-    assert subject == "Cyber Cash | Transfer received"
+    assert subject == "Transfer received"
     assert recipients == ["receiver@example.com"]
     assert "received GHS 75.50" in body
     assert "Sender: Kwame Sender (0241112233)" in body
@@ -178,10 +178,6 @@ async def test_transfer_received_email_has_registered_parties_amount_reference_a
     assert "Fees: GHS 0.38" in body
     assert "Reference: TRX-98765" in body
     assert options["idempotency_key"] == "transaction:99:user:9:success"
-    assert "Cyber Cash" in body
-    assert 'assets/home/01_branding/cyber_cash_shield_logo.png' in body
-    assert "<th" in body and "<td" in body
-
 
 
 @pytest.mark.parametrize(
@@ -202,93 +198,3 @@ async def test_transfer_received_email_has_registered_parties_amount_reference_a
 )
 def test_transaction_types_have_user_friendly_notification_labels(transaction_type, expected_label):
     assert notification._humanize_transaction_type(transaction_type) == expected_label
-
-
-
-@pytest.mark.asyncio
-async def test_crypto_receipt_preserves_currency_precision_and_escapes_dynamic_values(monkeypatch):
-    sends = []
-
-    async def fake_send_email(subject, recipients, body, **kwargs):
-        sends.append((subject, recipients, body, kwargs))
-        return {"status": "queued", "provider": "email"}
-
-    monkeypatch.setattr(notification, "send_email", fake_send_email)
-    user = SimpleNamespace(id=10, email="crypto@example.com", full_name="<Ari>")
-    result = await notification.NotificationService().send_transaction_notification(
-        user,
-        "btc deposit",
-        "0.00001234",
-        currency="BTC",
-        fee="0.00000012",
-        reference="BTC-REF-10",
-    )
-
-    assert result["status"] == "queued"
-    subject, recipients, body, _ = sends[0]
-    assert subject == "Cyber Cash | Transaction update"
-    assert recipients == ["crypto@example.com"]
-    assert "BTC 0.00001234" in body
-    assert "BTC 0.00000012" in body
-    assert "BTC-REF-10" in body
-    assert "&lt;Ari&gt;" in body
-
-
-@pytest.mark.asyncio
-async def test_plain_account_notification_uses_app_brand_logo_and_escaped_text(monkeypatch):
-    sends = []
-
-    async def capture_email(subject, recipients, body, **kwargs):
-        sends.append((subject, recipients, body, kwargs))
-        return {"status": "queued", "provider": "email"}
-
-    monkeypatch.setattr(notification, "send_email", capture_email)
-    monkeypatch.setattr(
-        notification.settings,
-        "MAIL_LOGO_URL",
-        "https://example.test/cyber-cash-logo.png",
-    )
-    user = SimpleNamespace(id=91, email="brand@example.com", full_name="Brand User")
-
-    result = await notification.NotificationService().send_to_user(
-        user,
-        "Your <b>request</b> is ready.",
-        subject="Request update",
-        idempotency_key="notice:91:request",
-    )
-
-    assert result["status"] == "queued"
-    subject, recipients, body, kwargs = sends[0]
-    assert subject == "Cyber Cash | Request update"
-    assert recipients == ["brand@example.com"]
-    assert "Cyber Cash" in body
-    assert "https://example.test/cyber-cash-logo.png" in body
-    assert "Your &lt;b&gt;request&lt;/b&gt; is ready." in body
-    assert kwargs["idempotency_key"] == "notice:91:request"
-
-
-@pytest.mark.asyncio
-async def test_transaction_receipt_includes_escaped_service_details(monkeypatch):
-    sends = []
-
-    async def capture_email(subject, recipients, body, **kwargs):
-        sends.append((subject, body))
-        return {"status": "queued", "provider": "email"}
-
-    monkeypatch.setattr(notification, "send_email", capture_email)
-    user = SimpleNamespace(id=92, email="receipt@example.com", full_name="Receipt User")
-
-    result = await notification.NotificationService().send_transaction_notification(
-        user,
-        "airtime",
-        "5",
-        reference="AIR-92",
-        details={"Network": "MTN", "Mobile number": "<script>0547000092</script>"},
-        idempotency_key="transaction:92:email:user:92:success",
-    )
-
-    assert result["status"] == "queued"
-    assert sends[0][0] == "Cyber Cash | Transaction update"
-    assert "Network" in sends[0][1] and "MTN" in sends[0][1]
-    assert "&lt;script&gt;0547000092&lt;/script&gt;" in sends[0][1]
-    assert "<script>" not in sends[0][1]

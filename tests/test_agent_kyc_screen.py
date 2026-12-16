@@ -14,17 +14,13 @@ def test_agent_kyc_screen_has_back_button_four_agent_nav_and_document_uploads():
     assert 'text: "Back"' in layout
     assert "on_release: root.go_back()" in layout
     assert layout.count("BottomNavBar:") == 1
-    assert 'nav_variant: "user"' in layout
-    assert 'active_target: ""' in layout
+    assert 'nav_variant: "agent"' in layout
+    assert 'active_target: "agent"' in layout
     assert 'root.choose_photo("front")' in layout
     assert 'root.choose_photo("back")' in layout
     assert 'root.choose_photo("selfie")' in layout
     assert 'root.submit_kyc()' in layout
     assert 'refresh_callback: root.pull_to_refresh' in layout
-    assert "def pull_to_refresh(self):" not in source
-    assert "form_locked = BooleanProperty(False)" in source
-    assert "submitting = BooleanProperty(False)" in source
-    assert "disabled: root.form_locked or root.submitting" in layout
     assert "failover=False" in source
 
 

@@ -38,6 +38,3 @@ class AgentDataOrderPurchaseResponse(BaseModel):
     transaction_id: int
     payment_id: int
     provider_response: dict[str, Any]
-    commission_earned: float = 0.0
-    commission_balance: float = 0.0
-    effective_price: float = 0.0

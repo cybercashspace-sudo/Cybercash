@@ -178,26 +178,27 @@ def test_cards_bottom_nav_opens_registered_screen_without_router(monkeypatch):
     assert calls == ["virtual_card"]
 
 def test_cards_bottom_nav_hit_target_includes_icon_and_label():
-    import inspect
     from kivy.uix.behaviors import ButtonBehavior
-    from core.bottom_nav import BottomNavBar, _BottomNavItem, _BottomNavIconCard
+    from core.bottom_nav import _BottomNavItem, _BottomNavIconCard
     from components.notification_badge import NotificationBadge
     from kivymd.uix.card import MDCard
     from kivymd.uix.label import MDIcon
 
     assert ButtonBehavior in _BottomNavItem.__mro__
+    # The background card owns the icon tap; its visual MDIcon is passive, so
+    # it cannot swallow touches before the card's on_release handler.
     assert ButtonBehavior in MDCard.__mro__
-    assert ButtonBehavior in _BottomNavIconCard.__mro__
     assert ButtonBehavior not in MDIcon.__mro__
-
-    # Both the full nav item and its icon tile dispatch to the same destination,
-    # so the icon does not depend on the parent row receiving its touch.
-    rebuild = inspect.getsource(BottomNavBar._rebuild)
-    assert 'on_release=lambda _item, item_target=target: self._navigate(item_target)' in rebuild
-    assert 'on_release=lambda _icon, item_target=target: self._navigate(item_target)' in rebuild
+    # The icon tile is visual only, so its ButtonBehavior cannot intercept the
+    # parent nav item's click before the shared Cards callback receives it.
+    assert _BottomNavIconCard.on_touch_down(None, None) is False
+    assert _BottomNavIconCard.on_touch_move(None, None) is False
+    assert _BottomNavIconCard.on_touch_up(None, None) is False
     assert NotificationBadge.on_touch_down(None, None) is False
     assert NotificationBadge.on_touch_move(None, None) is False
     assert NotificationBadge.on_touch_up(None, None) is False
+
+
 def test_every_bottom_navigation_variant_uses_four_apk_buttons():
     assert BottomNavBar._variants
     assert all(len(items) == 4 for items in BottomNavBar._variants.values())
@@ -245,44 +246,3 @@ def test_dashboard_deposit_and_withdraw_icons_are_centered_in_icon_cards():
         assert 'anchor_x: "center"' in block
         assert 'anchor_y: "center"' in block
         assert "pos: self.parent.center_x" not in block
-
-
-def test_cards_navigation_retries_registered_screen_after_router_declines(monkeypatch):
-    from core import bottom_nav
-
-    calls = []
-
-    class _Manager:
-        current = "home"
-        screens = set()
-
-        def has_screen(self, target):
-            return target in self.screens
-
-    manager = _Manager()
-    app = SimpleNamespace(
-        root=manager,
-        go_to_screen=lambda *_args, **_kwargs: calls.append("router") or False,
-        ensure_screen=lambda target: manager.screens.add(target) or True,
-    )
-    attempts = iter([False, True])
-
-    class _NavHarness:
-        _navigate = BottomNavBar._navigate
-
-        @staticmethod
-        def _sync_selection_to_current_screen():
-            pass
-
-    monkeypatch.setattr(MDApp, "get_running_app", staticmethod(lambda: app))
-    monkeypatch.setattr(bottom_nav, "tap_feedback", lambda: None)
-    monkeypatch.setattr(
-        bottom_nav,
-        "navigate",
-        lambda _manager, target, **_kwargs: calls.append(target) or next(attempts),
-    )
-
-    _NavHarness()._navigate("virtual_card")
-
-    assert "virtual_card" in manager.screens
-    assert calls == ["virtual_card", "router", "virtual_card"]

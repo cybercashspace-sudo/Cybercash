@@ -93,11 +93,9 @@ def _default_api_url(environment: Environment) -> str:
     if environment == Environment.STAGING:
         return "https://staging-api.cybercash.space"
     if environment == Environment.PRODUCTION:
-        return "https://www.cybercash.space"
-    # A released mobile app must use the live backend by default. Development
-    # builds can still override this through CYBERCASH_API_URL or app_config.json.
+        return "https://api.cybercash.space"
     if _is_mobile_platform():
-        return "https://www.cybercash.space"
+        return "https://dev-api.cybercash.space"
     return "http://127.0.0.1:8000"
 
 
@@ -105,14 +103,16 @@ def resolve_api_base_url(environment: Environment | None = None) -> str:
     load_runtime_environment()
     env = environment or resolve_environment()
 
-    value = _normalize_url(os.getenv("CYBERCASH_API_URL", ""))
-    if value:
-        return value
+    for env_name in ("CYBERCASH_API_URL", "KIVY_API_URL", "BACKEND_URL"):
+        value = _normalize_url(os.getenv(env_name, ""))
+        if value:
+            return value
 
     config = _load_app_config()
-    value = _normalize_url(config.get("api_url", ""))
-    if value:
-        return value
+    for key in ("api_url", "backend_url", "base_url"):
+        value = _normalize_url(config.get(key, ""))
+        if value:
+            return value
 
     return _normalize_url(_default_api_url(env))
 
@@ -125,21 +125,40 @@ def _is_loopback_url(value: str) -> bool:
 
 
 def resolve_api_urls(environment: Environment | None = None) -> list[str]:
-    """Return the single configured API origin.
-
-    Legacy domains can point at old deployments, multiplying request timeouts
-    and splitting authenticated users across backends. Keep all clients on the
-    configured service until an operator changes that URL.
-    """
     load_runtime_environment()
     env = environment or resolve_environment()
-    primary = _normalize_url(resolve_api_base_url(env))
-    if not primary:
-        return []
-    if primary.lower().startswith(("javascript:", "data:", "file:")):
-        return []
-    if _is_loopback_url(primary) and (
-        _is_mobile_platform() or env != Environment.DEVELOPMENT
-    ):
-        return []
-    return [primary]
+    urls: list[str] = []
+    seen: set[str] = set()
+    primary = resolve_api_base_url(env)
+    local_desktop_development = (
+        env == Environment.DEVELOPMENT
+        and not _is_mobile_platform()
+        and _is_loopback_url(primary)
+    )
+
+    def _append(value: str) -> None:
+        normalized = _normalize_url(value)
+        if not normalized:
+            return
+        lowered = normalized.lower()
+        if lowered.startswith(("javascript:", "data:", "file:")):
+            return
+        if _is_loopback_url(normalized) and not local_desktop_development:
+            return
+        if normalized not in seen:
+            seen.add(normalized)
+            urls.append(normalized)
+
+    _append(primary)
+    if local_desktop_development:
+        return urls
+
+    legacy_urls = (
+        "https://cybercash.space",
+        "https://www.cybercash.space",
+        "https://cyber-cash.onrender.com",
+    )
+    for value in legacy_urls:
+        _append(value)
+
+    return urls

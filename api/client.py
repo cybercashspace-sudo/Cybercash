@@ -11,6 +11,7 @@ from core.environment import (
     _is_mobile_platform,
     load_runtime_environment,
     resolve_api_base_url,
+    resolve_api_urls as resolve_environment_api_urls,
     resolve_environment,
 )
 from core.session import session
@@ -23,16 +24,15 @@ try:
 except Exception:
     Retry = None
 
-DEFAULT_CONNECT_TIMEOUT_SECONDS = 3
-DEFAULT_READ_TIMEOUT_SECONDS = int(getattr(app_config, "request_timeout", 10) or 10)
+DEFAULT_CONNECT_TIMEOUT_SECONDS = 4
+DEFAULT_READ_TIMEOUT_SECONDS = int(getattr(app_config, "request_timeout", 15) or 15)
 DEFAULT_TIMEOUT = (DEFAULT_CONNECT_TIMEOUT_SECONDS, DEFAULT_READ_TIMEOUT_SECONDS)
-FAST_TIMEOUT = (1.5, 5)
-SAFE_FAST_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
+FAST_TIMEOUT = (2, 6)
 RETRY_STATUS_CODES = (429, 500, 502, 503, 504)
 FAILOVER_STATUS_CODES = (502, 503, 504)
 PAYSTACK_FAILOVER_STATUS_CODES = (500, 502, 503, 504)
 AUTH_FAILOVER_STATUS_CODES = (401, 403)
-DEFAULT_API_URL = "https://www.cybercash.space"
+DEFAULT_API_URL = "www.cybercash.space"
 
 
 def _normalize_api_url(value: str | None) -> str:
@@ -52,7 +52,7 @@ def _normalize_api_url(value: str | None) -> str:
         _is_mobile_platform() or resolve_environment() != Environment.DEVELOPMENT
     ):
         return ""
-    if host == "cybercash.space":
+    if cleaned.lower().startswith("https://cybercash.space"):
         return "https://www.cybercash.space"
     return cleaned
 
@@ -67,20 +67,18 @@ def _load_app_config() -> dict:
 
 
 def resolve_api_url() -> str:
-    """Resolve the one supported client API origin.
-
-    CYBERCASH_API_URL is an optional operator override. Packaged apps use the
-    checked-in public origin from app_config.json; backend secrets never belong
-    in this client configuration.
-    """
-    value = _normalize_api_url(os.getenv("CYBERCASH_API_URL"))
-    if value:
-        return value
+    for env_name in ("CYBERCASH_API_URL", "KIVY_API_URL", "BACKEND_URL"):
+        value = _normalize_api_url(os.getenv(env_name))
+        if value:
+            return value
 
     config = _load_app_config()
-    value = _normalize_api_url(config.get("api_url"))
-    if value:
-        return value
+    for key in ("api_url", "backend_url", "base_url"):
+        value = _normalize_api_url(config.get(key))
+        if value:
+            return value
+
+    from core.environment import resolve_api_base_url
 
     value = _normalize_api_url(resolve_api_base_url())
     if value:
@@ -90,14 +88,31 @@ def resolve_api_url() -> str:
 
 
 def resolve_api_urls() -> list[str]:
-    """Use only the configured backend for the active app environment.
+    urls: list[str] = []
+    seen: set[str] = set()
+    primary = resolve_api_url()
 
-    Automatic legacy-domain fallback multiplied mobile request timeouts and
-    could route an authenticated user to an old backend with different data.
-    Operators can change the configured URL when migrating the service.
-    """
-    primary = _normalize_api_url(resolve_api_url())
-    return [primary] if primary else []
+    def _append(value: str | None) -> None:
+        normalized = _normalize_api_url(value)
+        if not normalized or normalized in seen:
+            return
+        seen.add(normalized)
+        urls.append(normalized)
+
+    _append(primary)
+    try:
+        primary_host = (urlsplit(primary).hostname or "").lower()
+    except ValueError:
+        primary_host = ""
+    if primary_host in {"localhost", "127.0.0.1", "::1"} and not _is_mobile_platform():
+        return urls
+    for value in (
+        "https://cybercash.space",
+        "https://www.cybercash.space",
+        "https://cyber-cash.onrender.com",
+    ):
+        _append(value)
+    return urls
 
 
 def _is_payment_reference_path(path: str) -> bool:
@@ -129,29 +144,10 @@ class APIClient:
         if base_url is None:
             self.base_urls = resolve_api_urls()
             self.base_url = self.base_urls[0]
-        self.session = self._new_session()
+        self.session = requests.Session()
         self._default_session = self.session
         self._thread_sessions = threading.local()
-
-    def _new_session(self):
-        session_obj = requests.Session()
-        self._install_retries(session_obj)
-        return session_obj
-
-    def _request_session(self):
-        # requests.Session is not guaranteed to be thread-safe. Keep connection
-        # pools per worker thread so a slow request cannot serialize dashboard
-        # refreshes and other independent API calls behind one global lock.
-        if self.session is not self._default_session:
-            # Preserve injected sessions used by tests and supported callers.
-            return self.session
-        if threading.current_thread() is threading.main_thread():
-            return self.session
-        session_obj = getattr(self._thread_sessions, "session", None)
-        if session_obj is None:
-            session_obj = self._new_session()
-            self._thread_sessions.session = session_obj
-        return session_obj
+        self._install_retries(self.session)
 
     def _install_retries(self, session_obj=None) -> None:
         if Retry is None:
@@ -162,17 +158,29 @@ class APIClient:
             connect=1,
             read=0,
             status=1,
-            backoff_factor=0.2,
+            backoff_factor=0.25,
             status_forcelist=RETRY_STATUS_CODES,
-            # Never replay writes: a response timeout cannot tell whether a
-            # financial operation committed on the server.
-            allowed_methods=SAFE_FAST_METHODS,
+            # POST can create money movements, API credentials, or other
+            # one-time resources. Replaying after a server error may duplicate
+            # an operation that committed before its response was lost.
+            allowed_methods=frozenset({"GET", "PUT", "PATCH", "DELETE", "OPTIONS", "HEAD"}),
             raise_on_status=False,
         )
-        adapter = HTTPAdapter(max_retries=retry, pool_connections=4, pool_maxsize=8)
-        target = session_obj or self.session
-        target.mount("https://", adapter)
-        target.mount("http://", adapter)
+        adapter = HTTPAdapter(max_retries=retry)
+        target_session = session_obj or self.session
+        target_session.mount("https://", adapter)
+        target_session.mount("http://", adapter)
+
+    def _request_session(self):
+        """Use a worker-local session so one slow request cannot block other screens."""
+        if self.session is not self._default_session or threading.current_thread() is threading.main_thread():
+            return self.session
+        request_session = getattr(self._thread_sessions, "session", None)
+        if request_session is None:
+            request_session = requests.Session()
+            self._install_retries(request_session)
+            self._thread_sessions.session = request_session
+        return request_session
 
     @staticmethod
     def _safe_json(response):
@@ -183,45 +191,11 @@ class APIClient:
             return {"detail": sanitize_backend_message(text or f"HTTP {response.status_code}")}
 
     @staticmethod
-    def _android_network_connected():
-        """Return Android's active network state, or None when unavailable."""
-        if not _is_mobile_platform():
-            return None
-        try:
-            from jnius import autoclass
-
-            activity = autoclass("org.kivy.android.PythonActivity").mActivity
-            context = autoclass("android.content.Context")
-            manager = activity.getSystemService(context.CONNECTIVITY_SERVICE)
-            info = manager.getActiveNetworkInfo() if manager else None
-            return bool(info and info.isConnected())
-        except Exception:
-            return None
-
-    @staticmethod
     def _timeout_message(exc: Exception) -> str:
-        if isinstance(exc, requests.exceptions.Timeout):
-            return "Slow Network. The request is taking longer than usual. Check your signal and try again."
-
-        if isinstance(exc, requests.exceptions.ConnectionError):
-            if APIClient._android_network_connected() is False:
-                return "No Internet Connection. Connect to Wi-Fi or mobile data and try again."
-
-            message = str(exc).lower()
-            offline_markers = (
-                "network is unreachable",
-                "no route to host",
-                "temporary failure in name resolution",
-                "name or service not known",
-                "failed to resolve",
-                "nodename nor servname provided",
-                "getaddrinfo failed",
-            )
-            if any(marker in message for marker in offline_markers):
-                return "No Internet Connection. Check Wi-Fi or mobile data and try again."
-            return "Poor Connection. We could not reach Cyber Cash. Check your signal and try again."
-
-        return sanitize_backend_message(exc)
+        message = sanitize_backend_message(exc)
+        if isinstance(exc, requests.exceptions.Timeout) or "timed out" in message.lower():
+            return "Backend connection timed out. Please check your internet connection and try again."
+        return message
 
     def _ordered_base_urls(self) -> list[str]:
         urls = []
@@ -272,16 +246,13 @@ class APIClient:
 
         for index, base_url in enumerate(ordered_base_urls):
             try:
-                request_timeout = _coerce_timeout(timeout)
-                if str(method or "").upper() in SAFE_FAST_METHODS and timeout == DEFAULT_TIMEOUT:
-                    request_timeout = FAST_TIMEOUT
                 response = self._request_session().request(
                     method=method.upper(),
                     url=f"{base_url}{path}",
                     json=payload,
                     params=params,
                     headers=request_headers,
-                    timeout=request_timeout,
+                    timeout=_coerce_timeout(timeout),
                 )
                 data = self._safe_json(response)
                 result = {

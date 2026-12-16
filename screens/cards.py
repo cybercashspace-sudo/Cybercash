@@ -1,6 +1,5 @@
 import json
 import threading
-from datetime import datetime
 
 from kivy.clock import Clock
 from kivy.core.clipboard import Clipboard
@@ -34,7 +33,7 @@ KV = """
 #:set SURFACE_SOFT (0.12, 0.14, 0.19, 0.96)
 # Deep green and gold follow the supplied Cyber Cash card artwork without using
 # its printed placeholder PAN or payment-network mark as card data.
-#:set CARD_GREEN (0.015, 0.12, 0.055, 1)
+#:set CARD_BLUE (0.025, 0.20, 0.12, 1)
 #:set GOLD (0.94, 0.79, 0.46, 1)
 #:set GOLD_SOFT (0.92, 0.74, 0.35, 1)
 #:set TEXT_MAIN (0.96, 0.96, 0.98, 1)
@@ -73,12 +72,10 @@ KV = """
 
                 MDCard:
                     size_hint_y: None
-                    height: dp(276 * root.layout_scale)
+                    height: dp(250 * root.layout_scale)
                     radius: [dp(28)]
                     elevation: 0
-                    style: "outlined"
-                    line_color: GOLD_SOFT
-                    md_bg_color: CARD_GREEN
+                    md_bg_color: CARD_BLUE
                     padding: dp(20 * root.layout_scale)
 
                     MDBoxLayout:
@@ -103,45 +100,6 @@ KV = """
                                 bold: True
                                 halign: "right"
                                 font_size: sp(14 * root.text_scale)
-
-                        MDBoxLayout:
-                            size_hint_y: None
-                            height: dp(38 * root.layout_scale)
-
-                            MDCard:
-                                size_hint: None, None
-                                size: dp(52 * root.layout_scale), dp(34 * root.layout_scale)
-                                radius: [dp(7)]
-                                md_bg_color: GOLD_SOFT
-                                elevation: 0
-
-                                MDIcon:
-                                    icon: "credit-card-chip-outline"
-                                    theme_text_color: "Custom"
-                                    text_color: CARD_GREEN
-                                    halign: "center"
-                                    pos_hint: {"center_x": .5, "center_y": .5}
-                                    font_size: sp(25 * root.text_scale)
-
-                            Widget:
-
-                            MDIcon:
-                                icon: "contactless-payment"
-                                theme_text_color: "Custom"
-                                text_color: GOLD
-                                font_size: sp(24 * root.text_scale)
-                                size_hint_x: None
-                                width: dp(34 * root.layout_scale)
-                                pos_hint: {"center_y": .5}
-
-                            MDIcon:
-                                icon: "earth"
-                                theme_text_color: "Custom"
-                                text_color: [0.94, 0.79, 0.46, 0.78]
-                                font_size: sp(34 * root.text_scale)
-                                size_hint_x: None
-                                width: dp(40 * root.layout_scale)
-                                pos_hint: {"center_y": .5}
 
                         MDLabel:
                             text: root.card_number_display
@@ -207,7 +165,7 @@ KV = """
                                 halign: "right"
 
                 MDRaisedButton:
-                    text: "Request Card"
+                    text: "Create In-App Card"
                     opacity: 1 if not root.card_id else 0
                     disabled: bool(root.card_id) or root.card_request_busy
                     size_hint_y: None
@@ -217,7 +175,7 @@ KV = """
                     on_release: root.request_card()
 
                 MDLabel:
-                    text: "External use depends on issuer support."
+                    text: "Use this card for in-app Cyber Cash activity. External purchases require a licensed card issuer."
                     theme_text_color: "Custom"
                     text_color: TEXT_SUB
                     font_size: sp(11 * root.text_scale)
@@ -345,7 +303,7 @@ KV = """
                         spacing: dp(12 * root.layout_scale)
 
                         MDLabel:
-                            text: "Details"
+                            text: "Card Info"
                             theme_text_color: "Custom"
                             text_color: GOLD
                             bold: True
@@ -376,10 +334,30 @@ KV = """
                                     font_size: sp(19 * root.text_scale)
 
                         MDBoxLayout:
-                            orientation: "vertical"
                             size_hint_y: None
-                            height: dp(46 * root.layout_scale)
-                            spacing: dp(3 * root.layout_scale)
+                            height: dp(52 * root.layout_scale)
+
+                            MDBoxLayout:
+                                orientation: "vertical"
+
+                                MDLabel:
+                                    text: "Status"
+                                    theme_text_color: "Custom"
+                                    text_color: TEXT_SUB
+                                    font_size: sp(11 * root.text_scale)
+                                    size_hint_y: None
+                                    height: dp(15)
+
+                                MDLabel:
+                                    text: root.card_status
+                                    theme_text_color: "Custom"
+                                    text_color: SUCCESS if root.card_status == "Active" else WARNING if root.card_status == "Frozen" else TEXT_MAIN
+                                    bold: True
+                                    font_size: sp(19 * root.text_scale)
+
+                        MDBoxLayout:
+                            orientation: "vertical"
+                            adaptive_height: True
 
                             MDLabel:
                                 text: "CVV"
@@ -387,19 +365,22 @@ KV = """
                                 text_color: TEXT_SUB
                                 font_size: sp(11 * root.text_scale)
                                 size_hint_y: None
-                                height: dp(15 * root.layout_scale)
+                                height: dp(15)
 
                             MDLabel:
                                 text: root.cvv
                                 theme_text_color: "Custom"
                                 text_color: TEXT_MAIN
                                 bold: True
-                                font_size: sp(17 * root.text_scale)
+                                font_size: sp(19 * root.text_scale)
+
+                            MDLabel:
+                                text: "The CVV stays hidden unless the card provider exposes it securely."
+                                theme_text_color: "Custom"
+                                text_color: [1, 1, 1, 0.55]
+                                font_size: sp(10 * root.text_scale)
                                 size_hint_y: None
-                                height: dp(24 * root.layout_scale)
-                                shorten: True
-                                shorten_from: "right"
-                                text_size: (self.width, None)
+                                height: self.texture_size[1] if self.text else 0
 
                 MDCard:
                     radius: [dp(24)]
@@ -444,10 +425,10 @@ KV = """
 
                         AppTextField:
                             id: load_amount
-                            hint_text: "Amount (GHS)"
-                            helper_text: ""
+                            hint_text: "Amount to load"
+                            helper_text: "This amount is loaded from your wallet into the card."
                             helper_text_mode: "on_focus"
-                            mode: "rectangle"
+                            mode: "outlined"
                             input_filter: "float"
                             size_hint_y: None
                             height: dp(72 * root.layout_scale)
@@ -488,25 +469,19 @@ KV = """
 
                         MDBoxLayout:
                             size_hint_y: None
-                            height: dp(48 * root.layout_scale)
-                            spacing: dp(8 * root.layout_scale)
+                            height: dp(24 * root.layout_scale)
 
                             MDLabel:
-                                text: "Transactions"
+                                text: "Recent Transactions"
                                 theme_text_color: "Custom"
                                 text_color: GOLD
                                 bold: True
                                 font_size: sp(18 * root.text_scale)
-                                size_hint_y: None
-                                height: dp(24 * root.layout_scale)
-                                valign: "middle"
 
                             MDIconButton:
                                 icon: "refresh"
                                 theme_text_color: "Custom"
                                 text_color: GOLD
-                                size_hint: None, None
-                                size: dp(44 * root.layout_scale), dp(44 * root.layout_scale)
                                 on_release: root.refresh_data(notify_popup=True)
 
                         MDBoxLayout:
@@ -579,7 +554,10 @@ class VirtualCardScreen(ActionScreen):
         show_confirm_dialog(
             self,
             title="Request Virtual Card",
-            message="The configured card issuance fee will be charged to your wallet. Continue?",
+            message=(
+                "Request a rechargeable virtual card. The configured card issuance fee will be charged "
+                "to your primary wallet. Continue only if you have enough available balance."
+            ),
             confirm_label="Request Card",
             cancel_label="Not Now",
             on_confirm=self._request_card_worker,
@@ -617,7 +595,8 @@ class VirtualCardScreen(ActionScreen):
             self.card_loaded = False
             self._show_popup(
                 "Card Requested",
-                "Card ready. The security code is shown once; open Show Details to save it.",
+                "Your in-app card is ready. Its security code is shown once; open Show Details now and save it securely. "
+                "CyberCash does not store the security code.",
             )
             self.refresh_data(notify_popup=False)
             return
@@ -714,7 +693,7 @@ class VirtualCardScreen(ActionScreen):
             self.card_number_display = self._mask_card_number(self._raw_number)
 
         if self.details_visible:
-            self.cvv = self._raw_cvv if self._raw_cvv else "Not available"
+            self.cvv = self._raw_cvv if self._raw_cvv else "Securely stored"
         else:
             self.cvv = "***"
 
@@ -856,31 +835,6 @@ class VirtualCardScreen(ActionScreen):
         else:
             self._show_popup("Card Updated", "Your card and wallet details are up to date.")
 
-    @staticmethod
-    def _format_transaction_timestamp(value) -> str:
-        raw = str(value or "").strip()
-        if not raw:
-            return ""
-        try:
-            parsed = datetime.fromisoformat(raw.replace("Z", "+00:00"))
-            return parsed.strftime("%d %b · %H:%M")
-        except (TypeError, ValueError):
-            return raw.replace("T", " ")[:16]
-
-    @staticmethod
-    def _friendly_transaction_title(metadata: dict, tx_type: str) -> str:
-        merchant = str(metadata.get("merchant_name") or metadata.get("merchant") or "").strip()
-        if merchant:
-            return " ".join(merchant.split())[:48]
-        labels = {
-            "CARD_LOAD": "Card top-up",
-            "CARD_SPEND": "Card purchase",
-            "CARD_WITHDRAW": "Card withdrawal",
-            "VIRTUAL_CARD_ISSUANCE_FEE": "Card fee",
-        }
-        normalized = str(tx_type or "").strip().upper()
-        return labels.get(normalized, normalized.replace("_", " ").title()[:48] or "Card activity")
-
     def _format_transaction_amount(self, tx_type: str, amount: float, currency: str) -> tuple[str, list[float]]:
         normalized = str(tx_type or "").strip().upper()
         amount = abs(float(amount or 0.0))
@@ -892,51 +846,14 @@ class VirtualCardScreen(ActionScreen):
             return f"+{currency} {amount:,.2f}", [0.54, 0.82, 0.67, 1]
         return f"{currency} {amount:,.2f}", [0.95, 0.95, 0.95, 1]
 
-    @staticmethod
-    def _transaction_display_value(value, fallback: str, limit: int = 64) -> str:
-        text = " ".join(str(value or "").split())
-        return text[:limit] if text else fallback
-
-    def _show_transaction_details(self, item: dict) -> None:
-        metadata = self._parse_metadata(item.get("metadata_json"))
-        tx_type = str(item.get("type") or "").strip()
-        title = self._friendly_transaction_title(metadata, tx_type)
-        amount, _color = self._format_transaction_amount(
-            tx_type,
-            safe_float(item.get("amount")),
-            str(item.get("currency") or self.card_currency or "USD"),
-        )
-        timestamp = self._format_transaction_timestamp(item.get("timestamp")) or "Date unavailable"
-        status = self._transaction_display_value(
-            item.get("status") or metadata.get("status"), "Status unavailable", 32
-        )
-        reference = self._transaction_display_value(
-            item.get("reference") or item.get("ref") or metadata.get("reference"),
-            "Reference unavailable",
-            64,
-        )
-        show_message_dialog(
-            self,
-            title="Transaction details",
-            message=(
-                f"Type: {title}\n"
-                f"Amount: {amount}\n"
-                f"Date: {timestamp}\n"
-                f"Status: {status}\n"
-                f"Reference: {reference}"
-            ),
-            close_label="Close",
-        )
-
     def _render_transactions(self, items):
         container = self.ids.transaction_list
         container.clear_widgets()
 
-        records = [item for item in items if isinstance(item, dict)] if isinstance(items, list) else []
-        if not records:
+        if not items:
             container.add_widget(
                 MDLabel(
-                    text="No transactions yet.",
+                    text="No recent card transactions found.",
                     theme_text_color="Secondary",
                     halign="center",
                     font_size=sp(14 * self.text_scale),
@@ -946,11 +863,15 @@ class VirtualCardScreen(ActionScreen):
             )
             return
 
-        for item in records[:10]:
+        for item in [item for item in items if isinstance(item, dict)][:10]:
             metadata = self._parse_metadata(item.get("metadata_json"))
             tx_type = str(item.get("type") or "").strip()
-            title = self._friendly_transaction_title(metadata, tx_type)
-            subtitle = self._format_transaction_timestamp(item.get("timestamp")) or "Date unavailable"
+            title = str(
+                metadata.get("merchant_name")
+                or metadata.get("merchant")
+                or tx_type.replace("_", " ").title()
+            )
+            subtitle = str(item.get("timestamp") or "").replace("T", " ")
             amount_text, amount_color = self._format_transaction_amount(
                 tx_type,
                 safe_float(item.get("amount")),
@@ -958,72 +879,42 @@ class VirtualCardScreen(ActionScreen):
             )
 
             card = MDCard(
-                size_hint_y=None,
-                height=dp(68 * self.layout_scale),
+                adaptive_height=True,
                 md_bg_color=[1, 1, 1, 0.03],
                 radius=[16],
-                padding=dp(10 * self.layout_scale),
+                padding=dp(16),
                 elevation=0,
             )
-            card.bind(on_release=lambda *_args, record=dict(item): self._show_transaction_details(record))
-            row = MDBoxLayout(
-                orientation="horizontal",
-                spacing=dp(8 * self.layout_scale),
-                size_hint_y=None,
-                height=dp(44 * self.layout_scale),
+            row = MDBoxLayout(orientation="horizontal", spacing=dp(12), adaptive_height=True)
+            left = MDBoxLayout(orientation="vertical", adaptive_height=True, spacing=dp(2))
+            left.add_widget(
+                MDLabel(
+                    text=title,
+                    theme_text_color="Custom",
+                    text_color=[1, 1, 1, 0.92],
+                    bold=True,
+                    font_size=sp(14 * self.text_scale),
+                )
             )
-            left = MDBoxLayout(
-                orientation="vertical",
-                size_hint_x=1,
-                size_hint_y=None,
-                height=dp(40 * self.layout_scale),
-                spacing=dp(2 * self.layout_scale),
+            left.add_widget(
+                MDLabel(
+                    text=subtitle[:19] if subtitle else "Recent activity",
+                    theme_text_color="Custom",
+                    text_color=[1, 1, 1, 0.56],
+                    font_size=sp(11 * self.text_scale),
+                )
             )
-            title_label = MDLabel(
-                text=title,
-                shorten=True,
-                shorten_from="right",
-                theme_text_color="Custom",
-                text_color=[1, 1, 1, 0.92],
-                bold=True,
-                font_size=sp(13 * self.text_scale),
-                size_hint_y=None,
-                height=dp(21 * self.layout_scale),
-                max_lines=1,
-            )
-            title_label.bind(width=lambda label, width: setattr(label, "text_size", (width, None)))
-            left.add_widget(title_label)
-            date_label = MDLabel(
-                text=subtitle,
-                shorten=True,
-                shorten_from="right",
-                theme_text_color="Custom",
-                text_color=[1, 1, 1, 0.56],
-                font_size=sp(10 * self.text_scale),
-                size_hint_y=None,
-                height=dp(16 * self.layout_scale),
-                max_lines=1,
-            )
-            date_label.bind(width=lambda label, width: setattr(label, "text_size", (width, None)))
-            left.add_widget(date_label)
             row.add_widget(left)
-            amount_label = MDLabel(
-                text=amount_text,
-                halign="right",
-                shorten=True,
-                shorten_from="left",
-                bold=True,
-                theme_text_color="Custom",
-                text_color=amount_color,
-                font_size=sp(12 * self.text_scale),
-                size_hint_x=None,
-                width=dp(118 * self.layout_scale),
-                size_hint_y=None,
-                height=dp(24 * self.layout_scale),
-                max_lines=1,
+            row.add_widget(
+                MDLabel(
+                    text=amount_text,
+                    halign="right",
+                    bold=True,
+                    theme_text_color="Custom",
+                    text_color=amount_color,
+                    font_size=sp(14 * self.text_scale),
+                )
             )
-            amount_label.bind(width=lambda label, width: setattr(label, "text_size", (width, None)))
-            row.add_widget(amount_label)
             card.add_widget(row)
             container.add_widget(card)
 
@@ -1035,7 +926,7 @@ class VirtualCardScreen(ActionScreen):
         show_message_dialog(
             self,
             title="Card Security",
-            message="Card details are visible. Hide them when finished.",
+            message="Card details are visible on this screen. Hide them before handing your phone to someone else.",
             close_label="I Understand",
         )
 
@@ -1062,7 +953,7 @@ class VirtualCardScreen(ActionScreen):
             if event is not None:
                 event.cancel()
             self._clipboard_clear_event = Clock.schedule_once(self._clear_copied_card_number, 30)
-            self._show_popup("Copied", "Keep your card number private. Clipboard clears in 30 seconds.")
+            self._show_popup("Card Number Copied", "Your card number was copied. Keep it private and clear your clipboard when finished.")
         else:
             self._show_popup("Card Unavailable", "Load your card details before copying the card number.")
 
@@ -1112,7 +1003,7 @@ class VirtualCardScreen(ActionScreen):
         show_confirm_dialog(
             self,
             title="Replace Virtual Card?",
-            message="Your card number will change. Its balance will stay on the card.",
+            message="Your current card number will be reissued in place. The card balance stays intact and the card stays tied to this account.",
             confirm_label="Replace Card",
             on_confirm=self._perform_replace,
         )
@@ -1126,7 +1017,7 @@ class VirtualCardScreen(ActionScreen):
             self._pending_one_time_cvv = str(_payload.get("cvv") or "") if isinstance(_payload, dict) else ""
             self._show_popup(
                 "Card Replaced",
-                "Card replaced. The security code is shown once; open Show Details to save it.",
+                "Your card was replaced and its security code is shown once. Open Show Details now and save it securely.",
             )
             self.refresh_data()
 

@@ -739,7 +739,7 @@ class WalletScreen(ActionScreen):
     deposit_due_text = StringProperty(
         "Confirmation is automatic. If it delays, tap Check Status and keep your reference."
     )
-    withdraw_fee_preview = StringProperty("Enter an amount from GHS 1.00 to preview the amount delivered and total wallet debit.")
+    withdraw_fee_preview = StringProperty("Enter an amount from GHS 1.00. We will show the fee and total debit.")
     selected_deposit_quick_amount = StringProperty("")
     selected_withdraw_quick_amount = StringProperty("")
     recent_activity_left = StringProperty("No activity\nyet")
@@ -1660,4 +1660,3 @@ class WithdrawScreen(WalletScreen):
 
 
 Builder.load_string(KV)
-

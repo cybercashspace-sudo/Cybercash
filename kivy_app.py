@@ -11,7 +11,7 @@ ensure_runtime_bootstrap(Path(__file__).resolve().parent)
 
 # Performance Tuning for Low-End Devices
 from kivy.config import Config
-Config.set('graphics', 'max_fps', '30')  # Lower idle rendering load and battery use
+Config.set('graphics', 'max_fps', '40')  # Balance between smoothness and battery
 Config.set('graphics', 'multisamples', '0') # Disable anti-aliasing to save GPU cycles
 
 # Android 14+ can emit noisy SDL HID receiver errors while probing gamepads.
@@ -29,15 +29,12 @@ from core.silent_touch import install_silent_touch
 from core.config import config as app_config
 from core.logger import get_logger
 from core.session import session
-from core.session_lifecycle import (
-    background_idle_expired,
-    login_required_after_restart,
-    SESSION_IDLE_TIMEOUT_SECONDS,
-)
 from core.event_bus import EventBus
 from core.navigation import navigate
 from core.popup_manager import show_confirm_dialog, show_message_dialog
 import storage as app_storage
+from core.session_lifecycle import background_idle_expired, login_required_after_restart
+from core.app_updates import installed_app_version, open_external_url
 
 install_silent_touch()
 
@@ -81,7 +78,6 @@ def _install_snackbar_compat() -> None:
 _install_snackbar_compat()
 
 from features.notifications.notification_manager import notification_manager
-from core.device_notifications import show_device_notification
 
 from screens.splash_screen import SplashScreen
 from storage import (
@@ -89,10 +85,6 @@ from storage import (
     clear_token,
     get_privacy_mode,
     save_privacy_mode,
-    get_app_run_marker,
-    save_app_run_marker,
-    get_app_backgrounded_at,
-    save_app_backgrounded_at,
 )
 from theme import CyberTheme
 
@@ -121,8 +113,6 @@ SCREEN_SPECS = {
     "agent": ("screens.agent", "AgentScreen"),
     "agent_afa_registration": ("features.agent.agent_service_forms", "AgentAfaRegistrationScreen"),
     "agent_results_checker": ("features.agent.agent_service_forms", "AgentResultsCheckerScreen"),
-    "agent_cash_withdrawal": ("features.agent.agent_service_forms", "AgentCashWithdrawalScreen"),
-    "agent_cash_deposit": ("features.agent.agent_service_forms", "AgentCashDepositScreen"),
     "airtime_2_cash": ("screens.airtime_cash", "AirtimeCashScreen"),
     "loans": ("screens.loans", "LoanScreen"),
     "investments": ("screens.investments", "InvestmentScreen"),
@@ -255,9 +245,8 @@ class CyberCashApp(MDApp):
             pass
 
     def on_start(self) -> None:
-        # Skip the splash wait when a prior session must reauthenticate.
-        delay = 0.0 if getattr(self, "_startup_fast_login", False) else None
-        self.request_startup_route(delay=delay)
+        # Kick off startup routing only after the first frame has been scheduled.
+        self.request_startup_route()
 
     def request_startup_route(self, delay: float | None = None) -> None:
         if self._startup_complete:
@@ -475,64 +464,32 @@ class CyberCashApp(MDApp):
             logging.exception("Failed to apply Android Privacy Mode flags")
 
     def on_pause(self):
-        # Stop periodic network work while the UI is hidden and persist the
-        # background timestamp so a process restart can enforce the same timeout.
-        self.stop_background_services()
-        if str(getattr(self, "access_token", "") or "").strip():
-            save_app_backgrounded_at(time.time())
+        app_storage.save_app_backgrounded_at(time.time())
         return True
 
     def on_resume(self):
-        paused_at = get_app_backgrounded_at()
-        save_app_backgrounded_at(None)
-        if (
-            str(getattr(self, "access_token", "") or "").strip()
-            and background_idle_expired(paused_at, now=time.time())
-        ):
+        paused_at = app_storage.get_app_backgrounded_at()
+        app_storage.save_app_backgrounded_at(None)
+        if str(getattr(self, "access_token", "") or "").strip() and background_idle_expired(paused_at):
             self._expire_background_session()
-            return
-        if str(getattr(self, "access_token", "") or "").strip():
-            self.start_background_services()
-
-    def on_stop(self):
-        # Process exit ends an authenticated session. OTP verification has no
-        # access token and remains unaffected while the app is open or paused.
-        had_authenticated_session = bool(str(getattr(self, "access_token", "") or "").strip())
-        if had_authenticated_session:
-            self.reset_session_state(clear_wallet_state=False)
-            app_storage.save_force_login_next_start(True)
-        else:
-            self.stop_background_services()
-            app_storage.save_force_login_next_start(False)
-        save_app_backgrounded_at(None)
-        # Keep a marker for authenticated exits so the next launch routes
-        # directly to login; clear it for exits from unauthenticated screens.
-        save_app_run_marker(had_authenticated_session)
-
-    def _show_session_ended_notice(self, *_args) -> None:
-        if self.access_token:
-            return
-        sm = getattr(self, "root", None)
-        if sm is None or not self.ensure_screen("login"):
-            return
-        try:
-            owner = sm.get_screen("login")
-            show_message_dialog(
-                owner,
-                title="Session ended",
-                message="Your previous session ended for your security. Sign in again to load your latest account information.",
-                close_label="Continue",
-            )
-        except Exception:
-            logger.debug("Could not show session-ended notice", exc_info=True)
 
     def _expire_background_session(self) -> None:
-        if not str(getattr(self, "access_token", "") or "").strip():
-            return
-        logger.info("Signing out after %s seconds in the background", SESSION_IDLE_TIMEOUT_SECONDS)
         self.reset_session_state(clear_wallet_state=False)
-        self.go_to_screen("login", fallback="login", transition_style="fade")
-        Clock.schedule_once(self._show_session_ended_notice, 0.1)
+        self.go_to_screen("login")
+        current = getattr(getattr(self, "root", None), "current_screen", None)
+        if current is not None:
+            show_message_dialog(
+                current,
+                title="Session ended",
+                message="You were signed out after being away for 5 minutes. Sign in to continue.",
+                close_label="Sign in",
+            )
+
+    def on_stop(self) -> None:
+        if str(getattr(self, "access_token", "") or "").strip():
+            app_storage.save_force_login_next_start(True)
+            self.reset_session_state(clear_wallet_state=False)
+        app_storage.save_app_run_marker(False)
 
     def reset_session_state(self, *, clear_wallet_state: bool = False) -> None:
         self.stop_background_services()
@@ -548,7 +505,6 @@ class CyberCashApp(MDApp):
             session.clear_auth()
         except Exception:
             clear_token()
-        save_app_backgrounded_at(None)
         try:
             notification_manager.clear()
         except Exception:
@@ -590,20 +546,7 @@ class CyberCashApp(MDApp):
         return bool(getattr(self, "is_admin", False)) or role in {"admin", "super_admin"}
 
     def consume_admin_dashboard_entry(self) -> bool:
-        """Authorize Admin Dashboard entry only for admins coming from Home.
-
-        The ScreenManager can dispatch on_pre_enter just after a short transition.
-        In that window the one-shot flag may already have been consumed or cleared,
-        so also validate the recorded navigation source. This keeps the dashboard
-        reachable from Home without weakening the admin role check.
-        """
-        manager = getattr(self, "root", None)
-        current = str(getattr(manager, "current", "") or "").strip() if manager else ""
-        previous = str(getattr(manager, "previous_screen", "") or "").strip() if manager else ""
-        history = list(getattr(manager, "_cybercash_screen_history", []) or []) if manager else []
-        came_from_home = previous == "home" or bool(history and str(history[-1] or "").strip() == "home")
         authorized = bool(getattr(self, "_admin_dashboard_entry_authorized", False))
-        authorized = authorized or (current == "admin_dashboard" and came_from_home)
         self._admin_dashboard_entry_authorized = False
         return authorized and self._is_admin_account()
 
@@ -629,9 +572,6 @@ class CyberCashApp(MDApp):
 
         if self.access_token:
             self.start_background_services()
-        elif getattr(self, "_auto_logout_notice_pending", False):
-            self._auto_logout_notice_pending = False
-            Clock.schedule_once(self._show_session_ended_notice, 0.1)
         return True
 
     def _ensure_background_runtime(self) -> None:
@@ -649,10 +589,10 @@ class CyberCashApp(MDApp):
             self.notification_controller = NotificationController()
         if not hasattr(self, "_notification_seen_ids"):
             try:
-                cached_notifications = self.notification_controller.load_cached_notifications()
+                cached = self.notification_controller.load_cached_notifications()
             except Exception:
-                cached_notifications = []
-            self._notification_seen_ids = self._notification_ids(cached_notifications)
+                cached = []
+            self._notification_seen_ids = self._notification_ids(cached)
             self._notification_baseline_ready = bool(self._notification_seen_ids)
 
     @staticmethod
@@ -664,35 +604,24 @@ class CyberCashApp(MDApp):
         }
 
     def _deliver_notification_reminder(self, item: dict) -> None:
-        sm = getattr(self, "root", None)
-        current = getattr(sm, "current_screen", None) if sm is not None else None
-        if current is None:
-            return
-        screen_name = str(getattr(current, "name", "") or "")
-        if screen_name == "notifications":
+        screen_manager = getattr(self, "root", None)
+        screen = getattr(screen_manager, "current_screen", None) if screen_manager is not None else None
+        if screen is None or str(getattr(screen, "name", "")) == "notifications":
             return
         title = str(item.get("title") or "Account update").strip()[:120]
         message = str(item.get("message") or "You have a new account update.").strip()[:700]
         def open_notifications():
-            self.go_to_screen("notifications", fallback=screen_name or "home", transition_style="fade")
-        if screen_name in {"home", "agent_dashboard"}:
-            show_message_dialog(
-                current,
-                title="CYBER CASH",
-                message=f"{title}\n\n{message}",
-                close_label="View notifications",
-                on_close=open_notifications,
-            )
+            self.go_to_screen("notifications", fallback=str(getattr(screen, "name", "") or "home"), transition_style="fade")
+        if str(getattr(screen, "name", "")) in {"home", "agent_dashboard"}:
+            show_message_dialog(screen, title="CYBER CASH", message=f"{title}\n\n{message}", close_label="View notifications", on_close=open_notifications)
             return
-        if show_device_notification(str(item.get("id") or title), title=title, message="You have a new account update. Open CYBER CASH to view it."):
-            return
-        show_message_dialog(
-            current,
-            title="CYBER CASH",
-            message=f"{title}\n\n{message}",
-            close_label="View notifications",
-            on_close=open_notifications,
-        )
+        try:
+            from core.device_notifications import show_device_notification
+            if show_device_notification(str(item.get("id") or title), title=title, message="You have a new account update. Open CYBER CASH to view it."):
+                return
+        except Exception:
+            pass
+        show_message_dialog(screen, title="CYBER CASH", message=f"{title}\n\n{message}", close_label="View notifications", on_close=open_notifications)
 
     def _bind_global_event_handlers(self) -> None:
         if getattr(self, "_global_event_handlers_bound", False):
@@ -787,9 +716,10 @@ class CyberCashApp(MDApp):
         self._ensure_background_runtime()
         if not str(getattr(self, "access_token", "") or "").strip():
             return
-        self._schedule_background_service("connectivity", self._probe_connectivity_worker, interval=120.0, initial_delay=8.0)
-        self._schedule_background_service("notifications", self._sync_notifications_worker, interval=60.0, initial_delay=5.0)
+        self._schedule_background_service("connectivity", self._probe_connectivity_worker, interval=45.0, initial_delay=5.0)
+        self._schedule_background_service("notifications", self._sync_notifications_worker, interval=60.0, initial_delay=10.0)
         self._schedule_background_service("session", self._refresh_session_worker, interval=300.0, initial_delay=20.0)
+        self._schedule_background_service("app_updates", self._check_app_update_worker, interval=21600.0, initial_delay=15.0)
 
     def _apply_connectivity_state(self, online: bool, error: str = "") -> None:
         self._ensure_background_runtime()
@@ -821,8 +751,18 @@ class CyberCashApp(MDApp):
 
     def _sync_notifications_worker(self) -> None:
         self._ensure_background_runtime()
-        if not str(getattr(self, "access_token", "") or "").strip():
+        token = str(getattr(self, "access_token", "") or "").strip()
+        if not token:
             return
+        try:
+            from core.push_registration import register_push_token
+            register_push_token(lambda path, payload: api_client.request(
+                "POST", path, payload=payload,
+                headers={"Authorization": f"Bearer {token}"},
+                timeout=FAST_TIMEOUT, failover=False,
+            ))
+        except Exception:
+            pass
         try:
             items = self.notification_controller.load_notifications()
         except Exception as exc:
@@ -837,13 +777,13 @@ class CyberCashApp(MDApp):
         items = [item for item in (rows or []) if isinstance(item, dict)]
         current_ids = self._notification_ids(items)
         seen_ids = getattr(self, "_notification_seen_ids", set())
-        is_baseline_ready = bool(getattr(self, "_notification_baseline_ready", False))
+        baseline_ready = bool(getattr(self, "_notification_baseline_ready", False))
         new_unread = [
             item for item in items
             if not bool(item.get("is_read", False))
             and str(item.get("id") or item.get("notification_id") or "").strip()
             and str(item.get("id") or item.get("notification_id") or "").strip() not in seen_ids
-        ] if is_baseline_ready else []
+        ] if baseline_ready else []
         self._notification_seen_ids = current_ids
         self._notification_baseline_ready = True
         self.notification_manager.update(items)
@@ -857,6 +797,44 @@ class CyberCashApp(MDApp):
             pass
         if new_unread:
             self._deliver_notification_reminder(new_unread[0])
+
+    def _check_app_update_worker(self) -> None:
+        try:
+            version, build_number = installed_app_version()
+            result = api_client.request(
+                "GET",
+                "/app-updates/latest",
+                params={"version": version, "build_number": build_number},
+                timeout=FAST_TIMEOUT,
+                failover=False,
+            )
+            payload = result.get("data", {}) if isinstance(result, dict) else {}
+            status_code = int(result.get("status_code", 0) or 0) if isinstance(result, dict) else 0
+            if status_code < 400 and isinstance(payload, dict) and payload.get("available"):
+                Clock.schedule_once(lambda _dt, release=dict(payload): self._show_app_update(release))
+        except Exception:
+            logger.debug("App update check unavailable", exc_info=True)
+
+    def _show_app_update(self, release: dict) -> None:
+        version = str(release.get("version") or "").strip()
+        apk_url = str(release.get("apk_url") or "").strip()
+        if not version or not apk_url or getattr(self, "_update_prompted_version", "") == version:
+            return
+        screen_manager = getattr(self, "root", None)
+        screen = getattr(screen_manager, "current_screen", None) if screen_manager is not None else None
+        if screen is None or str(getattr(screen, "name", "")) == "splash":
+            Clock.schedule_once(lambda _dt, data=dict(release): self._show_app_update(data), 2.0)
+            return
+        self._update_prompted_version = version
+        notes = str(release.get("release_notes") or "").strip()
+        message = f"Version {version} is ready to download.\n\n{notes}" if notes else f"Version {version} is ready to download."
+        show_message_dialog(
+            screen,
+            title="CYBER CASH update available",
+            message=message,
+            close_label="Download update",
+            on_close=lambda: open_external_url(apk_url),
+        )
 
     def _refresh_session_worker(self) -> None:
         token = str(getattr(self, "access_token", "") or "").strip()
@@ -922,24 +900,16 @@ class CyberCashApp(MDApp):
         self.dashboard_controller = HomeController()
         self.notification_manager = notification_manager
         self.pending_momo = ""
-        # Persisted auth is not restored after an unclean process exit (for
-        # example, a force close). Remember Me stores only the account hint, so
-        # the user can sign in again without retaining their PIN.
-        previous_run_marker = get_app_run_marker()
-        backgrounded_at = get_app_backgrounded_at()
-        forced_login = app_storage.get_force_login_next_start()
-        startup_requires_login = bool(forced_login) or login_required_after_restart(
-            previous_run_marker,
-            backgrounded_at,
-            now=time.time(),
+        previous_run_marker = app_storage.get_app_run_marker()
+        backgrounded_at = app_storage.get_app_backgrounded_at()
+        startup_requires_login = bool(app_storage.get_force_login_next_start()) or login_required_after_restart(
+            previous_run_marker, backgrounded_at, now=time.time()
         )
-        self._startup_fast_login = startup_requires_login
-        self._auto_logout_notice_pending = bool(startup_requires_login and get_token())
         if startup_requires_login:
             self.session_manager.clear_auth()
         app_storage.save_force_login_next_start(False)
-        save_app_run_marker(True)
-        save_app_backgrounded_at(None)
+        app_storage.save_app_backgrounded_at(None)
+        app_storage.save_app_run_marker(True)
         snapshot = self.session_manager.restore()
         self.access_token = snapshot.access_token
         self.wallet_entry_action = ""

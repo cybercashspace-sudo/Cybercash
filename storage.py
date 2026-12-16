@@ -2,7 +2,6 @@ import os
 import base64
 import json
 import hashlib
-import math
 import time
 from kivy.app import App
 
@@ -102,53 +101,6 @@ def _write_secure_data(data: dict):
     except Exception:
         pass
 
-
-
-def save_wallet_balance_cache(account_key: str, balance: float, saved_at: float | None = None) -> None:
-    """Persist one encrypted, account-scoped display hint; never store auth credentials here."""
-    if Fernet is None:
-        return
-    try:
-        key = str(account_key or "").strip().lower()
-        amount = float(balance)
-        timestamp = float(saved_at if saved_at is not None else time.time())
-        if len(key) != 64 or not all(ch in "0123456789abcdef" for ch in key):
-            return
-        if not math.isfinite(amount) or amount < 0 or not math.isfinite(timestamp):
-            return
-        data = _read_secure_data()
-        data["wallet_balance_cache"] = {
-            "account_key": key,
-            "balance_cents": int(round(amount * 100)),
-            "saved_at": timestamp,
-        }
-        _write_secure_data(data)
-    except Exception:
-        return
-
-
-def get_wallet_balance_cache(account_key: str, max_age_seconds: float = 86400.0) -> dict | None:
-    """Return a recent cache only for the currently authenticated account."""
-    if Fernet is None:
-        return None
-    try:
-        key = str(account_key or "").strip().lower()
-        if len(key) != 64 or not all(ch in "0123456789abcdef" for ch in key):
-            return None
-        data = _read_secure_data()
-        cached = data.get("wallet_balance_cache")
-        if not isinstance(cached, dict) or cached.get("account_key") != key:
-            return None
-        saved_at = float(cached.get("saved_at", 0) or 0)
-        age = time.time() - saved_at
-        if age < 0 or age > max(0.0, float(max_age_seconds)):
-            return None
-        cents = int(cached.get("balance_cents"))
-        if cents < 0:
-            return None
-        return {"balance": cents / 100.0, "saved_at": saved_at}
-    except Exception:
-        return None
 
 def save_token(token: str):
     try:
@@ -296,6 +248,31 @@ def get_privacy_mode() -> bool:
     return bool(data.get("privacy_mode", True))
 
 
+def save_last_app_update_notice(release_key: str) -> None:
+    """Persist update reminder timing in the encrypted local session store."""
+    try:
+        data = _read_secure_data()
+        data["last_app_update_notice"] = str(release_key or "").strip()[:80]
+        data["last_app_update_notice_at"] = time.time()
+        _write_secure_data(data)
+    except Exception:
+        pass
+
+
+def get_last_app_update_notice() -> str:
+    try:
+        data = _read_secure_data()
+        key = str(data.get("last_app_update_notice", "") or "").strip()
+        shown_at = float(data.get("last_app_update_notice_at", 0) or 0)
+        # If the user chooses Later, remind them again the next day while this
+        # release is still current. A newer release is shown immediately.
+        if time.time() - shown_at >= 24 * 60 * 60:
+            return ""
+        return key
+    except Exception:
+        return ""
+
+
 def save_loan_terms_acceptance(user_key: str, version: str) -> None:
     """Persist a versioned loan terms acceptance without storing account identifiers."""
     normalized_user = str(user_key or "").strip().lower()
@@ -336,61 +313,6 @@ def get_loan_terms_acceptance(user_key: str) -> str:
         return ""
 
 
-def save_force_login_next_start(required: bool) -> None:
-    """Persist a one-shot request to open the login screen on next launch."""
-    try:
-        data = _read_secure_data()
-        data["force_login_next_start"] = bool(required)
-        _write_secure_data(data)
-    except Exception:
-        return
-
-
-def get_force_login_next_start() -> bool:
-    try:
-        return bool(_read_secure_data().get("force_login_next_start", False))
-    except Exception:
-        return False
-
-
-def save_app_run_marker(is_running: bool) -> None:
-    """Persist whether a process is active so an unclean restart requires login."""
-    try:
-        data = _read_secure_data()
-        data["app_run_marker"] = bool(is_running)
-        _write_secure_data(data)
-    except Exception:
-        return
-
-
-def get_app_run_marker() -> bool:
-    try:
-        return bool(_read_secure_data().get("app_run_marker", False))
-    except Exception:
-        return False
-
-
-def save_app_backgrounded_at(timestamp) -> None:
-    """Persist the time the authenticated app entered the background."""
-    try:
-        data = _read_secure_data()
-        if timestamp in {None, ""}:
-            data.pop("app_backgrounded_at", None)
-        else:
-            data["app_backgrounded_at"] = float(timestamp)
-        _write_secure_data(data)
-    except Exception:
-        return
-
-
-def get_app_backgrounded_at():
-    try:
-        value = _read_secure_data().get("app_backgrounded_at")
-        return float(value) if value not in {None, ""} else None
-    except Exception:
-        return None
-
-
 def _decode_jwt_payload(token: str) -> dict:
     try:
         payload_part = str(token or "").split(".")[1]
@@ -424,3 +346,55 @@ def get_token() -> str:
     except Exception:
         return ""
     return ""
+
+
+def save_app_run_marker(value: bool) -> None:
+    try:
+        data = _read_secure_data()
+        data["app_run_marker"] = bool(value)
+        _write_secure_data(data)
+    except Exception:
+        return
+
+
+def get_app_run_marker() -> bool:
+    try:
+        return bool(_read_secure_data().get("app_run_marker", False))
+    except Exception:
+        return False
+
+
+def save_app_backgrounded_at(value) -> None:
+    try:
+        data = _read_secure_data()
+        if value in {None, ""}:
+            data.pop("app_backgrounded_at", None)
+        else:
+            data["app_backgrounded_at"] = float(value)
+        _write_secure_data(data)
+    except Exception:
+        return
+
+
+def get_app_backgrounded_at():
+    try:
+        value = _read_secure_data().get("app_backgrounded_at")
+        return None if value in {None, ""} else float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
+def save_force_login_next_start(value: bool) -> None:
+    try:
+        data = _read_secure_data()
+        data["force_login_next_start"] = bool(value)
+        _write_secure_data(data)
+    except Exception:
+        return
+
+
+def get_force_login_next_start() -> bool:
+    try:
+        return bool(_read_secure_data().get("force_login_next_start", False))
+    except Exception:
+        return False

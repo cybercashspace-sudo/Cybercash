@@ -1,15 +1,12 @@
 from __future__ import annotations
 
-import hashlib
-import math
-import threading
+from concurrent.futures import ThreadPoolExecutor
 
 from kivy.clock import Clock
 from kivy.properties import ColorProperty, StringProperty
 from kivymd.app import MDApp
 
 from api.client import api_client
-from core.event_bus import AppEvents
 from core.navigation import navigate
 from core.popup_manager import show_message_dialog
 from core.message_sanitizer import extract_backend_message
@@ -19,6 +16,12 @@ from storage import get_token, token_is_expired
 
 
 AUTH_FAILURE_DETAIL = "Session expired. Please sign in again to continue."
+_REQUEST_EXECUTOR = ThreadPoolExecutor(max_workers=4, thread_name_prefix="cybercash-api")
+
+
+def submit_background(function, *args, **kwargs):
+    """Submit a network task to the shared bounded worker pool."""
+    return _REQUEST_EXECUTOR.submit(function, *args, **kwargs)
 
 
 class ActionScreen(ResponsiveScreen):
@@ -156,7 +159,6 @@ class ActionScreen(ResponsiveScreen):
         if isinstance(extra_headers, dict):
             headers.update({str(key): str(value) for key, value in extra_headers.items() if key and value is not None})
 
-        request_token = str(headers.get("Authorization", "") or "").removeprefix("Bearer ").strip()
         self._begin_request_activity()
         try:
             result = api_client.request(
@@ -181,91 +183,24 @@ class ActionScreen(ResponsiveScreen):
             if isinstance(payload, dict):
                 payload["_auth_warning"] = True
             return False, payload
+        return bool(result.get("ok")), payload
 
-        succeeded = bool(result.get("ok"))
-        if succeeded and str(method or "").upper() in {"POST", "PUT", "PATCH"}:
-            balance = self._confirmed_wallet_balance(payload, method=method, path=path)
-            if balance is not None and request_token:
-                Clock.schedule_once(
-                    lambda _dt, value=balance, token=request_token: self._publish_wallet_balance_reflection(value, token),
-                    0,
-                )
-        return succeeded, payload
-
-    def _request_async(
-        self,
-        method: str,
-        path: str,
-        *,
-        on_complete,
-        callback_args: tuple = (),
-        **request_kwargs,
-    ) -> bool:
-        """Run network I/O off the Kivy thread and return results on the UI thread."""
-        if not callable(on_complete):
-            raise TypeError("on_complete must be callable")
-
-        def _worker():
+    def _request_async(self, method: str, path: str, *, callback, payload=None, params=None, **kwargs):
+        """Run a backend request off the UI thread and deliver its result on Kivy's clock."""
+        def worker():
             try:
-                result = self._request(method, path, **request_kwargs)
-                if not isinstance(result, tuple) or len(result) != 2:
-                    result = (False, {"detail": "The server returned an invalid response. Please try again."})
-            except Exception:
-                result = (False, {"detail": "Connection issue. Check your internet and try again."})
-
-            try:
-                Clock.schedule_once(
-                    lambda _dt, response=result, args=callback_args: on_complete(*response, *args),
-                    0,
+                ok, response_payload = self._request(
+                    method, path, payload=payload, params=params, **kwargs
                 )
             except Exception:
-                return
+                ok, response_payload = False, {
+                    "detail": "The request could not be completed. Please try again."
+                }
+            Clock.schedule_once(
+                lambda _dt: callback(ok, response_payload), 0
+            )
 
-        try:
-            threading.Thread(target=_worker, name="cybercash-api-request", daemon=True).start()
-            return True
-        except Exception:
-            return False
-
-    @staticmethod
-    def _confirmed_wallet_balance(payload: object, *, method: str = "", path: str = "") -> float | None:
-        if not isinstance(payload, dict):
-            return None
-        raw = payload.get("wallet_balance")
-        if raw is None or raw == "":
-            normalized_path = str(path or "").split("?", 1)[0].rstrip("/")
-            is_wallet_transfer = str(method or "").upper() == "POST" and normalized_path.endswith("/wallet/transfer")
-            if is_wallet_transfer:
-                raw = payload.get("balance")
-        if raw is None or raw == "":
-            return None
-        try:
-            value = float(raw)
-        except (TypeError, ValueError, OverflowError):
-            return None
-        return value if math.isfinite(value) else None
-
-    @staticmethod
-    def _publish_wallet_balance_reflection(balance: float, request_token: str) -> None:
-        app = MDApp.get_running_app()
-        current_token = str(getattr(app, "access_token", "") or "").strip() if app else ""
-        if app is None or not request_token or current_token != request_token:
-            return
-
-        event_payload = {
-            "balance": float(balance),
-            "session_fingerprint": hashlib.sha256(request_token.encode("utf-8")).hexdigest(),
-            "confirmed": True,
-        }
-        app_state = getattr(app, "app_state", None)
-        if app_state is not None and hasattr(app_state, "set_wallet"):
-            wallet = dict(getattr(app_state, "wallet", {}) or {})
-            wallet["balance"] = float(balance)
-            app_state.set_wallet(wallet)
-
-        event_bus = getattr(app, "event_bus", None)
-        if event_bus is not None and hasattr(event_bus, "publish"):
-            event_bus.publish(AppEvents.WALLET_UPDATED, event_payload)
+        return submit_background(worker)
 
     def go_back(self) -> bool:
         return super().go_back()

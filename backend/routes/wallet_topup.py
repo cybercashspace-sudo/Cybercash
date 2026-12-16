@@ -502,4 +502,3 @@ async def wallet_topup_callback_alias(
     db: AsyncSession = Depends(get_db),
 ):
     return await wallet_topup_callback(reference=reference, db=db)
-

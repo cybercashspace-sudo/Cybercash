@@ -1,19 +1,19 @@
-from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Request, UploadFile, status
+﻿from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Request, UploadFile, status
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 from sqlalchemy.orm import selectinload
 from typing import List
 from datetime import date
+import html
 
 from backend.database import get_db
-from backend.models import User, Agent, Wallet, Transaction, Payment, AgentProfile # Import Payment model
+from backend.models import User, Agent, Wallet, Transaction, Payment, AgentProfile, DataBundleEmailOutbox # Import Payment model
 from backend.schemas.agent import AgentCreate, AgentUpdate, AgentResponse, AgentAirtimeSaleRequest, AgentDataBundleSaleRequest, AgentRegistrationRequest, AgentRegistrationResponse # Corrected import
-from backend.schemas.transaction import TransactionCreate, TransactionResponse # Corrected import
+from backend.schemas.transaction import TransactionCreate # Corrected import
 from backend.dependencies.auth import get_current_user
 from backend.core.transaction_types import TransactionType
 from backend.core.config import settings # Import settings
 from backend.services.ledger_service import LedgerService, get_ledger_service # Import LedgerService
-from backend.services.idata_service import IDataApiError
 from backend.services.momo import MomoService # Import MomoService
 from backend.services.paystack_service import PaystackService, get_paystack_service # Import PaystackService
 from backend.services.agent_service import AgentService, get_agent_service # Import AgentService
@@ -24,8 +24,7 @@ from backend.services.kyc_storage import (
     encrypt_image,
     normalize_image,
 )
-from backend.services.agent_kyc_email_outbox import schedule_agent_kyc_email_delivery
-from backend.models import AgentKycEmailOutbox
+from backend.core.mailer import send_email
 from backend.services.commission_service import record_commission
 from backend.services.manual_airtime import create_manual_airtime_order, schedule_manual_airtime_email
 from backend.services.paystack_fulfillment import (
@@ -49,6 +48,8 @@ router = APIRouter(
     prefix="/agents",
     tags=["Agents"]
 )
+
+KYC_REVIEW_EMAIL = "Cybercashspace360@gmail.com"
 
 momo_service = MomoService() # Initialize MomoService
 
@@ -455,44 +456,99 @@ async def agent_deposit_cash(
         ),
     )
 
-
-@router.post("/me/sell-airtime", response_model=TransactionResponse, status_code=status.HTTP_201_CREATED)
+@router.post("/me/sell-airtime", response_model=AgentResponse)
 async def agent_sell_airtime(
     airtime_request: AgentAirtimeSaleRequest,
     idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
+    ledger_service: LedgerService = Depends(get_ledger_service)
 ):
-    amount = Decimal(str(airtime_request.amount)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
-    if amount <= 0:
-        raise HTTPException(status_code=400, detail="Enter a valid airtime amount.")
-    phone = normalize_ghana_number(airtime_request.phone_number)
-    if not phone or len(phone) != 10 or not phone.isdigit():
-        raise HTTPException(status_code=400, detail="Enter a valid 10-digit phone number.")
-    network = str(airtime_request.network_provider or "").strip().upper()
-    if not network or network == "UNKNOWN":
-        network = detect_network(phone)
-    if network == "VODAFONE":
-        network = "TELECEL"
-    if network not in {"MTN", "TELECEL", "AIRTELTIGO"}:
-        raise HTTPException(status_code=400, detail="Choose MTN, Telecel, or AirtelTigo.")
-    key = str(idempotency_key or uuid.uuid4().hex).strip()
-    if len(key) > 200:
-        raise HTTPException(status_code=400, detail="Invalid order request key.")
-    import hashlib
-    stable_key = hashlib.sha256(f"agent-airtime:{current_user.id}:{key}".encode("utf-8")).hexdigest()
-    try:
-        from backend.routes.airtime import _airtime_transaction_response, _submit_idata_airtime
-        tx = await _submit_idata_airtime(
-            db, current_user, network=network, phone=phone,
-            amount=amount, idempotency_key=stable_key, agent_sale=True,
-        )
-        return _airtime_transaction_response(tx)
-    except IDataApiError as exc:
-        raise HTTPException(status_code=503, detail=str(exc)) from exc
-    finally:
-        await db.close()
+    if airtime_request.amount <= 0:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Airtime amount must be positive.")
 
+    result = await db.execute(select(Agent).filter(Agent.user_id == current_user.id).with_for_update())
+    agent = result.scalars().first()
+    if not agent:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Agent profile not found for current user.")
+    if str(agent.status or "").strip().lower() != "active":
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Agent services are available after identity approval.")
+
+    result = await db.execute(select(Wallet).filter(Wallet.user_id == current_user.id).with_for_update())
+    user_wallet = result.scalars().first()
+    if not user_wallet:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Wallet not found for current user.")
+
+    phone_number = normalize_ghana_number(airtime_request.phone_number)
+    if not phone_number or len(phone_number) != 10 or not phone_number.isdigit():
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Enter a valid 10-digit phone number.")
+
+    network_provider = (airtime_request.network_provider or "").strip()
+    if not network_provider or network_provider.upper() == "UNKNOWN":
+        network_provider = detect_network(phone_number)
+    network_provider = network_provider.upper()
+    if network_provider == "TELECEL":
+        network_provider = "VODAFONE"
+    if network_provider not in {"MTN", "VODAFONE", "AIRTELTIGO"}:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Choose MTN, Telecel, or AirtelTigo.")
+
+    sale_amount = Decimal(str(airtime_request.amount)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    funding_source = "agent_float" if Decimal(str(agent.float_balance or 0)) >= sale_amount else "wallet"
+    if funding_source == "wallet" and Decimal(str(user_wallet.balance or 0)) < sale_amount:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Insufficient balance. Top up agent float or wallet to continue.",
+        )
+    try:
+        db_transaction, outbox_id = await create_manual_airtime_order(
+            db,
+            user=current_user,
+            wallet=user_wallet,
+            agent=agent,
+            amount=sale_amount,
+            phone=phone_number,
+            network=network_provider,
+            idempotency_key=idempotency_key,
+            transaction_type=TransactionType.AIRTIME,
+            funding_source=funding_source,
+        )
+        payment_ref = f"AG_AIR_{db_transaction.id}"
+        existing_payment = (await db.execute(
+            select(Payment).where(Payment.our_transaction_id == payment_ref)
+        )).scalars().first()
+        if existing_payment is None:
+            db.add(Payment(
+                user_id=current_user.id,
+                agent_id=agent.id,
+                processor="manual",
+                type="agent_airtime_sale",
+                amount=sale_amount,
+                currency=airtime_request.currency,
+                status="pending",
+                our_transaction_id=payment_ref,
+                metadata_json=json.dumps({
+                    "phone_number": phone_number,
+                    "network_provider": network_provider,
+                    "funding_source": funding_source,
+                    "fulfillment": "manual",
+                }),
+            ))
+            await db.flush()
+        await db.commit()
+        schedule_manual_airtime_email(outbox_id)
+    except Exception as exc:
+        await db.rollback()
+        if isinstance(exc, HTTPException):
+            raise
+        if isinstance(exc, ValueError):
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="We could not submit the airtime order. Please try again.",
+        ) from exc
+
+    result = await db.execute(select(Agent).options(selectinload(Agent.user)).filter(Agent.id == agent.id))
+    return result.scalars().first()
 
 @router.post("/me/sell-data-bundle", response_model=AgentResponse)
 async def agent_sell_data_bundle(
@@ -525,9 +581,7 @@ async def agent_sell_data_bundle(
         network_provider = detect_network(phone_number)
     network_provider = network_provider.upper()
 
-    commission_rate = Decimal(str(agent.commission_rate or 0))
     sale_amount = Decimal(str(data_bundle_request.amount)).quantize(Decimal("0.01"))
-    commission_earned = (sale_amount * commission_rate).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
     amount_to_deduct = sale_amount
     funding_source = "agent_float"
     if agent.float_balance >= amount_to_deduct:
@@ -542,38 +596,24 @@ async def agent_sell_data_bundle(
         )
     await db.flush()
 
-    momo_response = await momo_service.initiate_data_bundle_payment(
-        phone_number=phone_number,
-        amount=float(sale_amount),
-        currency=data_bundle_request.currency,
-        network_provider=network_provider,
-        user_id=current_user.id
-    )
-    if momo_response["status"] == "failed":
-        if funding_source == "agent_float":
-            agent.float_balance += amount_to_deduct
-        else:
-            user_wallet.balance += amount_to_deduct
-        await db.commit()
-        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=momo_response["message"])
-
-    our_ref = f"AG_DATA_{uuid.uuid4().hex}"
+    reference = f"AGDATA-{uuid.uuid4().hex}"
     db_payment = Payment(
         user_id=current_user.id,
         agent_id=agent.id,
-        processor="momo",
+        processor="manual",
         type="agent_data_bundle_sale",
-        amount=data_bundle_request.amount,
+        amount=sale_amount,
         currency=data_bundle_request.currency,
-        status="successful",
-        our_transaction_id=our_ref,
-        processor_transaction_id=momo_response.get("processor_transaction_id"),
+        status="pending",
+        our_transaction_id=reference,
+        processor_transaction_id=reference,
         metadata_json=json.dumps({
             "phone_number": phone_number,
             "network_provider": network_provider,
-            "commission_earned": float(commission_earned),
+            "bundle_code": "Agent requested data bundle",
             "funding_source": funding_source,
-        })
+            "fulfillment": "manual",
+        }),
     )
     db.add(db_payment)
     await db.flush()
@@ -586,57 +626,46 @@ async def agent_sell_data_bundle(
         entry_type="debit",
         amount=sale_amount,
         currency=data_bundle_request.currency,
-        commission_earned=commission_earned,
-        status="completed",
-        metadata_json=json.dumps({"payment_id": db_payment.id, "funding_source": funding_source})
+        commission_earned=Decimal("0.00"),
+        status="pending",
+        provider="manual",
+        provider_reference=reference,
+        metadata_json=json.dumps({
+            "payment_id": db_payment.id,
+            "network": network_provider,
+            "bundle_code": "Agent requested data bundle",
+            "phone": phone_number,
+            "funding_source": funding_source,
+            "fulfillment": "manual",
+            "reference": reference,
+        }),
     )
     db.add(db_transaction)
     await db.flush()
 
-    agent.commission_balance = Decimal(str(agent.commission_balance or 0)) + commission_earned
-    db.add(agent)
-    await record_commission(
-        db,
-        agent_id=agent.id,
-        user_id=current_user.id,
-        amount=commission_earned,
-        currency=data_bundle_request.currency,
-        commission_type="AGENT_DATA_SALE_COMMISSION",
-        status="accrued",
-        transaction=db_transaction,
-        metadata={
-            "network_provider": network_provider,
-            "phone_number": phone_number,
-        },
+    outbox = DataBundleEmailOutbox(
+        transaction_id=db_transaction.id,
+        idempotency_key=f"data-bundle:{db_transaction.id}:operations",
     )
+    db.add(outbox)
+    await db.flush()
+    outbox_id = int(outbox.id)
 
-    sale_ledger_entries = (
-        [
-            {"account_name": "Cash (External Bank)", "debit": sale_amount, "credit": 0.0},
-            {"account_name": "Cash (Agent Float)", "debit": 0.0, "credit": sale_amount},
-            {"account_name": "Revenue - Data Bundle Sales", "debit": 0.0, "credit": sale_amount},
-            {"account_name": "Agent Data Bundle Cost of Sales", "debit": sale_amount, "credit": 0.0},
-        ]
-        if funding_source == "agent_float"
-        else [
-            {"account_name": "Customer Wallets (Liability)", "debit": sale_amount, "credit": 0.0},
-            {"account_name": "Revenue - Data Bundle Sales", "debit": 0.0, "credit": sale_amount},
-        ]
-    )
-    sale_ledger_entries.extend(
-        [
-            {"account_name": "Commission Expense (Agent)", "debit": commission_earned, "credit": 0.0},
-            {"account_name": "Accounts Payable (Agent Commission)", "debit": 0.0, "credit": commission_earned},
-        ]
-    )
+    funding_account = "Agent Float (Liability)" if funding_source == "agent_float" else "Customer Wallets (Liability)"
     await ledger_service.create_journal_entry(
-        description=f"Agent {agent.id} data bundle sale to {data_bundle_request.phone_number}",
-        ledger_entries_data=sale_ledger_entries,
+        description=f"Agent {agent.id} data bundle order reserved for manual completion",
+        ledger_entries_data=[
+            {"account_name": funding_account, "debit": sale_amount, "credit": 0.0},
+            {"account_name": "Data Bundle Orders Payable (Liability)", "debit": 0.0, "credit": sale_amount},
+        ],
         payment=db_payment,
-        transaction=db_transaction
+        transaction=db_transaction,
     )
 
     await db.commit()
+    from backend.services.data_bundle_email_outbox import schedule_data_bundle_email
+
+    schedule_data_bundle_email(outbox_id)
     result = await db.execute(select(Agent).options(selectinload(Agent.user)).filter(Agent.id == agent.id))
     return result.scalars().first()
 
@@ -677,32 +706,42 @@ async def _read_kyc_image(upload: UploadFile) -> bytes:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
-async def _find_user_kyc_profile(db: AsyncSession, user_id: int):
-    result = await db.execute(select(AgentProfile).filter(AgentProfile.user_id == user_id))
-    return result.scalars().first()
-
-
-async def _latest_kyc_notification(db: AsyncSession, profile_id: int):
-    result = await db.execute(
-        select(AgentKycEmailOutbox)
-        .where(AgentKycEmailOutbox.profile_id == profile_id)
-        .order_by(AgentKycEmailOutbox.id.desc())
-        .limit(1)
+async def _get_paid_agent_for_kyc(db: AsyncSession, user_id: int) -> Agent:
+    agent_result = await db.execute(select(Agent).filter(Agent.user_id == user_id))
+    agent = agent_result.scalars().first()
+    if not agent:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Complete the agent registration payment before submitting identity documents.",
+        )
+    payment_result = await db.execute(
+        select(Transaction).filter(
+            Transaction.user_id == user_id,
+            Transaction.type == AGENT_REGISTRATION_TX_TYPE,
+            Transaction.status == "completed",
+        ).order_by(Transaction.id.desc())
     )
-    return result.scalars().first()
+    if not payment_result.scalars().first():
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Your agent registration payment has not been confirmed yet.",
+        )
+    return agent
 
 
 @router.get("/me/kyc", status_code=status.HTTP_200_OK)
-async def get_my_kyc_status(
+async def get_my_agent_kyc_status(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    """Identity verification belongs to the user account, not Agent enrollment."""
     try:
-        profile = await _find_user_kyc_profile(db, current_user.id)
         agent_result = await db.execute(select(Agent).filter(Agent.user_id == current_user.id))
         agent = agent_result.scalars().first()
+        result = await db.execute(select(AgentProfile).filter(AgentProfile.user_id == current_user.id))
+        profile = result.scalars().first()
         kyc_status = str(profile.kyc_status or "").strip().lower() if profile else "not_submitted"
+        # Older profile rows use the historical "pending" default for both
+        # untouched profiles and submitted reviews. Resolve it from agent state.
         if kyc_status in {"", "pending"}:
             if agent and agent.status == "pending_kyc_review":
                 kyc_status = "pending_admin_review"
@@ -710,13 +749,10 @@ async def get_my_kyc_status(
                 kyc_status = "approved"
             else:
                 kyc_status = "not_submitted"
-        notification = await _latest_kyc_notification(db, profile.id) if profile else None
         return {
             "agent_id": agent.id if agent else None,
             "agent_status": agent.status if agent else None,
-            "agent_payment_required": bool(agent and agent.status != "active" and kyc_status == "approved"),
             "kyc_status": kyc_status,
-            "notification_status": notification.status if notification else None,
             "submitted_at": profile.created_at.isoformat() if profile and profile.created_at else None,
         }
     finally:
@@ -724,7 +760,7 @@ async def get_my_kyc_status(
 
 
 @router.post("/me/kyc/submit", status_code=status.HTTP_200_OK)
-async def submit_user_kyc(
+async def submit_agent_kyc(
     full_name: str = Form(..., min_length=2, max_length=120),
     date_of_birth: str = Form(...),
     ghana_card_number: str = Form(..., min_length=13, max_length=15),
@@ -736,8 +772,8 @@ async def submit_user_kyc(
     current_user: User = Depends(get_current_user),
 ):
     try:
-        if not current_user.is_active:
-            raise HTTPException(status_code=403, detail="Your account must be active to submit identity verification.")
+        agent_result = await db.execute(select(Agent).filter(Agent.user_id == current_user.id))
+        agent = agent_result.scalars().first()
         name = " ".join(str(full_name or "").split())
         if len(name) < 2 or any(ord(character) < 32 for character in name):
             raise HTTPException(status_code=400, detail="Enter your full legal name.")
@@ -753,11 +789,15 @@ async def submit_user_kyc(
         if not consent:
             raise HTTPException(status_code=400, detail="Confirm that the details and photos are yours before submitting.")
 
-        profile = await _find_user_kyc_profile(db, current_user.id)
+        profile_result = await db.execute(select(AgentProfile).filter(AgentProfile.user_id == current_user.id))
+        profile = profile_result.scalars().first()
         if profile and profile.kyc_status in {"pending_admin_review", "approved"}:
             raise HTTPException(status_code=409, detail="Your identity submission is already under review or approved.")
+        if agent and agent.status == "active":
+            raise HTTPException(status_code=409, detail="This agent account is already active.")
 
         front_bytes, back_bytes, selfie_bytes = await _read_kyc_image(ghana_card_front), await _read_kyc_image(ghana_card_back), await _read_kyc_image(selfie_with_id)
+        # Fail before changing the record if the deployment has no usable key.
         identity_encrypted = encrypt_identity(name, dob.isoformat(), card_number)
         front_encrypted, back_encrypted, selfie_encrypted = (
             encrypt_image(front_bytes), encrypt_image(back_bytes), encrypt_image(selfie_bytes)
@@ -774,47 +814,37 @@ async def submit_user_kyc(
         profile.ghana_card_front_encrypted = front_encrypted
         profile.ghana_card_back_encrypted = back_encrypted
         profile.selfie_encrypted = selfie_encrypted
+        # Legacy plaintext/reference fields are intentionally cleared.
         profile.ghana_card_front_ref = None
         profile.ghana_card_back_ref = None
         profile.selfie_ref = None
-
-        agent_result = await db.execute(select(Agent).filter(Agent.user_id == current_user.id))
-        agent = agent_result.scalars().first()
-        if agent and agent.status in {"pending_kyc", "pending_kyc_review"}:
-            paid_result = await db.execute(
-                select(Transaction.id).filter(
-                    Transaction.user_id == current_user.id,
-                    Transaction.type == AGENT_REGISTRATION_TX_TYPE,
-                    Transaction.status == "completed",
-                ).limit(1)
-            )
-            if paid_result.scalar_one_or_none():
-                agent.status = "pending_kyc_review"
-                db.add(agent)
-
+        if agent:
+            agent.status = "pending_kyc_review"
         db.add(profile)
-        await db.flush()
-        outbox = AgentKycEmailOutbox(
-            agent_id=agent.id if agent else None,
-            user_id=current_user.id,
-            profile_id=profile.id,
-            event_kind="review_requested",
-            idempotency_key=f"user-kyc-review-{profile.id}-{uuid.uuid4().hex}",
-        )
-        db.add(outbox)
+        if agent:
+            db.add(agent)
         await db.commit()
         await db.refresh(profile)
-        await db.refresh(outbox)
 
-        reference = f"KYC-{profile.id}-{current_user.id}"
-        schedule_agent_kyc_email_delivery(outbox.id)
+        reference = f"IDENTITY-KYC-{current_user.id}-{profile.created_at.strftime('%Y%m%d') if profile.created_at else 'NEW'}"
+        try:
+            mail_result = await send_email(
+                "CyberCash identity verification review requested",
+                [KYC_REVIEW_EMAIL],
+                (
+                    "<p>A new identity submission is ready for review in the CyberCash Admin Dashboard.</p>"
+                    f"<p>Reference: <strong>{html.escape(reference)}</strong></p>"
+                    "<p>For security, identity numbers and photos are available only through the authenticated admin review screen.</p>"
+                ),
+                idempotency_key=f"identity-kyc-submission-{current_user.id}-{profile.id}",
+            )
+        except Exception:
+            mail_result = {"status": "error"}
         return {
             "agent_id": agent.id if agent else None,
             "kyc_status": profile.kyc_status,
             "reference": reference,
-            "notification_status": "queued",
-            "notification_queued": True,
-            "notification_sent": False,
+            "notification_sent": str((mail_result or {}).get("status", "")).lower() in {"queued", "sent", "delivered"},
         }
     except HTTPException:
         raise

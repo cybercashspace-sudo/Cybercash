@@ -30,94 +30,6 @@ _COMPLETED_STATUSES = {"completed", "success", "successful"}
 _TRANSFER_TYPES = {"transfer", "transfer_send", "transfer_receive", "transfer_sent", "transfer_received"}
 
 
-_TRANSACTION_EMAIL_SUBJECTS = {
-    "FUNDING": "Deposit successful",
-    "AGENT_DEPOSIT": "Agent cash deposit received",
-    "AGENT_WITHDRAWAL": "Agent cash withdrawal completed",
-    "WITHDRAWAL": "Withdrawal successful",
-    "WITHDRAW": "Withdrawal successful",
-    "AIRTIME": "Airtime purchase completed",
-    "DATA": "Data bundle purchase completed",
-    "AGENT_DATA_BUNDLE_SALE": "Data bundle sale completed",
-    "ESCROW_CREATE": "Escrow funded",
-    "ESCROW_RELEASE": "Escrow released",
-    "CARD_SPEND": "Card payment completed",
-    "CARD_LOAD": "Card load completed",
-    "CARD_WITHDRAW": "Card withdrawal completed",
-    "VIRTUAL_CARD_ISSUANCE_FEE": "Virtual card setup completed",
-    "BTC_DEPOSIT": "Bitcoin deposit confirmed",
-    "BTC_WITHDRAW": "Bitcoin withdrawal processed",
-    "LOAN_DISBURSE": "Loan disbursed",
-    "LOAN_REPAY": "Loan repayment completed",
-    "INVESTMENT_CREATE": "Investment started",
-    "INVESTMENT_PAYOUT": "Investment payout completed",
-    "MOBILE_MONEY": "Mobile Money withdrawal processed",
-    "ESCROW_FEE": "Escrow fee charged",
-}
-
-
-def _transaction_email_presentation(transaction: Transaction, metadata: dict) -> tuple[str, str, str | None]:
-    """Keep email receipt labels aligned with each user's actual transaction."""
-    tx_type = normalize_transaction_type(transaction.type)
-    direction = str(metadata.get("direction") or "").strip().lower()
-    transfer_kind = str(metadata.get("transfer_kind") or "").strip().lower()
-    agent_float_withdrawal = (
-        transfer_kind == "withdraw_to_agent"
-        or metadata.get("recipient_must_be_agent") is True
-        or str(metadata.get("destination_account") or "").strip().lower() == "agent_float"
-    )
-    if tx_type == "TRANSFER" and agent_float_withdrawal:
-        return ("AGENT_FLOAT_CREDIT", "Agent float credited", None) if direction == "receive" else (
-            "WITHDRAWAL", "Withdrawal successful", None
-        )
-    if tx_type == "TRANSFER":
-        return "TRANSFER", ("Transfer received" if direction == "receive" else "Transfer sent"), direction or None
-
-    label = "DATA" if tx_type == "AGENT_DATA_BUNDLE_SALE" else tx_type
-    subject = _TRANSACTION_EMAIL_SUBJECTS.get(tx_type)
-    if subject:
-        return label, subject, direction or None
-    readable = " ".join(part.capitalize() for part in tx_type.lower().split("_")) or "Transaction"
-    return label, f"{readable} completed", direction or None
-
-
-def _transaction_email_details(transaction: Transaction, metadata: dict, event_type: str) -> dict[str, str]:
-    """Include useful service-specific context while never exposing full card credentials."""
-    details: dict[str, str] = {}
-    if event_type == "AIRTIME":
-        network = metadata.get("network")
-        beneficiary = metadata.get("phone") or metadata.get("beneficiary")
-        if network:
-            details["Network"] = str(network).replace("_", " ").title()
-        if beneficiary:
-            details["Mobile number"] = str(beneficiary)
-    elif event_type == "DATA":
-        network = metadata.get("network")
-        beneficiary = metadata.get("phone") or metadata.get("beneficiary") or metadata.get("phone_number")
-        package = metadata.get("bundle_name") or metadata.get("package_name") or metadata.get("bundle_description")
-        if network:
-            details["Network"] = str(network).replace("_", " ").title()
-        if beneficiary:
-            details["Mobile number"] = str(beneficiary)
-        if package:
-            details["Bundle"] = str(package)
-    elif event_type.startswith("LOAN_"):
-        if metadata.get("loan_id"):
-            details["Loan reference"] = f"LN-{metadata['loan_id']}"
-        if metadata.get("repayment_duration"):
-            details["Repayment period"] = f"{metadata['repayment_duration']} days"
-        if metadata.get("repayment_due_date"):
-            details["Due date"] = str(metadata["repayment_due_date"])
-    elif event_type.startswith("CARD_") or event_type == "VIRTUAL_CARD_ISSUANCE_FEE":
-        card_id = metadata.get("card_id") or metadata.get("virtual_card_id")
-        if card_id:
-            details["Card"] = f"Virtual card ID {card_id}"
-    provider_reference = metadata.get("provider_reference") or metadata.get("order_id")
-    if provider_reference:
-        details["Provider reference"] = str(provider_reference)
-    return details
-
-
 def _metadata(transaction: Transaction) -> dict:
     try:
         value = json.loads(transaction.metadata_json or "{}")
@@ -144,63 +56,14 @@ def _queue_row(session: Session, transaction: Transaction, user_id: int, event_k
     if marker in queued:
         return
     queued.add(marker)
-    suffix = "airtime_processing" if event_kind == "airtime_processing" else "success"
     session.add(
         TransactionEmailOutbox(
             transaction_id=int(transaction.id),
             user_id=int(user_id),
             event_kind=event_kind,
-            idempotency_key=f"transaction:{transaction.id}:user:{user_id}:{suffix}",
+            idempotency_key=f"transaction:{transaction.id}:user:{user_id}:success",
         )
     )
-
-
-async def queue_airtime_processing_email(db, transaction: Transaction) -> None:
-    """Queue one quick receipt when iData accepts an airtime order for processing."""
-    if not transaction.id or not transaction.user_id:
-        return
-    event_kind = "airtime_processing"
-    session = db.sync_session
-    marker = (int(transaction.id), int(transaction.user_id), event_kind)
-    queued = session.info.setdefault("transaction_email_events_queued", set())
-    if marker in queued:
-        return
-    queued.add(marker)
-    values = {
-        "transaction_id": int(transaction.id),
-        "user_id": int(transaction.user_id),
-        "event_kind": event_kind,
-        "idempotency_key": f"transaction:{transaction.id}:user:{transaction.user_id}:airtime_processing",
-    }
-    dialect = db.get_bind().dialect.name
-    if dialect == "postgresql":
-        from sqlalchemy.dialects.postgresql import insert as dialect_insert
-
-        statement = dialect_insert(TransactionEmailOutbox).values(**values).on_conflict_do_nothing(
-            constraint="uq_transaction_email_outbox_event"
-        )
-        result = await db.execute(statement)
-    elif dialect == "sqlite":
-        from sqlalchemy.dialects.sqlite import insert as dialect_insert
-
-        statement = dialect_insert(TransactionEmailOutbox).values(**values).on_conflict_do_nothing(
-            index_elements=["transaction_id", "user_id", "event_kind"]
-        )
-        result = await db.execute(statement)
-    else:
-        existing = await db.execute(
-            select(TransactionEmailOutbox.id).where(
-                TransactionEmailOutbox.transaction_id == int(transaction.id),
-                TransactionEmailOutbox.user_id == int(transaction.user_id),
-                TransactionEmailOutbox.event_kind == event_kind,
-            )
-        )
-        if existing.first():
-            return
-        db.add(TransactionEmailOutbox(**values))
-        result = None
-    if result is None or result.rowcount:
-        session.info["transaction_email_outbox_pending"] = True
 
 
 def _queue_crypto_row(session: Session, transaction: CryptoTransaction) -> None:
@@ -456,29 +319,7 @@ async def _deliver_one(outbox_id: int) -> None:
             return
         transaction = await db.get(Transaction, row.transaction_id)
         user = await db.get(User, row.user_id)
-        transaction_status = str(transaction.status or "").lower() if transaction else ""
-        if transaction is None or user is None:
-            row.status = "failed"
-            row.last_error = "transaction_record_unavailable"
-            row.locked_until = None
-            await db.commit()
-            return
-        if row.event_kind == "airtime_processing":
-            if transaction_status in _COMPLETED_STATUSES:
-                # The final-delivery receipt supersedes an older queued processing note.
-                row.status = "sent"
-                row.sent_at = datetime.now(timezone.utc)
-                row.locked_until = None
-                row.last_error = None
-                await db.commit()
-                return
-            if transaction_status not in {"pending", "processing"}:
-                row.status = "failed"
-                row.last_error = "airtime_order_no_longer_processing"
-                row.locked_until = None
-                await db.commit()
-                return
-        elif transaction_status not in _COMPLETED_STATUSES:
+        if transaction is None or user is None or str(transaction.status or "").lower() not in _COMPLETED_STATUSES:
             row.status = "failed"
             row.last_error = "transaction_record_unavailable"
             row.locked_until = None
@@ -486,10 +327,7 @@ async def _deliver_one(outbox_id: int) -> None:
             return
 
         data = _metadata(transaction)
-        notification_type, subject, direction = _transaction_email_presentation(transaction, data)
-        if row.event_kind == "airtime_processing":
-            notification_type = "airtime"
-            subject = "Airtime order received"
+        normalized_type = normalize_transaction_type(transaction.type)
         reference = str(data.get("reference") or transaction.provider_reference or f"TRX-{transaction.id}")
         fee = data.get("transfer_fee", data.get("fee", data.get("transaction_fee")))
         notification = NotificationService()
@@ -515,22 +353,16 @@ async def _deliver_one(outbox_id: int) -> None:
             else:
                 result = await notification.send_transaction_notification(
                     user,
-                    notification_type,
+                    normalized_type,
                     transaction.amount,
                     currency=str(transaction.currency or "GHS"),
-                    subject=subject,
-                    direction=direction,
+                    direction=str(data.get("direction") or "") or None,
                     sender_name=data.get("sender_name"),
                     sender_number=data.get("sender_number") or data.get("sender_wallet_id"),
                     receiver_name=data.get("receiver_name") or data.get("recipient_name"),
                     receiver_number=data.get("receiver_number") or data.get("recipient_number") or data.get("recipient_wallet_id"),
                     fee=fee,
                     reference=reference,
-                    details={
-                        **_transaction_email_details(transaction, data, notification_type),
-                        **({"Order status": "Processing"} if row.event_kind == "airtime_processing" else {}),
-                    },
-                    **({"status": "processing"} if row.event_kind == "airtime_processing" else {}),
                     idempotency_key=row.idempotency_key,
                 )
         except Exception as exc:

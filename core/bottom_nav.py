@@ -24,7 +24,16 @@ class _BottomNavItem(ButtonBehavior, MDBoxLayout):
 
 
 class _BottomNavIconCard(MDCard):
-    """Give the icon tile its own reliable tap target for navigation."""
+    """Draw the icon tile without letting a nested button consume nav touches."""
+
+    def on_touch_down(self, touch):
+        return False
+
+    def on_touch_move(self, touch):
+        return False
+
+    def on_touch_up(self, touch):
+        return False
 
 
 class BottomNavBar(MDCard):
@@ -275,15 +284,14 @@ class BottomNavBar(MDCard):
             except Exception:
                 pass
 
-            # Public destinations must remain reachable if the optional app
-            # router declines. Retry both Cards and Escrow through the shared
-            # navigator after ensuring the screen is registered; never redirect
-            # to a different destination or bypass admin route checks.
-            if target in {"virtual_card", "escrow"}:
+            # These user destinations are public and must remain reachable
+            # from every bottom bar. If the app router declines a tap, use
+            # the already-registered screen directly without redirecting to a
+            # different destination or bypassing admin route checks.
+            if target == "escrow":
                 try:
-                    ensure_screen = getattr(app, "ensure_screen", None)
-                    if not manager.has_screen(target) and callable(ensure_screen):
-                        ensure_screen(target)
+                    if not manager.has_screen(target) and hasattr(app, "ensure_screen"):
+                        app.ensure_screen(target)
                     if manager.has_screen(target) and navigate(
                         manager,
                         target,
@@ -358,7 +366,6 @@ class BottomNavBar(MDCard):
                 line_color=[0.95, 0.74, 0.12, 0.28] if is_active else [1, 1, 1, 0.06],
                 elevation=0,
                 pos_hint={"center_x": 0.5, "center_y": 0.5},
-                on_release=lambda _icon, item_target=target: self._navigate(item_target),
             )
             # Center the glyph in a smaller box to avoid density-dependent
             # font baseline offsets inside the Android navigation card.

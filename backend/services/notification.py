@@ -10,121 +10,10 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.core.mailer import send_email
-from backend.core.config import settings
 from backend.models.user import User
 
 
 logger = logging.getLogger(__name__)
-
-def _brand_subject(subject: str) -> str:
-    clean = " ".join(str(subject or "Account notification").split())[:140]
-    lowered = clean.lower()
-    if lowered.startswith("cyber cash |"):
-        return clean
-    if lowered.startswith("cybercash account notification"):
-        return "Cyber Cash | Account notification"
-    if lowered.startswith("cyber cash"):
-        return clean.replace("CyberCash", "Cyber Cash", 1)
-    return f"Cyber Cash | {clean}"
-
-
-def _branded_notification_html(message: str) -> str:
-    """Render plain account updates using the app's compact, logo-backed email style."""
-    safe_message = html.escape(str(message or ""))
-    logo_url = str(settings.MAIL_LOGO_URL or "").strip()
-    logo = (
-        f'<img src="{html.escape(logo_url, quote=True)}" alt="Cyber Cash" width="48" height="48" '
-        'style="display:block;width:48px;height:48px;object-fit:contain">'
-        if logo_url.startswith("https://")
-        else '<span style="color:#ffffff;font-size:19px;font-weight:700">CC</span>'
-    )
-    return (
-        '<div style="margin:0;padding:24px 12px;background:#f5f7fb;font-family:Arial,Helvetica,sans-serif">'
-        '<div style="max-width:560px;margin:0 auto;background:#ffffff;border:1px solid #eaecf0;'
-        'border-radius:16px;overflow:hidden">'
-        '<div style="padding:20px 24px;background:#063b35;color:#ffffff">'
-        '<table role="presentation" cellpadding="0" cellspacing="0"><tr>'
-        '<td style="vertical-align:middle">' + logo + '</td>'
-        '<td style="padding-left:12px;vertical-align:middle"><div style="font-size:18px;font-weight:700">'
-        'Cyber Cash</div><div style="margin-top:3px;font-size:12px;color:#d0e5df">Account notification</div>'
-        '</td></tr></table></div><div style="padding:24px;color:#344054;line-height:1.6">'
-        '<p style="margin:0">' + safe_message + '</p>'
-        '<p style="margin:20px 0 0;color:#667085;font-size:12px">For your security, Cyber Cash staff will '
-        'never ask you to share your PIN or verification code. If you do not recognize this update, '
-        'contact support through the app.</p></div></div></div>'
-    )
-
-def _transaction_receipt_html(
-    user: User,
-    label: str,
-    amount_text: str,
-    message: str,
-    *,
-    sender: str | None = None,
-    receiver: str | None = None,
-    fee_text: str | None = None,
-    reference: str | None = None,
-    details: dict[str, str] | None = None,
-) -> str:
-    """Render a compact, accessible Cyber Cash receipt with escaped transaction data."""
-    logo_url = str(settings.MAIL_LOGO_URL or "").strip()
-    logo = (
-        f'<img src="{html.escape(logo_url, quote=True)}" alt="Cyber Cash" '
-        'width="52" height="52" style="display:block;width:52px;height:52px;object-fit:contain">'
-        if logo_url.startswith("https://")
-        else '<span style="font-size:20px;font-weight:700;color:#ffffff">CC</span>'
-    )
-    rows = [
-        ("Transaction", label),
-        ("Amount", amount_text),
-        ("Status", "Completed"),
-    ]
-    if sender:
-        rows.append(("Sender", sender))
-    if receiver:
-        rows.append(("Receiver", receiver))
-    if fee_text:
-        rows.append(("Fee", fee_text))
-    if reference:
-        rows.append(("Reference", reference))
-    for key, value in list((details or {}).items())[:8]:
-        clean_key = " ".join(str(key or "").split())[:40]
-        clean_value = " ".join(str(value or "").split())[:160]
-        if clean_key and clean_value:
-            rows.append((clean_key, clean_value))
-    detail_rows = "".join(
-        '<tr><th align="left" style="padding:9px 12px;color:#667085;font-size:13px;font-weight:500;'
-        'border-bottom:1px solid #eaecf0">'
-        + html.escape(key)
-        + '</th><td align="right" style="padding:9px 12px;color:#101828;font-size:13px;'
-        'font-weight:600;border-bottom:1px solid #eaecf0;word-break:break-word">'
-        + html.escape(str(value))
-        + "</td></tr>"
-        for key, value in rows
-    )
-    name = html.escape(" ".join(str(getattr(user, "full_name", "") or "").split())[:100])
-    greeting = f"<p style='margin:0 0 12px;color:#344054'>Hello {name},</p>" if name else ""
-    return (
-        '<div style="margin:0;padding:24px 12px;background:#f5f7fb;font-family:Arial,Helvetica,sans-serif">'
-        '<div style="max-width:560px;margin:0 auto;background:#ffffff;border:1px solid #eaecf0;'
-        'border-radius:16px;overflow:hidden">'
-        '<div style="padding:20px 24px;background:#063b35;color:#ffffff">'
-        '<table role="presentation" cellpadding="0" cellspacing="0"><tr><td style="vertical-align:middle">'
-        + logo
-        + '</td><td style="padding-left:12px;vertical-align:middle"><div style="font-size:18px;'
-        'font-weight:700">Cyber Cash</div><div style="margin-top:3px;font-size:12px;color:#d0e5df">'
-        'Transaction receipt</div></td></tr></table></div>'
-        '<div style="padding:24px">'
-        + greeting
-        + '<p style="margin:0 0 18px;color:#344054;line-height:1.5">'
-        + html.escape(message)
-        + '</p><table role="presentation" style="width:100%;border-collapse:collapse">'
-        + detail_rows
-        + '</table><p style="margin:18px 0 0;color:#667085;font-size:12px;line-height:1.5">'
-        "This receipt confirms a transaction completed in your Cyber Cash account. "
-        "If you do not recognize it, contact support through the app.</p></div></div></div>"
-    )
-
 _EMAIL_NOTIFICATION_CONCURRENCY = 5
 
 
@@ -140,8 +29,6 @@ def _humanize_transaction_type(value: str | None, *, direction: str | None = Non
         "transfer": "transfer",
         "transfer sent": "transfer",
         "transfer received": "transfer",
-        "agent float credit": "agent float credit",
-        "agent data bundle sale": "data bundle purchase",
         "airtime": "airtime purchase",
         "data": "data bundle purchase",
         "data bundle": "data bundle purchase",
@@ -186,7 +73,6 @@ class NotificationService:
         *,
         subject: str = "CyberCash account notification",
         idempotency_key: str | None = None,
-        html_body: str | None = None,
     ) -> dict:
         email = str(getattr(user, "email", "") or "").strip().lower()
         if not email or not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", email):
@@ -197,17 +83,15 @@ class NotificationService:
                 "detail": "A valid account email is required for notifications.",
             }
         try:
-            email_subject = _brand_subject(subject)
-            email_body = html_body or _branded_notification_html(message)
             if idempotency_key:
                 result = await send_email(
-                    email_subject,
+                    subject,
                     [email],
-                    email_body,
+                    f"<p>{html.escape(str(message))}</p>",
                     idempotency_key=idempotency_key,
                 )
             else:
-                result = await send_email(email_subject, [email], email_body)
+                result = await send_email(subject, [email], f"<p>{html.escape(str(message))}</p>")
         except Exception as exc:
             # Email is a side effect: a provider outage must not make a
             # committed transaction appear to have failed in the app.
@@ -244,8 +128,6 @@ class NotificationService:
         receiver_number: str | None = None,
         fee: Decimal | float | int | str | None = None,
         reference: str | None = None,
-        details: dict[str, str] | None = None,
-        status: str | None = None,
         idempotency_key: str | None = None,
     ) -> dict:
         try:
@@ -254,16 +136,8 @@ class NotificationService:
             logger.warning("Transaction notification skipped for user_id=%s: invalid amount", user.id)
             return {"status": "error", "provider": "email", "detail": "Invalid transaction amount."}
         label = _humanize_transaction_type(transaction_type, direction=direction)
-        precision = 8 if currency.upper() == "BTC" else (6 if currency.upper() in {"USDT", "USDC"} else 2)
-        amount_value = Decimal(str(amount or 0)).quantize(Decimal(1).scaleb(-precision))
-        amount_text = f"{currency.upper()} {abs(amount_value):.{precision}f}"
-        normalized_status = str(status or "").strip().lower()
-        if label == "airtime purchase" and normalized_status in {"processing", "pending"}:
-            message = (
-                f"Cyber Cash: Your airtime order for {amount_text} was accepted and is being processed. "
-                "We’ll send another email when delivery is confirmed."
-            )
-        elif label == "deposit":
+        amount_text = f"{currency.upper()} {abs(amount_value):.2f}"
+        if label == "deposit":
             message = f"CyberCash: Your {label} of {amount_text} was completed successfully."
         elif label == "transfer received":
             message = f"CyberCash: You received {amount_text} via transfer."
@@ -283,40 +157,16 @@ class NotificationService:
             message = f"{message} {sender} {receiver}"
         if fee is not None:
             try:
-                fee_value = Decimal(str(fee)).quantize(Decimal(1).scaleb(-precision))
+                fee_value = Decimal(str(fee)).quantize(Decimal("0.01"))
                 if fee_value < 0:
                     raise ValueError("fee cannot be negative")
-                message = f"{message} Fees: {currency.upper()} {fee_value:.{precision}f}."
+                message = f"{message} Fees: {currency.upper()} {fee_value:.2f}."
             except Exception:
                 logger.warning("Transaction notification fee omitted for user_id=%s: invalid fee", user.id)
         clean_reference = " ".join(str(reference or "").split())[:100]
         if clean_reference:
             message = f"{message} Reference: {clean_reference}."
-        sender = (
-            f"{' '.join(str(sender_name or '').split())[:100]} ({' '.join(str(sender_number or '').split())[:32]})"
-            if sender_name or sender_number else None
-        )
-        receiver = (
-            f"{' '.join(str(receiver_name or '').split())[:100]} ({' '.join(str(receiver_number or '').split())[:32]})"
-            if receiver_name or receiver_number else None
-        )
-        fee_text = None
-        if fee is not None:
-            try:
-                fee_value = Decimal(str(fee)).quantize(Decimal(1).scaleb(-precision))
-                if fee_value >= 0:
-                    fee_text = f"{currency.upper()} {fee_value:.{precision}f}"
-            except Exception:
-                pass
-        receipt_subject = subject if subject.lower().startswith("cyber cash") else f"Cyber Cash | {subject}"
-        receipt = _transaction_receipt_html(
-            user, label, amount_text, message,
-            sender=sender, receiver=receiver, fee_text=fee_text, reference=clean_reference or None,
-            details=details,
-        )
-        return await self.send_to_user(
-            user, message, subject=receipt_subject, idempotency_key=idempotency_key, html_body=receipt,
-        )
+        return await self.send_to_user(user, message, subject=subject, idempotency_key=idempotency_key)
 
     async def send_to_user_id(
         self,

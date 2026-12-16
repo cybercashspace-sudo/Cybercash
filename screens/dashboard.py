@@ -1,12 +1,11 @@
 import json
 import hashlib
-from concurrent.futures import ThreadPoolExecutor, as_completed
-import math
 import os
 import threading
 import time
 import webbrowser
 from datetime import datetime, timezone
+from urllib.parse import urlsplit
 
 from kivy.clock import Clock
 from kivy.core.window import Window
@@ -29,11 +28,12 @@ from core.message_sanitizer import extract_backend_message, sanitize_backend_mes
 from core.paystack_checkout import open_paystack_checkout, warmup_paystack_checkout
 from core.pull_refresh import PullToRefreshMixin
 from core.session import session
-from storage import get_wallet_balance_cache, save_wallet_balance_cache
+from core.screen_actions import submit_background
 from core.popup_manager import show_confirm_dialog, show_custom_dialog, show_message_dialog
+from core.app_updates import installed_app_version, open_external_url
 from components.app_snackbar import show_app_snackbar
+from storage import get_last_app_update_notice, save_last_app_update_notice
 from utils.formatter import safe_float
-from utils.transaction_details import transaction_detail_message
 
 AGENT_REGISTRATION_FEE_GHS = 100.0
 AGENT_STARTUP_LOAN_GHS = 50.0
@@ -367,14 +367,6 @@ KV = """
                             font_size: sp(37 * root.text_scale)
                             theme_text_color: "Custom"
                             text_color: app.gold
-                        MDLabel:
-                            text: root.balance_sync_label
-                            size_hint_y: None
-                            height: dp(16 * root.layout_scale)
-                            font_size: sp(11 * root.text_scale)
-                            theme_text_color: "Custom"
-                            text_color: app.ui_text_secondary
-                            shorten: True
 
                 MDBoxLayout:
                     size_hint_y: None
@@ -717,7 +709,6 @@ class DashboardScreen(PullToRefreshMixin, MDScreen):
     balance_loaded = BooleanProperty(False)
     balance_hidden = BooleanProperty(False)
     balance_display = StringProperty("GHS —")
-    balance_sync_label = StringProperty("Loading live balance…")
     is_agent_valid = BooleanProperty(False)
     is_admin_user = BooleanProperty(False)
     notification_badge_text = StringProperty("")
@@ -728,7 +719,6 @@ class DashboardScreen(PullToRefreshMixin, MDScreen):
         self._is_loading = False
         self._load_sequence = 0
         self._session_fingerprint = ""
-        self._welcome_popup_fingerprint = ""
         self._recent_activity_rows = []
         self._last_warning_popup = ""
         self._more_actions_dialog = None
@@ -736,6 +726,8 @@ class DashboardScreen(PullToRefreshMixin, MDScreen):
         self._last_agent_reference = ""
         self._event_bus = None
         self._notification_event_bus = None
+        self._update_poll_event = None
+        self._update_check_in_flight = False
         self._realtime_refresh_trigger = Clock.create_trigger(self._on_realtime_refresh, 0.35)
         super().__init__(**kwargs)
         self.avatar_source = self._resolve_avatar_source()
@@ -759,69 +751,6 @@ class DashboardScreen(PullToRefreshMixin, MDScreen):
                 return candidate
         return ""
 
-    def _wallet_cache_account_key(self) -> str:
-        """Create a non-reversible cache namespace from the signed-in account identifier."""
-        app = MDApp.get_running_app()
-        app_state = getattr(app, "app_state", None) if app is not None else None
-        users = [
-            getattr(app_state, "user", {}) if app_state is not None else {},
-            session.get_user() or {},
-        ]
-        for user in users:
-            if not isinstance(user, dict):
-                continue
-            for field in ("momo_number", "phone_number", "phone", "mobile", "identifier", "user_id", "id", "email"):
-                value = str(user.get(field) or "").strip()
-                if not value:
-                    continue
-                digits = "".join(ch for ch in value if ch.isdigit())
-                if field in {"momo_number", "phone_number", "phone", "mobile"} or (
-                    field == "identifier" and len(digits) >= 8
-                ):
-                    if len(digits) < 8:
-                        continue
-                    return hashlib.sha256(f"phone:{digits}".encode("utf-8")).hexdigest()
-                normalized = value.lower()
-                if len(normalized) < 6:
-                    continue
-                return hashlib.sha256(f"{field}:{normalized}".encode("utf-8")).hexdigest()
-        pending_momo = str(getattr(app, "pending_momo", "") or "").strip() if app is not None else ""
-        digits = "".join(ch for ch in pending_momo if ch.isdigit())
-        if len(digits) >= 8:
-            return hashlib.sha256(f"momo_number:{digits}".encode("utf-8")).hexdigest()
-        return ""
-
-    def _restore_cached_wallet_balance(self) -> None:
-        account_key = self._wallet_cache_account_key()
-        cached = get_wallet_balance_cache(account_key) if account_key else None
-        if not isinstance(cached, dict):
-            self.balance_sync_label = "Loading live balance…"
-            return
-        try:
-            balance = float(cached.get("balance"))
-            if not math.isfinite(balance) or balance < 0:
-                return
-        except (TypeError, ValueError, OverflowError):
-            return
-        self.wallet_balance = balance
-        self.balance_loaded = True
-        self._update_balance_display()
-        self.balance_sync_label = "Saved balance · syncing live"
-
-    def _save_wallet_balance_cache(self, balance: float) -> None:
-        account_key = self._wallet_cache_account_key()
-        if not account_key:
-            return
-        try:
-            threading.Thread(
-                target=save_wallet_balance_cache,
-                args=(account_key, balance),
-                daemon=True,
-                name="wallet-balance-cache",
-            ).start()
-        except Exception:
-            pass
-
     def on_pre_enter(self):
         app = MDApp.get_running_app()
         token = str(getattr(app, "access_token", "") or "").strip()
@@ -833,14 +762,11 @@ class DashboardScreen(PullToRefreshMixin, MDScreen):
             self._recent_activity_rows = []
             self._render_recent_activity([])
             self._session_fingerprint = fingerprint
-            if token:
-                self._restore_cached_wallet_balance()
-            else:
-                self.balance_sync_label = "Sign in to load your balance"
         self._refresh_responsive_metrics()
         self.is_admin_user = self._has_admin_access()
         self._refresh_notification_badge()
         self.load_dashboard_data()
+        self._check_for_app_update()
 
     def on_enter(self):
         app = MDApp.get_running_app()
@@ -854,7 +780,9 @@ class DashboardScreen(PullToRefreshMixin, MDScreen):
                 self._notification_event_bus.subscribe(event_name, self._schedule_notification_badge_refresh)
         if not self._refresh_event:
             # Wallet/transaction events refresh immediately; this is only a fallback poll.
-            self._refresh_event = Clock.schedule_interval(lambda _dt: self.load_dashboard_data(), 120)
+            self._refresh_event = Clock.schedule_interval(lambda _dt: self.load_dashboard_data(), 60)
+        if self._update_poll_event is None:
+            self._update_poll_event = Clock.schedule_interval(lambda _dt: self._check_for_app_update(), 300)
 
     def on_leave(self):
         if self._event_bus is not None:
@@ -868,31 +796,90 @@ class DashboardScreen(PullToRefreshMixin, MDScreen):
         if self._refresh_event:
             self._refresh_event.cancel()
             self._refresh_event = None
+        if self._update_poll_event is not None:
+            self._update_poll_event.cancel()
+            self._update_poll_event = None
         if self._realtime_refresh_trigger is not None:
             self._realtime_refresh_trigger.cancel()
         self._agent_verify_sequence += 1
         self._load_sequence += 1
         self._close_more_actions_dialog()
 
-    def _schedule_realtime_refresh(self, _payload=None):
-        if isinstance(_payload, dict):
-            app = MDApp.get_running_app()
-            token = str(getattr(app, "access_token", "") or "").strip() if app else ""
-            fingerprint = hashlib.sha256(token.encode("utf-8")).hexdigest() if token else ""
-            payload_fingerprint = str(_payload.get("session_fingerprint") or "").strip()
-            if payload_fingerprint and payload_fingerprint != fingerprint:
-                return
-            if _payload.get("confirmed") and "balance" in _payload:
-                try:
-                    value = float(_payload.get("balance"))
-                    if math.isfinite(value):
-                        self.wallet_balance = value
-                        self.balance_loaded = True
-                        self._update_balance_display()
-                        self.dashboard_status = "Balance updated just now"
-                except (TypeError, ValueError, OverflowError):
-                    pass
+    def _check_for_app_update(self, *_args) -> None:
+        if self._update_check_in_flight:
+            return
+        self._update_check_in_flight = True
+        version, build_number = installed_app_version()
 
+        def worker():
+            try:
+                result = api_client.request(
+                    "GET",
+                    "/app-updates/latest",
+                    params={"version": version, "build_number": build_number},
+                    timeout=(3, 6),
+                    failover=True,
+                )
+                ok = bool(result.get("ok"))
+                payload = result.get("data", {})
+            except Exception:
+                ok, payload = False, {}
+            Clock.schedule_once(lambda _dt: self._apply_app_update_check(ok, payload), 0)
+
+        try:
+            threading.Thread(target=worker, daemon=True).start()
+        except Exception:
+            self._update_check_in_flight = False
+
+    def _apply_app_update_check(self, ok: bool, payload: object) -> None:
+        self._update_check_in_flight = False
+        if not ok or not isinstance(payload, dict) or not payload.get("available"):
+            return
+        if not self.manager or self.manager.current != self.name:
+            return
+
+        version = str(payload.get("version") or "").strip()[:32]
+        try:
+            build_number = int(payload.get("build_number") or 0)
+        except (TypeError, ValueError):
+            return
+        apk_url = str(payload.get("apk_url") or "").strip()
+        try:
+            parsed_url = urlsplit(apk_url)
+            _ = parsed_url.port
+        except ValueError:
+            return
+        if not version or parsed_url.scheme.lower() != "https" or not parsed_url.hostname:
+            return
+
+        notice_key = f"{version}:{build_number}"
+        if get_last_app_update_notice() == notice_key:
+            return
+        # Persist before showing so navigation/re-entry cannot stack duplicate prompts.
+        save_last_app_update_notice(notice_key)
+        notes = str(payload.get("release_notes") or "").strip()[:1200]
+        message = f"Cyber Cash version {version} is available. Update now for the latest improvements."
+        if notes:
+            message += f"\n\n{notes}"
+
+        def open_update_link() -> None:
+            if not open_external_url(apk_url):
+                show_message_dialog(
+                    self,
+                    title="Update link",
+                    message="The download link could not be opened. Please try again later.",
+                )
+
+        show_confirm_dialog(
+            self,
+            title="Cyber Cash update",
+            message=message,
+            on_confirm=open_update_link,
+            confirm_label="Update now",
+            cancel_label="Later",
+        )
+
+    def _schedule_realtime_refresh(self, _payload=None):
         trigger = getattr(self, "_realtime_refresh_trigger", None)
         if trigger is not None:
             trigger()
@@ -1123,20 +1110,13 @@ class DashboardScreen(PullToRefreshMixin, MDScreen):
         color = POSITIVE_COLOR if positive else NEGATIVE_COLOR
         return icon, color
 
-    def _show_recent_transaction_details(self, tx: dict) -> None:
-        show_message_dialog(
-            self,
-            title="Transaction details",
-            message=transaction_detail_message(tx, self._friendly_title(tx)),
-            close_label="Close",
-        )
-
     def _build_recent_item(self, tx: dict) -> MDCard:
         app = MDApp.get_running_app()
         amount = safe_float(tx.get("amount", 0.0))
         positive = amount >= 0
         sign = "+" if positive else "-"
         icon_name, icon_color = self._friendly_icon(tx)
+        detail_text = self._transfer_breakdown_text(tx)
         layout_scale = float(self.layout_scale or 1.0)
         text_scale = float(self.text_scale or 1.0)
         icon_scale = float(self.icon_scale or 1.0)
@@ -1146,24 +1126,18 @@ class DashboardScreen(PullToRefreshMixin, MDScreen):
 
         card = MDCard(
             size_hint_y=None,
-            height=dp(74 * layout_scale),
+            height=dp((98 if detail_text else 82) * layout_scale),
             radius=[dp(16 * layout_scale)],
             md_bg_color=app.ui_surface,
-            padding=[dp(10 * layout_scale), dp(8 * layout_scale), dp(12 * layout_scale), dp(8 * layout_scale)],
+            padding=[dp(10 * layout_scale), dp(10 * layout_scale), dp(12 * layout_scale), dp(10 * layout_scale)],
             line_color=[0.20, 0.23, 0.28, 0.62],
             elevation=0,
         )
-        card.bind(on_release=lambda *_args, record=dict(tx): self._show_recent_transaction_details(record))
-        row = MDBoxLayout(
-            orientation="horizontal",
-            spacing=dp(9 * layout_scale),
-            size_hint_y=None,
-            height=dp(50 * layout_scale),
-        )
+        row = MDBoxLayout(orientation="horizontal", spacing=dp(9 * layout_scale))
 
         icon_wrap = MDCard(
             size_hint=(None, None),
-            size=(dp(42 * layout_scale), dp(42 * layout_scale)),
+            size=(dp(44 * layout_scale), dp(44 * layout_scale)),
             radius=[dp(12 * layout_scale)],
             md_bg_color=icon_bg,
             line_color=icon_line,
@@ -1181,61 +1155,56 @@ class DashboardScreen(PullToRefreshMixin, MDScreen):
         )
         icon_wrap.add_widget(icon_button)
 
-        text_col = MDBoxLayout(
-            orientation="vertical",
-            spacing=dp(3 * layout_scale),
-            size_hint_x=1,
-            size_hint_y=None,
-            height=dp(42 * layout_scale),
+        text_col = MDBoxLayout(orientation="vertical", spacing=dp(2 * layout_scale))
+        text_col.add_widget(
+            MDLabel(
+                text=self._friendly_title(tx),
+                font_style="Title",
+                font_name=FONT_SEMIBOLD,
+                font_size=sp(15 * text_scale),
+                bold=True,
+                theme_text_color="Custom",
+                text_color=app.ui_text_primary,
+                shorten=True,
+                shorten_from="right",
+            )
         )
-        title_label = MDLabel(
-            text=self._friendly_title(tx),
-            font_style="Title",
-            font_name=FONT_SEMIBOLD,
-            font_size=sp(14 * text_scale),
-            bold=True,
-            theme_text_color="Custom",
-            text_color=app.ui_text_primary,
-            shorten=True,
-            shorten_from="right",
-            size_hint_y=None,
-            height=dp(21 * layout_scale),
-            max_lines=1,
+        text_col.add_widget(
+            MDLabel(
+                text=self._friendly_time(str(tx.get("timestamp", "") or "")),
+                font_style="Body",
+                font_name=FONT_REGULAR,
+                font_size=sp(11 * text_scale),
+                theme_text_color="Custom",
+                text_color=app.ui_text_secondary,
+            )
         )
-        title_label.bind(width=lambda label, width: setattr(label, "text_size", (width, None)))
-        text_col.add_widget(title_label)
-        time_label = MDLabel(
-            text=self._friendly_time(str(tx.get("timestamp") or tx.get("created_at") or "")),
-            font_style="Body",
-            font_name=FONT_REGULAR,
-            font_size=sp(10.5 * text_scale),
-            theme_text_color="Custom",
-            text_color=app.ui_text_secondary,
-            size_hint_y=None,
-            height=dp(17 * layout_scale),
-            max_lines=1,
-        )
-        time_label.bind(width=lambda label, width: setattr(label, "text_size", (width, None)))
-        text_col.add_widget(time_label)
+        if detail_text:
+            text_col.add_widget(
+                MDLabel(
+                    text=detail_text,
+                    font_style="Body",
+                    font_name=FONT_REGULAR,
+                    font_size=sp(10.5 * text_scale),
+                    theme_text_color="Custom",
+                    text_color=app.ui_text_secondary,
+                    shorten=True,
+                    shorten_from="right",
+                )
+            )
 
         amount_label = MDLabel(
             text=f"{sign} GHS {self._format_amount(abs(amount))}",
             size_hint_x=None,
             width=dp(124 * layout_scale),
-            size_hint_y=None,
-            height=dp(42 * layout_scale),
             halign="right",
             valign="center",
             font_name=FONT_SEMIBOLD,
-            font_size=sp(12.5 * text_scale),
+            font_size=sp(15 * text_scale),
             bold=True,
             theme_text_color="Custom",
             text_color=app.emerald if positive else app.error,
-            shorten=True,
-            shorten_from="left",
-            max_lines=1,
         )
-        amount_label.bind(width=lambda label, width: setattr(label, "text_size", (width, None)))
 
         row.add_widget(icon_wrap)
         row.add_widget(text_col)
@@ -1281,85 +1250,81 @@ class DashboardScreen(PullToRefreshMixin, MDScreen):
             or getattr(app, "user_name", "") or ""
         ).strip()
         greeting_name = full_name.split()[0] if full_name else ""
-        user_role = str(getattr(app, "user_role", "") or "").strip().lower()
-        user_is_agent = bool(getattr(app, "is_agent_active", False) or user_role == "agent")
+        user_is_agent = bool(getattr(app, "is_agent_active", False))
 
-        # Start independent reads together, but apply wallet and activity as soon
-        # as either arrives. Never make visible live balance wait behind a slow
-        # profile or agent lookup. Regular users do not need the agent-only route.
-        with ThreadPoolExecutor(max_workers=4, thread_name_prefix="dashboard-read") as executor:
-            futures = {
-                executor.submit(api_client.get, "/auth/me", headers=headers, timeout=(4, 8)): "profile",
-                executor.submit(api_client.get, "/wallet/me", headers=headers, timeout=(4, 8)): "wallet",
-                executor.submit(
-                    api_client.get,
-                    "/wallet/transactions/me",
-                    params={"limit": 8},
-                    headers=headers,
-                    timeout=(4, 8),
-                ): "transactions",
-            }
-            if user_is_agent:
-                futures[executor.submit(api_client.get, "/agents/me", headers=headers, timeout=(4, 8))] = "agent"
-
-            results = {}
-            for future in as_completed(futures):
-                kind = futures[future]
-                try:
-                    result = future.result()
-                except Exception:
-                    result = {"ok": False, "data": [] if kind == "transactions" else {}}
-                results[kind] = result
-                if kind in {"wallet", "transactions"}:
-                    Clock.schedule_once(
-                        lambda _dt, result=result, kind=kind: self._apply_dashboard_progress(
-                            kind=kind, result=result, token=token, sequence=sequence
-                        ),
-                        0,
-                    )
-
-        profile_result = results.get("profile", {"ok": False, "data": {}})
-        agent_result = results.get("agent", {"ok": False, "data": {}})
-        wallet_result = results.get("wallet", {"ok": False, "data": {}})
-        tx_result = results.get("transactions", {"ok": False, "data": []})
+        # These reads are independent. Run them together so dashboard latency is
+        # bounded by the slowest response instead of the sum of four timeouts.
+        profile_future = submit_background(
+            api_client.get, "/auth/me", headers=headers, timeout=(4, 8)
+        )
+        agent_future = submit_background(
+            api_client.get, "/agents/me", headers=headers, timeout=(4, 8)
+        )
+        wallet_future = submit_background(
+            api_client.get, "/wallet/me", headers=headers, timeout=(4, 8)
+        )
+        transactions_future = submit_background(
+            api_client.get,
+            "/wallet/transactions/me",
+            params={"limit": 8},
+            headers=headers,
+            timeout=(4, 8),
+        )
 
         # Login-time profile lookup can fail transiently. Recheck the authoritative
         # role on dashboard load so legitimate admins are not hidden by stale state.
-        candidate = profile_result.get("data", {})
-        if profile_result.get("ok") and isinstance(candidate, dict):
-            profile_payload = candidate
+        try:
+            profile_result = profile_future.result()
+            candidate = profile_result.get("data", {})
+            if profile_result.get("ok") and isinstance(candidate, dict):
+                profile_payload = candidate
+        except Exception:
+            profile_payload = None
 
-        agent_payload = agent_result.get("data", {})
-        if agent_result.get("ok") and isinstance(agent_payload, dict):
-            agent_status = str(agent_payload.get("status", "") or "").strip().lower()
-            is_agent_valid = agent_status == "active"
-        elif isinstance(agent_payload, dict):
-            detail = str(agent_payload.get("detail", "") or "").lower()
-            if "not found" in detail or "not registered" in detail:
-                agent_status = "not_registered"
-            elif "not active" in detail:
-                agent_status = "pending"
-            elif "forbidden" in detail:
-                agent_status = "pending"
+        try:
+            agent_result = agent_future.result()
+            agent_payload = agent_result.get("data", {})
+            if agent_result.get("ok") and isinstance(agent_payload, dict):
+                agent_status = str(agent_payload.get("status", "") or "").strip().lower()
+                is_agent_valid = agent_status == "active"
+            elif isinstance(agent_payload, dict):
+                detail = str(agent_payload.get("detail", "") or "").lower()
+                if "not found" in detail or "not registered" in detail:
+                    agent_status = "not_registered"
+                elif "not active" in detail:
+                    agent_status = "pending"
+                elif "forbidden" in detail:
+                    agent_status = "pending"
+        except Exception:
+            agent_status = agent_status or ""
 
         if user_is_agent and is_agent_valid:
             agent_status = "active"
 
-        wallet_payload = wallet_result.get("data", {})
-        if wallet_result.get("ok") and isinstance(wallet_payload, dict) and "balance" in wallet_payload:
-            wallet_data = wallet_payload
-            wallet_loaded = True
-        else:
-            raw_detail = self._extract_detail(wallet_payload) or "Unable to load wallet balance."
-            error_text = self._friendly_sync_message(raw_detail, "Unable to load wallet balance right now.")
+        try:
+            wallet_result = wallet_future.result()
+            wallet_payload = wallet_result.get("data", {})
+            if wallet_result.get("ok") and isinstance(wallet_payload, dict) and "balance" in wallet_payload:
+                wallet_data = wallet_payload
+                wallet_loaded = True
+            else:
+                raw_detail = self._extract_detail(wallet_payload) or "Unable to load wallet balance."
+                error_text = self._friendly_sync_message(raw_detail, "Unable to load wallet balance right now.")
+        except Exception:
+            error_text = "Connection issue. Check internet and try again."
 
-        tx_payload = tx_result.get("data", [])
-        if tx_result.get("ok") and isinstance(tx_payload, list):
-            tx_rows = [row for row in tx_payload if isinstance(row, dict)]
-            tx_loaded = True
-        elif not error_text:
-            raw_detail = self._extract_detail(tx_payload) or "Unable to load activity."
-            error_text = self._friendly_sync_message(raw_detail, "Unable to load activity right now.")
+        try:
+            tx_result = transactions_future.result()
+            tx_payload = tx_result.get("data", [])
+            if tx_result.get("ok") and isinstance(tx_payload, list):
+                tx_rows = [row for row in tx_payload if isinstance(row, dict)]
+                tx_loaded = True
+            elif not error_text:
+                raw_detail = self._extract_detail(tx_payload) or "Unable to load activity."
+                error_text = self._friendly_sync_message(raw_detail, "Unable to load activity right now.")
+        except Exception:
+            if not error_text:
+                error_text = "Unable to load activity right now."
 
         Clock.schedule_once(
             lambda _dt: self._apply_dashboard_data(
@@ -1376,34 +1341,6 @@ class DashboardScreen(PullToRefreshMixin, MDScreen):
                 sequence=sequence,
             )
         )
-
-    def _apply_dashboard_progress(self, *, kind: str, result: dict, token: str, sequence: int):
-        """Paint fast dashboard sections as soon as their live responses arrive."""
-        if sequence != self._load_sequence or not self.parent:
-            return
-        app = MDApp.get_running_app()
-        if app is None or str(getattr(app, "access_token", "") or "").strip() != token:
-            return
-        payload = result.get("data", {}) if isinstance(result, dict) else {}
-        if not result.get("ok"):
-            return
-
-        if kind == "wallet" and isinstance(payload, dict) and "balance" in payload:
-            try:
-                balance = float(payload.get("balance", 0.0) or 0.0)
-                if not math.isfinite(balance):
-                    return
-            except (TypeError, ValueError, OverflowError):
-                return
-            self.wallet_balance = balance
-            self.balance_loaded = True
-            self._update_balance_display()
-            self.balance_sync_label = "Updated just now"
-            self._save_wallet_balance_cache(balance)
-            self.dashboard_status = "Balance updated just now"
-        elif kind == "transactions" and isinstance(payload, list):
-            self._recent_activity_rows = [row for row in payload if isinstance(row, dict)]
-            self._render_recent_activity(self._recent_activity_rows)
 
     def _apply_dashboard_data(
         self,
@@ -1471,16 +1408,9 @@ class DashboardScreen(PullToRefreshMixin, MDScreen):
             self.wallet_balance = balance
             self.balance_loaded = True
             self._update_balance_display()
-            self.balance_sync_label = "Updated just now"
-            self._save_wallet_balance_cache(balance)
             self.dashboard_status = "Updated just now"
         else:
             self._update_balance_display()
-            self.balance_sync_label = (
-                "Saved balance · refresh unavailable"
-                if self.balance_loaded
-                else "Balance unavailable"
-            )
             self.dashboard_status = (
                 "Couldn’t refresh. Showing your last synced balance."
                 if self.balance_loaded
@@ -1496,18 +1426,6 @@ class DashboardScreen(PullToRefreshMixin, MDScreen):
                 self.dashboard_status = error_text
         if not error_text:
             self._last_warning_popup = ""
-            app = MDApp.get_running_app()
-            active_token = str(getattr(app, "access_token", "") or "").strip() if app else ""
-            fingerprint = hashlib.sha256(active_token.encode("utf-8")).hexdigest() if active_token else ""
-            if wallet_loaded and tx_loaded and fingerprint and fingerprint != self._welcome_popup_fingerprint:
-                self._welcome_popup_fingerprint = fingerprint
-                welcome_name = self._safe_first_name(greeting_name) or "back"
-                show_message_dialog(
-                    self,
-                    title="Welcome Back",
-                    message=f"Welcome {welcome_name}. Your dashboard is up to date and your live wallet balance is GHS {balance:,.2f}.",
-                    close_label="Continue",
-                )
         else:
             self._show_warning_popup(self._friendly_sync_message(error_text, "Dashboard sync is temporarily unavailable."))
         self._finish_pull_refresh()
@@ -1534,7 +1452,6 @@ class DashboardScreen(PullToRefreshMixin, MDScreen):
         self._is_loading = True
         self._load_sequence += 1
         sequence = self._load_sequence
-        self.balance_sync_label = "Refreshing live balance…" if self.balance_loaded else "Loading live balance…"
         self.dashboard_status = "Loading dashboard..."
         try:
             threading.Thread(target=self._load_dashboard_worker, args=(token, sequence), daemon=True).start()

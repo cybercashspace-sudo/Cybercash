@@ -137,4 +137,3 @@ def test_live_catalog_shows_every_provider_size_with_clear_name_and_price(
         item["package_id"] for item in packages
     ]
 
-

@@ -263,7 +263,7 @@ class AdminAgentsScreen(ActionScreen):
 
         actions = MDBoxLayout(orientation="horizontal", spacing=dp(10 * layout_scale), size_hint_y=None, height=dp(44 * layout_scale))
         normalized_status = (status or "").lower()
-        if normalized_status in {"pending", "pending_kyc", "pending_kyc_review"}:
+        if normalized_status in {"pending", "pending_kyc_review"}:
             actions.add_widget(
                 MDRaisedButton(
                     text="Review KYC",
@@ -366,7 +366,6 @@ class AdminAgentsScreen(ActionScreen):
 
     def update_agent_status(self, agent_id: int, new_status: str) -> None:
         verb = "suspend" if new_status == "suspended" else "reactivate"
-        success_text = "suspended" if new_status == "suspended" else "reactivated"
         self._set_feedback("Updating agent status...", "info")
         ok, payload = self._request(
             "PUT",
@@ -374,7 +373,7 @@ class AdminAgentsScreen(ActionScreen):
             payload={"status": new_status},
         )
         if ok:
-            self._set_feedback(f"Agent {success_text} successfully.", "success")
+            self._set_feedback(f"Agent {verb}d successfully.", "success")
             self.load_agents()
             return
         detail = self._extract_detail(payload) or f"Unable to {verb} agent."

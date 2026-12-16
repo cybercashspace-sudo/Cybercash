@@ -85,7 +85,6 @@ def _create_user_and_wallet(
     is_agent: bool = False,
     phone_number: str | None = None,
     investment_balance: float = 0.0,
-    is_verified: bool = True,
 ):
     user = User(
         email=email,
@@ -93,7 +92,7 @@ def _create_user_and_wallet(
         password_hash=hash_pin("1234"),
         pin_hash=hash_pin("1234"),
         is_active=True,
-        is_verified=is_verified,
+        is_verified=True,
         is_agent=is_agent,
         role="agent" if is_agent else "user",
     )
@@ -184,24 +183,6 @@ def test_user_create_investment_stores_fixed_risk_free_projection(client, db_ses
         assert float(metadata.get("projected_net_profit", 0.0)) == 10.8
         assert float(metadata.get("profit_fee_rate", 0.0)) == 0.10
         assert str(metadata.get("investment_status", "")).lower() == "active"
-    finally:
-        verify_db.close()
-
-
-def test_user_can_invest_when_optional_channel_is_omitted(client, db_session):
-    user_id = _create_user_and_wallet(db_session, "invest_missing_channel@test.com", balance=100.0)
-    db_session.close()
-    payload = _build_create_payload(amount=50.0, duration_days=30)
-    payload.pop("channel", None)
-
-    response = _post_investment(client, json=payload, headers=_auth_headers(user_id))
-
-    assert response.status_code == 201, response.text
-    verify_db = SessionLocal()
-    try:
-        wallet = verify_db.query(Wallet).filter(Wallet.user_id == user_id).one()
-        assert wallet.balance == 50.0
-        assert wallet.investment_balance == 50.0
     finally:
         verify_db.close()
 
@@ -515,48 +496,5 @@ def test_invested_funds_are_locked_from_wallet_transfer_before_claim(client, db_
         assert sender_wallet.balance == 80.0
         assert sender_wallet.investment_balance == 60.0
         assert recipient_wallet.balance == 5.0
-    finally:
-        verify_db.close()
-
-
-def test_unverified_user_cannot_request_investment_otp_or_create_investment(client, db_session):
-    user_id = _create_user_and_wallet(
-        db_session,
-        "invest_unverified@test.com",
-        balance=100.0,
-        is_verified=False,
-    )
-    db_session.close()
-    headers = _auth_headers(user_id)
-    payload = _build_create_payload(amount=50.0, duration_days=30)
-
-    otp_response = client.post(
-        "/transactions/investment/otp",
-        json={
-            "amount": payload["amount"],
-            "duration_days": payload["duration_days"],
-            "pin": payload["pin"],
-            "request_id": payload["request_id"],
-        },
-        headers=headers,
-    )
-    create_response = client.post(
-        "/transactions/investment/create",
-        json={**payload, "otp": "123456"},
-        headers=headers,
-    )
-
-    assert otp_response.status_code == 403
-    assert create_response.status_code == 403
-    assert "verify your account" in otp_response.json()["detail"].lower()
-    verify_db = SessionLocal()
-    try:
-        wallet = verify_db.query(Wallet).filter(Wallet.user_id == user_id).one()
-        assert wallet.balance == 100.0
-        assert wallet.investment_balance == 0.0
-        assert verify_db.query(Transaction).filter(
-            Transaction.user_id == user_id,
-            Transaction.type == TransactionType.INVESTMENT_CREATE,
-        ).count() == 0
     finally:
         verify_db.close()

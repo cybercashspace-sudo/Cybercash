@@ -1,4 +1,3 @@
-import json
 from kivy.lang import Builder
 from kivy.properties import BooleanProperty, StringProperty
 import uuid
@@ -197,13 +196,6 @@ KV = """
                             disabled: root.submitting
                             on_release: root.purchase_airtime()
 
-                        MDTextButton:
-                            text: "Check order status"
-                            theme_text_color: "Custom"
-                            text_color: GOLD
-                            disabled: not root.active_order_id or root.submitting
-                            on_release: root.check_airtime_status()
-
                 MDLabel:
                     text: root.feedback_text
                     theme_text_color: "Custom"
@@ -232,7 +224,6 @@ class AirtimeScreen(ActionScreen):
     network_source_manual = BooleanProperty(False)
     submitting = BooleanProperty(False)
     _order_request_key = StringProperty("")
-    active_order_id = StringProperty("")
 
     def on_pre_enter(self):
         if not self.feedback_text:
@@ -317,34 +308,6 @@ class AirtimeScreen(ActionScreen):
             return "MTN"
         return text
 
-    def check_airtime_status(self):
-        if self.submitting or not self.active_order_id:
-            return
-        self.submitting = True
-        try:
-            ok, payload = self._request("GET", f"/api/airtime/purchase/{self.active_order_id}/status")
-        finally:
-            self.submitting = False
-        if not ok or not isinstance(payload, dict):
-            detail = self._extract_detail(payload) or "We could not refresh this order yet. Please try again."
-            self._show_popup("Status Unavailable", detail)
-            return
-        raw_meta = payload.get("metadata_json", "")
-        try:
-            metadata = json.loads(raw_meta) if isinstance(raw_meta, str) else (raw_meta or {})
-        except (TypeError, ValueError):
-            metadata = {}
-        receipt = metadata.get("provider_response", {}) if isinstance(metadata, dict) else {}
-        state = str(receipt.get("order_status") or payload.get("status") or "processing").lower()
-        messages = {"delivered":"Airtime delivered successfully.",
-            "processing":"Your airtime is still processing. Check again in a few seconds.",
-            "failed":"The provider refunded this order. Our team has been notified to complete it manually.",
-            "cancelled":"The order was cancelled and your payment was returned.",
-            "manual_review":"Our team is completing this order manually after the provider refund."}
-        message = messages.get(state, "Your order is being confirmed. Please check again shortly.")
-        self._set_feedback(message, "success" if state == "delivered" else "info")
-        self._show_popup("Airtime Status", message)
-
     def purchase_airtime(self):
         if self.submitting:
             return
@@ -355,62 +318,46 @@ class AirtimeScreen(ActionScreen):
         network = self._normalize_network(network_raw or inferred)
 
         if not phone or len(phone) != 10:
-            self._set_feedback("Please enter a valid phone number.", "error")
-            self._show_popup("Invalid Number", "Use a valid 10-digit Ghana phone number.")
+            self._set_feedback("Use a valid 10-digit Ghana phone number.", "error")
             return
         if amount <= 0:
-            self._set_feedback("Please enter a valid airtime amount.", "error")
-            self._show_popup("Invalid Amount", "Airtime amount must be greater than zero.")
+            self._set_feedback("Enter an airtime amount greater than zero.", "error")
             return
         if network not in {"MTN", "VODAFONE", "AIRTELTIGO"}:
-            self._set_feedback("Please enter a valid network.", "error")
-            self._show_popup("Invalid Network", "Use MTN, Telecel, or AirtelTigo.")
+            self._set_feedback("Choose MTN, Telecel, or AirtelTigo.", "error")
             return
 
+        order_payload = {"network": network, "phone": phone, "amount": amount}
+        pending_payload = getattr(self, "_pending_order_payload", None)
+        if pending_payload != order_payload:
+            self._order_request_key = uuid.uuid4().hex
+            self._pending_order_payload = order_payload
+
         self.submitting = True
-        self._set_feedback("Sending your order securely to the airtime provider...", "info")
-        started = self._request_async(
+        self._set_feedback("Submitting your order...", "info")
+        self._request_async(
             "POST",
             "/api/airtime/purchase",
-            payload={"network": network, "phone": phone, "amount": amount},
+            payload=order_payload,
             extra_headers={"Idempotency-Key": self._order_request_key},
-            on_complete=self._finish_airtime_purchase,
+            callback=self._on_airtime_order_result,
         )
-        if not started:
-            self.submitting = False
-            self._set_feedback("Could not start your order. Please try again.", "error")
-            self._show_popup("Purchase Failed", "Could not start your order. Please try again.")
 
-    def _finish_airtime_purchase(self, ok, payload):
+    def _on_airtime_order_result(self, ok, payload):
         self.submitting = False
+        self._finish_pull_refresh()
         if ok and isinstance(payload, dict):
             tx_id = payload.get("id")
-            raw_meta = payload.get("metadata_json", "")
-            try:
-                metadata = json.loads(raw_meta) if isinstance(raw_meta, str) else (raw_meta or {})
-            except (TypeError, ValueError):
-                metadata = {}
-            receipt = metadata.get("provider_response", {}) if isinstance(metadata, dict) else {}
-            order_state = str(receipt.get("order_status") or "processing").lower()
-            self.active_order_id = str(tx_id or "")
-            if order_state == "delivered":
-                msg = "Airtime delivered successfully."
-            elif order_state == "failed" and receipt.get("refunded"):
-                msg = "The provider refunded this order. Our team has been notified to complete it manually; your wallet debit remains reserved until completion."
-            else:
-                msg = "Order accepted and processing. Your wallet has been charged once. Check the order status for updates."
+            msg = "Order received. Your airtime will be completed manually; the amount is reserved until processing finishes."
             if tx_id:
                 msg += f" Reference: AIR-{tx_id}."
             self._order_request_key = uuid.uuid4().hex
+            self._pending_order_payload = None
             self._set_feedback(msg, "success")
-            self._show_popup("Airtime Update", msg)
-            self._finish_pull_refresh()
             return
 
         detail = self._extract_detail(payload) or "Unable to complete airtime purchase."
         self._set_feedback(detail, "error")
-        self._show_popup("Purchase Failed", detail)
-        self._finish_pull_refresh()
 
 
 Builder.load_string(KV)

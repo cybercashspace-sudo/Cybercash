@@ -18,4 +18,3 @@ class VerifyPaymentResponse(BaseModel):
     credited_amount: Optional[float] = None
     wallet_balance: Optional[float] = None
     # Add more fields if needed, e.g., transaction details, amount, currency
-

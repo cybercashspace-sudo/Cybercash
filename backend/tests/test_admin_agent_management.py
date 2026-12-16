@@ -1,4 +1,4 @@
-from backend.core.security import create_access_token
+﻿from backend.core.security import create_access_token
 from backend.models import Agent, AgentProfile, User
 
 
@@ -103,4 +103,3 @@ def test_non_admin_cannot_manage_agent_status(client, db_session):
     )
 
     assert response.status_code == 403
-

@@ -150,4 +150,3 @@ class CardSpendRequest(TransactionSecurityContext):
     fx_margin: float = Field(default=0.0, ge=0)
     use_card_balance: bool = False
     extra_metadata: Optional[Dict[str, Any]] = None
-

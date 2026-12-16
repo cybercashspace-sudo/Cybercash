@@ -18,7 +18,6 @@ from .risk_event import RiskEvent
 from .bundle_catalog import BundleCatalog
 from .commission import Commission
 from .agent_profile import AgentProfile
-from .agent_kyc_email_outbox import AgentKycEmailOutbox
 from .airtime_cash import AirtimeCashSale, AirtimeCashSmsLog
 from .airtime_cash_review_outbox import AirtimeCashReviewOutbox
 from .data_order import DataOrder
@@ -28,12 +27,12 @@ from .notification import UserNotification
 from .transfer_email_outbox import TransferEmailOutbox
 from .airtime_order_email_outbox import AirtimeOrderEmailOutbox
 from .data_bundle_email_outbox import DataBundleEmailOutbox
-from .bill_order_email_outbox import BillOrderEmailOutbox
 from .transaction_email_outbox import TransactionEmailOutbox
 from .crypto_transaction_email_outbox import CryptoTransactionEmailOutbox
+from .app_release import AppRelease
+from .agent_kyc_email_outbox import AgentKycEmailOutbox
+from .app_download import AppDownloadRelease
+from .bill_order_email_outbox import BillOrderEmailOutbox
 from .checker_order import AgentCheckerOrder
-
 from .device_push_token import DevicePushToken
 from .push_notification_outbox import PushNotificationOutbox
-
-from .app_download import AppDownloadRelease
