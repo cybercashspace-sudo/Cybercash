@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
+
 from core.dashboard_cache import load_dashboard_cache, save_dashboard_cache
 from services.base_service import BaseApiService
 from services.transaction_service import TransactionService as AppTransactionService
@@ -49,10 +51,17 @@ class HomeService(BaseApiService):
         return {}
 
     def get_dashboard(self) -> dict:
-        profile = self.get_profile()
-        wallet = self.get_wallet()
-        transactions = self.get_transactions()
-        notifications = self.get_notifications()
+        # Dashboard data is independent; fetch concurrently so slow endpoints do
+        # not make users wait for several sequential network timeouts.
+        with ThreadPoolExecutor(max_workers=4, thread_name_prefix="cybercash-dashboard") as executor:
+            profile_future = executor.submit(self.get_profile)
+            wallet_future = executor.submit(self.get_wallet)
+            transactions_future = executor.submit(self.get_transactions)
+            notifications_future = executor.submit(self.get_notifications)
+            profile = profile_future.result()
+            wallet = wallet_future.result()
+            transactions = transactions_future.result()
+            notifications = notifications_future.result()
         payload = {
             "profile": profile,
             "wallet": wallet,

@@ -12,8 +12,8 @@ def _method_source(path: str, method_name: str) -> str:
 
 def test_shared_async_request_dispatches_network_work_and_ui_callback():
     source = _method_source("core/screen_actions.py", "_request_async")
-    assert "threading.Thread" in source
-    assert "self._request(method, path, **request_kwargs)" in source
+    assert "submit_background(worker)" in source
+    assert "self._request(" in source
     assert "Clock.schedule_once" in source
 
 
@@ -43,7 +43,12 @@ def test_dashboard_live_reads_run_concurrently_in_background_workers():
         assert f"executor.submit({read})" in home_method
 
     dashboard_method = _method_source("screens/dashboard.py", "_load_dashboard_worker")
-    assert "ThreadPoolExecutor" in dashboard_method
+    assert dashboard_method.count("submit_background(") >= 4
     for path in ("/auth/me", "/agents/me", "/wallet/me", "/wallet/transactions/me"):
         assert f'"{path}"' in dashboard_method
+    first_result_wait = dashboard_method.index(".result()")
+    assert all(
+        dashboard_method.index("submit_background(", start) < first_result_wait
+        for start in [dashboard_method.index("submit_background(")]
+    )
     assert "Clock.schedule_once" in dashboard_method
