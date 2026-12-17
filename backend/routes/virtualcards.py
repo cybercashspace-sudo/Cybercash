@@ -40,12 +40,23 @@ async def _get_owned_virtual_card(db: AsyncSession, user_id: int, card_id: int) 
     return card
 
 
-async def _get_card_transactions(db: AsyncSession, user_id: int, card_id: int) -> list[Transaction]:
-    result = await db.execute(
+async def _get_card_transactions(
+    db: AsyncSession,
+    user_id: int,
+    card_id: int,
+    *,
+    limit: int | None = None,
+) -> list[Transaction]:
+    query = (
         select(Transaction)
         .filter(Transaction.user_id == user_id)
-        .order_by(Transaction.timestamp.desc())
+        .order_by(Transaction.timestamp.desc(), Transaction.id.desc())
     )
+    # The screen needs recent activity only. Bound this read so card refresh
+    # cost stays predictable for accounts with long transaction histories.
+    if limit is not None and limit > 0:
+        query = query.limit(limit)
+    result = await db.execute(query)
     transactions = []
     for tx in result.scalars().all():
         tx_type = normalize_transaction_type(str(tx.type or ""))
@@ -204,7 +215,7 @@ async def get_virtual_card_transactions(
     """
     try:
         await _get_owned_virtual_card(db, current_user.id, card_id)
-        transactions = await _get_card_transactions(db, current_user.id, card_id)
+        transactions = await _get_card_transactions(db, current_user.id, card_id, limit=300)
         filtered = []
         for tx in transactions:
             filtered.append({

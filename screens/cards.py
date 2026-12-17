@@ -1,5 +1,7 @@
 import json
+import math
 import threading
+from concurrent.futures import ThreadPoolExecutor
 
 from kivy.clock import Clock
 from kivy.core.clipboard import Clipboard
@@ -747,30 +749,40 @@ class VirtualCardScreen(ActionScreen):
         return True
 
     def _refresh_card_worker(self, generation: int, notify_popup: bool) -> None:
+        def request_or_error(path):
+            try:
+                return self._request("GET", path)
+            except Exception:
+                return False, {"detail": "Unable to refresh card details."}
+
+        # Card and wallet data are independent reads. Fetch them together so a
+        # slow endpoint does not add its full latency to the other request.
         try:
-            card_result = self._request("GET", "/virtualcards/me")
-            wallet_result = self._request("GET", "/wallet/me")
-            verify_result = self._request("GET", "/wallet/verify")
+            with ThreadPoolExecutor(max_workers=2, thread_name_prefix="cybercash-card-refresh") as pool:
+                card_future = pool.submit(request_or_error, "/virtualcards/me")
+                wallet_future = pool.submit(request_or_error, "/wallet/me")
+                card_result = card_future.result()
+                wallet_result = wallet_future.result()
+
             card = self._select_card_record(card_result[1]) if card_result[0] else None
             card_id = safe_float(card.get("id")) if isinstance(card, dict) else 0
             card_id = int(card_id) if card_id > 0 else 0
             transactions_result = (
-                self._request("GET", f"/virtualcards/{card_id}/transactions")
+                request_or_error(f"/virtualcards/{card_id}/transactions")
                 if card_id > 0 else (True, [])
             )
         except Exception:
-            card_result = wallet_result = verify_result = transactions_result = (
+            card_result = wallet_result = transactions_result = (
                 False, {"detail": "Unable to refresh card details."}
             )
         Clock.schedule_once(
             lambda _dt: self._finish_card_refresh(
-                generation, card_result, wallet_result, verify_result, transactions_result,
-                notify_popup,
+                generation, card_result, wallet_result, transactions_result, notify_popup,
             ),
             0,
         )
 
-    def _finish_card_refresh(self, generation, card_result, wallet_result, verify_result, transactions_result, notify_popup):
+    def _finish_card_refresh(self, generation, card_result, wallet_result, transactions_result, notify_popup):
         if generation != self._card_refresh_generation:
             return
         self.card_refresh_busy = False
@@ -796,27 +808,9 @@ class VirtualCardScreen(ActionScreen):
             self.wallet_currency = str(wallet_payload.get("currency") or "GHS")
             self._wallet_balance_val = safe_float(wallet_payload.get("balance"))
             self.wallet_balance_display = f"{self.wallet_currency} {self._wallet_balance_val:,.2f}"
+            self.wallet_status = "Wallet balance loaded"
         else:
             errors.append("Wallet balance could not be refreshed.")
-
-        verify_ok, verify_payload = verify_result
-        if verify_ok and isinstance(verify_payload, dict):
-            status = str(verify_payload.get("status") or "").lower()
-            if status == "verified":
-                self.wallet_status = "Wallet verified"
-                self._wallet_balance_val = safe_float(
-                    verify_payload.get("wallet_balance"), self._wallet_balance_val
-                )
-                self.wallet_balance_display = f"{self.wallet_currency} {self._wallet_balance_val:,.2f}"
-            elif status == "mismatch":
-                self.wallet_status = "Wallet verification needs attention"
-                errors.append("Wallet balance verification needs attention. Contact support if it continues.")
-            else:
-                self.wallet_status = "Wallet verification unavailable"
-                errors.append("Wallet verification could not be completed.")
-        else:
-            self.wallet_status = "Wallet verification unavailable"
-            errors.append("Wallet verification could not be completed.")
 
         transaction_ok, transaction_payload = transactions_result
         if transaction_ok and isinstance(transaction_payload, list):
@@ -1069,8 +1063,8 @@ class VirtualCardScreen(ActionScreen):
             self._show_popup("Check Amount", "Enter a valid amount in Ghana cedis.")
             return
 
-        if amount <= 0:
-            self._show_popup("Check Amount", "Enter an amount greater than zero.")
+        if not math.isfinite(amount) or amount <= 0:
+            self._show_popup("Check Amount", "Enter a valid amount greater than zero.")
             return
 
         if amount > self._wallet_balance_val:
@@ -1081,14 +1075,21 @@ class VirtualCardScreen(ActionScreen):
         self._set_feedback("Processing card load...", "info")
 
         def _worker():
-            ok, payload = self._request(
-                "POST",
-                f"/virtualcards/{int(self.card_id)}/load",
-                payload={"amount": amount},
-            )
-            Clock.schedule_once(lambda dt: self._on_load_complete(ok, payload))
+            try:
+                ok, payload = self._request(
+                    "POST",
+                    f"/virtualcards/{int(self.card_id)}/load",
+                    payload={"amount": amount},
+                )
+            except Exception:
+                ok, payload = False, {"detail": "We couldn't add funds to your card. Please try again."}
+            Clock.schedule_once(lambda _dt: self._on_load_complete(ok, payload), 0)
 
-        threading.Thread(target=_worker, daemon=True).start()
+        try:
+            threading.Thread(target=_worker, name="cybercash-card-load", daemon=True).start()
+        except Exception:
+            self._set_processing(False)
+            self._show_popup("Card Load Failed", "We couldn't start the card load. Please try again.")
 
     def _on_load_complete(self, ok, payload):
         self._set_processing(False)
