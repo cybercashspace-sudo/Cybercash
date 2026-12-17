@@ -1,1 +1,171 @@
-YªçŠx-®éÜj×¢ëiºÚ+Š§j[h‘éÜ¢éíß}5N‹Z–‹­¦ëeŠw¬Õ¥µÁ½ÉÐ½Ì)™É½´‘½Ñ•¹Ø¥µÁ½ÉÐ‘½Ñ•¹Ù}Ù…±Õ•Ì°±½…‘}‘½Ñ•¹Ø()}	-9}%H€ô½Ì¹Á…Ñ ¹‘¥É¹…µ”¡½Ì¹Á…Ñ ¹‘¥É¹…µ”¡½Ì¹Á…Ñ ¹…‰ÍÁ…Ñ ¡}}™¥±•}|¤¤¤)}I==Q}%H€ô½Ì¹Á…Ñ ¹‘¥É¹…µ”¡}	-9}%H¤((Œ1½…Ñ¡”Í¡…É•É½½Ð€¹•¹Ø™¥ÉÍÐ°Ñ¡•¸±•Ð‰…­•¹¼¹•¹Ø½Ù•ÉÉ¥‘”‰…­•¹µ½¹±äÍ•É•ÑÌ¸)±½…‘}‘½Ñ•¹Ø¡½Ì¹Á…Ñ ¹©½¥¸¡}I==Q}%H°€ˆ¹•¹Øˆ¤¤)}	-9}9X€ô‘½Ñ•¹Ù}Ù…±Õ•Ì¡½Ì¹Á…Ñ ¹©½¥¸¡}	-9}%H°€ˆ¹•¹Øˆ¤¤)™½È}­•ä°}Ù…±Õ”¥¸}	-9}9X¹¥Ñ•µÌ ¤è(€€€€ŒµÁÑä±½…°Á±…•¡½±‘•ÉÌÍ¡½Õ±¹½Ð•É…Í”„Ù…±¥Í¡…É•½È‘•Á±½å•Ù…±Õ”¸(€€€¥˜}Ù…±Õ”¥Ì¹½Ð9½¹”…¹ÍÑÈ¡}Ù…±Õ”¤¹ÍÑÉ¥À ¤è(€€€€€€€½Ì¹•¹Ù¥É½¹m}­•åt€ôÍÑÈ¡}Ù…±Õ”¤()±…ÍÌM•ÑÑ¥¹Ìè(€€€9X€ô½Ì¹•Ñ•¹Ø ‰9Xˆ°€‰‘•Ù•±½Áµ•¹Ðˆ¤(€€€	-9}UI0€ô€ (€€€€€€€½Ì¹•Ñ•¹Ø ‰	-9}UI0ˆ°€ˆˆ¤(€€€€€€€½È½Ì¹•Ñ•¹Ø ‰AU	1%}	-9}UI0ˆ°€ˆˆ¤(€€€€€€€½È€ ‰¡ÑÑÁÌè¼½…Á¤¹å‰•É…Í ¹ÍÁ…”ˆ¥˜9X¹±½Ý•È ¤¥¸ì‰ÁÉ½ˆ°€‰ÁÉ½‘ÕÑ¥½¸ˆ°€‰±¥Ù”‰ô•±Í”€‰¡ÑÑÀè¼½±½…±¡½ÍÐèàÀÀÀˆ¤(€€€€¤((€€€ME11!5e}Q	M}UI0€ô½Ì¹•Ñ•¹Ø ‰Q	M}UI0ˆ¤((€€€MIQ}-d€ô½Ì¹•Ñ•¹Ø ‰MIQ}-dˆ°€ˆˆ¤(€€€-e}9IeAQ%=9}-d€ô½Ì¹•Ñ•¹Ø ‰-e}9IeAQ%=9}-dˆ°€ˆˆ¤(€€€1=I%Q!4€ô½Ì¹•Ñ•¹Ø ‰1=I%Q!4ˆ°€‰!LÈÔØˆ¤(€€€MM}Q=-9}aA%I}5%9UQL€ô¥¹Ð¡½Ì¹•Ñ•¹Ø ‰MM}Q=-9}aA%I}5%9UQLˆ°€ÄÐÐÀ¤¤((€€€5%1}UMI95€ô½Ì¹•Ñ•¹Ø ‰5%1}UMI95ˆ¤(€€€5%1}AMM]=I€ô½Ì¹•Ñ•¹Ø ‰5%1}AMM]=Iˆ¤(€€€5%1}I=4€ô½Ì¹•Ñ•¹Ø ‰5%1}I=4ˆ¤(€€€5%1}A=IP€ô¥¹Ð¡½Ì¹•Ñ•¹Ø ‰5%1}A=IPˆ°€ÔàÜ¤¤(€€€5%1}MIYH€ô½Ì¹•Ñ•¹Ø ‰5%1}MIYHˆ¤(€€€5%1}I=5}95€ô½Ì¹•Ñ•¹Ø ‰5%1}I=5}95ˆ°€‰e	HM ˆ¤(€€€5%1}1==}UI0€ô€ (€€€€€€€½Ì¹•Ñ•¹Ø ‰5%1}1==}UI0ˆ¤(€€€€€€€½È€‰¡ÑÑÁÌè¼½É…Ü¹¥Ñ¡Õ‰ÕÍ•É½¹Ñ•¹Ð¹½´½å‰•É…Í¡ÍÁ…”µÍÕ‘¼½å‰•É…Í ½½‘•àµ‰É…¹‘•µ…Á¬µµ…¥¸½…ÍÍ•ÑÌ½¡½µ”¼ÀÅ}‰É…¹‘¥¹œ½å‰•É}…Í¡}Í¡¥•±‘}±½¼¹Á¹œˆ(€€€€¤¹ÍÑÉ¥À ¤(€€€5%1}Q%5=UQ}M=9L€ôµ…à Ô°µ¥¸ ÌÀ°¥¹Ð¡½Ì¹•Ñ•¹Ø ‰5%1}Q%5=UQ}M=9Lˆ°€ˆÄÔˆ¤¤¤¤(€€€5%1}AI=Y%H€ôÍÑÈ¡½Ì¹•Ñ•¹Ø ‰5%1}AI=Y%Hˆ°€‰…ÕÑ¼ˆ¤½È€‰…ÕÑ¼ˆ¤¹ÍÑÉ¥À ¤¹±½Ý•È ¤(€€€IM9}A%}-d€ô½Ì¹•Ñ•¹Ø ‰IM9}A%}-dˆ°€ˆˆ¤(€€€%IQ%5}=II}5%0€ô½Ì¹•Ñ•¹Ø ‰%IQ%5}=II}5%0ˆ°€‰å‰•É…Í¡ÍÁ…•µ…¥°¹½´ˆ¤¹ÍÑÉ¥À ¤(€€€Q}	U91}=II}5%0€ô€‰å‰•É…Í¡ÍÁ…•µ…¥°¹½´ˆ(€€€	%11}=II}5%0€ô½Ì¹•Ñ•¹Ø ‰	%11}=II}5%0ˆ°€‰å‰•É…Í¡ÍÁ…•µ…¥°¹½´ˆ¤¹ÍÑÉ¥À ¤(€€€!U	Q1}UQ èÍÑÈ€ô½Ì¹•Ñ•¹Ø ‰!U	Q1}UQ ˆ°€ˆˆ¤(€€€!U	Q1}	M}UI0èÍÑÈ€ô½Ì¹•Ñ•¹Ø ‰!U	Q1}	M}UI0ˆ°€‰¡ÑÑÁÌè¼½…Á¤µ½ÑÀ¹¡Õ‰Ñ•°¹½´ˆ¤(€€€!U	Q1}M9I}%èÍÑÈ€ô½Ì¹•Ñ•¹Ø ‰!U	Q1}M9I}%ˆ°€‰å‰•É…Í ˆ¤(€€€!U	Q1}=U9QIe}=èÍÑÈ€ô½Ì¹•Ñ•¹Ø ‰!U	Q1}=U9QIe}=ˆ°€‰ ˆ¤(€€€!U	Q1}Q%5=UQ}M=9Lè™±½…Ð€ô™±½…Ð¡½Ì¹•Ñ•¹Ø ‰!U	Q1}Q%5=UQ}M=9Lˆ°€ÄÀ¤¤((€€€9Q}I%MQIQ%=9}è™±½…Ð€ô™±½…Ð¡½Ì¹•Ñ•¹Ø ‰9Q}I%MQIQ%=9}ˆ°€ÄÀÀ¸À¤¤(€€€9Q}MQIQUA}1=9}5=U9Pè™±½…Ð€ô™±½…Ð¡½Ì¹•Ñ•¹Ø ‰9Q}MQIQUA}1=9}5=U9Pˆ°€ÔÀ¸À¤¤(€€€%IQ%5}M!}Ae=UQ}IQè™±½…Ð€ô™±½…Ð¡½Ì¹•Ñ•¹Ø ‰%IQ%5}M!}Ae=UQ}IQˆ°€À¸àÀ¤¤(€€€%IQ%5}M!}5%9}5=U9Pè™±½…Ð€ô™±½…Ð¡½Ì¹•Ñ•¹Ø ‰%IQ%5}M!}5%9}5=U9Pˆ°€Ä¸À¤¤(€€€%IQ%5}M!}5a}5=U9Pè™±½…Ð€ô™±½…Ð¡½Ì¹•Ñ•¹Ø ‰%IQ%5}M!}5a}5=U9Pˆ°€ÄÀÀÀ¸À¤¤(€€€%IQ%5}M!}59U1}IY%]}Q!IM!=1è™±½…Ð€ô™±½…Ð¡½Ì¹•Ñ•¹Ø ‰%IQ%5}M!}59U1}IY%]}Q!IM!=1ˆ°€ÈÀÀ¸À¤¤(€€€%IQ%5}M!}5I!9Q}5Q8èÍÑÈ€ô½Ì¹•Ñ•¹Ø ‰%IQ%5}M!}5I!9Q}5Q8ˆ°€ˆÀÈÐÜØàäÄàÐˆ¤(€€€%IQ%5}M!}5I!9Q}Q10èÍÑÈ€ô½Ì¹•Ñ•¹Ø ‰%IQ%5}M!}5I!9Q}Q10ˆ°€ˆÀÔÀÀÔØÀÀÜÐˆ¤(€€€%IQ%5}M!}5I!9Q}%IQ1Q%<èÍÑÈ€ô½Ì¹•Ñ•¹Ø ‰%IQ%5}M!}5I!9Q}%IQ1Q%<ˆ°€ˆÀÈÜäÀÀÀÀÀÀˆ¤(€€€%IQ%5}M!}5I!9Q}U1PèÍÑÈ€ô½Ì¹•Ñ•¹Ø ‰%IQ%5}M!}5I!9Q}U1Pˆ°€ˆÀÈÐÜØàäÄàÐˆ¤(€€€%IQ%5}M!}%IQ1Q%=}9	1è‰½½°€ô€ (€€€€€€€ÍÑÈ¡½Ì¹•Ñ•¹Ø ‰%IQ%5}M!}%IQ1Q%=}9	1ˆ°€‰™…±Í”ˆ¤¤¹ÍÑÉ¥À ¤¹±½Ý•È ¤(€€€€€€€¥¸ìˆÄˆ°€‰ÑÉÕ”ˆ°€‰å•Ìˆ°€‰½¸‰ô(€€€€¤(€€€%IQ%5}M!}M5M}]	!==-}Q=-8èÍÑÈ€ô½Ì¹•Ñ•¹Ø ‰%IQ%5}M!}M5M}]	!==-}Q=-8ˆ°€ˆˆ¤(€€€%IQ%5}M!}5=5=}11	-}UI0èÍÑÈ€ô½Ì¹•Ñ•¹Ø ‰%IQ%5}M!}5=5=}11	-}UI0ˆ°€ˆˆ¤(€€€MI=]}5%9}1}5=U9Q}!Lè™±½…Ð€ô™±½…Ð¡½Ì¹•Ñ•¹Ø ‰MI=]}5%9}1}5=U9Q}!Lˆ°€ÈÀ¸À¤¤(€€€MI=]}IQ}}!Lè™±½…Ð€ô™±½…Ð¡½Ì¹•Ñ•¹Ø ‰MI=]}IQ}}!Lˆ°€Ô¸À¤¤(€€€MI=]}I1M}}!Lè™±½…Ð€ô™±½…Ð¡½Ì¹•Ñ•¹Ø ‰MI=]}I1M}}!Lˆ°€Ô¸À¤¤(€€€%9YMQ59Q}5%9}5=U9Q}!Lè™±½…Ð€ô™±½…Ð¡½Ì¹•Ñ•¹Ø ‰%9YMQ59Q}5%9}5=U9Q}!Lˆ°€ÄÀ¸À¤¤(€€€%9YMQ59Q}5%9}eLè¥¹Ð€ô¥¹Ð¡½Ì¹•Ñ•¹Ø ‰%9YMQ59Q}5%9}eLˆ°€Ü¤¤(€€€%9YMQ59Q}5a}eLè¥¹Ð€ô¥¹Ð¡½Ì¹•Ñ•¹Ø ‰%9YMQ59Q}5a}eLˆ°€ÌØÔ¤¤(€€€%9YMQ59Q}I%M-}I}99U1}IQè™±½…Ð€ô™±½…Ð¡½Ì¹•Ñ•¹Ø ‰%9YMQ59Q}I%M-}I}99U1}IQˆ°€ÄÈ¸À¤¤(€€€%9YMQ59Q}AI=%Q}}IQè™±½…Ð€ô™±½…Ð¡½Ì¹•Ñ•¹Ø ‰%9YMQ59Q}AI=%Q}}IQ}5¶‰žËkºwµçH€ô½Ì¹•Ñ•¹Ø ‰	%99}A%}-dˆ°€ˆˆ¤(€€€	%99}A%}MIPèÍÑÈ€ô½Ì¹•Ñ•¹Ø ‰	%99}A%}MIPˆ°€ˆˆ¤(€€€€ŒAÉ•™•ÉÉ•¹…µ”€¡µ…Ñ¡•ÌÉ½½Ð€¹•¹Ø¤ì™…±±Ì‰…¬Ñ¼±•…ä	%99}A%}MIP¸(€€€	%99}MIQ}-dèÍÑÈ€ô½Ì¹•Ñ•¹Ø ‰	%99}MIQ}-dˆ°€ˆˆ¤½È½Ì¹•Ñ•¹Ø ‰	%99}A%}MIPˆ°€ˆˆ¤(€€€	%99}	M}UI0èÍÑÈ€ô½Ì¹•Ñ•¹Ø ‰	%99}	M}UI0ˆ°€‰¡ÑÑÁÌè¼½…Á¤¹‰¥¹…¹”¹½´ˆ¤(€€€	%99}Q%5=UQ}M=9Lè™±½…Ð€ô™±½…Ð¡½Ì¹•Ñ•¹Ø ‰	%99}Q%5=UQ}M=9Lˆ°€ÄÀ¸À¤¤(€€€	%99}IY}]%9=\è¥¹Ð€ô¥¹Ð¡½Ì¹•Ñ•¹Ø ‰	%99}IY}]%9=\ˆ°€ÔÀÀÀ¤¤(€€€	%99}]%Q!I]1M}9	1è‰½½°€ôÍÑÈ¡½Ì¹•Ñ•¹Ø ‰	%99}]%Q!I]1M}9	1ˆ°€‰™…±Í”ˆ¤½È€‰™…±Í”ˆ¤¹ÍÑÉ¥À ¤¹±½Ý•È ¤¥¸ì(€€€€€€€€ˆÄˆ°(€€€€€€€€‰ÑÉÕ”ˆ°(€€€€€€€€‰å•Ìˆ°(€€€€€€€€‰½¸ˆ°(€€€ô((€€€€ŒA…åÍÑ…¬A$É•‘•¹Ñ¥…±Ì(€€€AeMQ-}AU	1%}-dèÍÑÈ€ô€ (€€€€€€€½Ì¹•Ñ•¹Ø ‰AeMQ-}AU	1%}-dˆ°€ˆˆ¤(€€€€€€€½È½Ì¹•Ñ•¹Ø ‰AeMQ-}1%Y}AU	1%}-dˆ°€ˆˆ¤(€€€€€€€½È½Ì¹•Ñ•¹Ø ‰AeMQ-}QMQ}AU	1%}-dˆ°€ˆˆ¤(€€€€¤(€€€AeMQ-}MIQ}-dèÍÑÈ€ô€ (€€€€€€€½Ì¹•Ñ•¹Ø ‰AeMQ-}MIQ}-dˆ°€ˆˆ¤(€€€€€€€½È½Ì¹•Ñ•¹Ø ‰AeMQ-}MIPˆ°€ˆˆ¤(€€€€€€€½È½Ì¹•Ñ•¹Ø ‰AeMQ-}A%}MIQ}-dˆ°€ˆˆ¤(€€€€€€€½È½Ì¹•Ñ•¹Ø ‰AeMQ-}1%Y}MIQ}-dˆ°€ˆˆ¤(€€€€€€€½È½Ì¹•Ñ•¹Ø ‰AeMQ-}QMQ}MIQ}-dˆ°€ˆˆ¤(€€€€¤(€€€AeMQ-}	M}UI0èÍÑÈ€ô½Ì¹•Ñ•¹Ø ‰AeMQ-}	M}UI0ˆ°€‰¡ÑÑÁÌè¼½…Á¤¹Á…åÍÑ…¬¹¼ˆ¤(€€€AeMQ-}]11Q}11	-}UI0èÍÑÈ€ô½Ì¹•Ñ•¹Ø ‰AeMQ-}]11Q}11	-}UI0ˆ°€ˆˆ¤(€€€AeMQ-}5%9}]11Q}Q=AUA}!Lè™±½…Ð€ô™±½…Ð¡½Ì¹•Ñ•¹Ø ‰AeMQ-}5%9}]11Q}Q=AUA}!Lˆ°€Ä¸À¤¤(€€€AeMQ-}5a}]11Q}Q=AUA}!Lè™±½…Ð€ô™±½…Ð¡½Ì¹•Ñ•¹Ø ‰AeMQ-}5a}]11Q}Q=AUA}!Lˆ°€ÄÀÀÀÀ¸À¤¤(€€€AeMQ-}11	-}5%1}=5%8èÍÑÈ€ô½Ì¹•Ñ•¹Ø ‰AeMQ-}11	-}5%1}=5%8ˆ°€‰å‰•É…Í ¹…ÁÀˆ¤((€€€€Œ±ÕÑÑ•ÉÝ…Ù”A$É•‘•¹Ñ¥…±Ì(€€€1UQQI]Y}	M}UI0èÍÑÈ€ô½Ì¹•Ñ•¹Ø ‰1UQQI]Y}	M}UI0ˆ°€‰¡ÑÑÁÌè¼½…Á¤¹™±ÕÑÑ•ÉÝ…Ù”¹½´½ØÌˆ¤(€€€1UQQI]Y}Q=-9}UI0èÍÑÈ€ô½Ì¹•Ñ•¹Ø ‰1UQQI]Y}Q=-9}UI0ˆ°€‰¡ÑÑÁÌè¼½¥‘À¹™±ÕÑÑ•ÉÝ…Ù”¹½´½½…ÕÑ ½Ñ½­•¸ˆ¤(€€€1]}1%9Q}%èÍÑÈ€ô½Ì¹•Ñ•¹Ø ‰1]}1%9Q}%ˆ°€ˆˆ¤(€€€1]}1%9Q}MIPèÍÑÈ€ô½Ì¹•Ñ•¹Ø ‰1]}1%9Q}MIPˆ°€ˆˆ¤(€€€1]}9IeAQ%=9}-dèÍÑÈ€ô½Ì¹•Ñ•¹Ø ‰1]}9IeAQ%=9}-dˆ°€ˆˆ¤(€€€1UQQI]Y}MIQ}-dèÍÑÈ€ô½Ì¹•Ñ•¹Ø ‰1UQQI]Y}MIQ}-dˆ°€ˆˆ¤(€€€1UQQI]Y}]	!==-}!M èÍÑÈ€ô½Ì¹•Ñ•¹Ø ‰1UQQI]Y}]	!==-}!M ˆ°€ˆˆ¤((€€€€Œ`M•ÑÑ¥¹Ì(€€€a}MAI}AI9Qè™±½…Ð€ô™±½…Ð¡½Ì¹•Ñ•¹Ø ‰a}MAI}AI9Qˆ°€À¸ÀÄ¤¤€Œ€Ä”ÍÁÉ•…½¸`ÑÉ…¹Í…Ñ¥½¹Ì((€€€€ŒY¥ÉÑÕ…°…ÉM•ÑÑ¥¹Ì(€€€Y%IQU1}I}IQ%=9}}!Lè™±½…Ð€ô™±½…Ð¡½Ì¹•Ñ•¹Ø ‰Y%IQU1}I}IQ%=9}}!Lˆ°€ÈÔ¸À¤¤(€€€Y%IQU1}I}%MMU9}}I!I	1è™±½…Ð€ô™±½…Ð (€€€€€€€½Ì¹•Ñ•¹Ø ‰Y%IQU1}I}%MMU9}}I!I	1ˆ°½Ì¹•Ñ•¹Ø ‰Y%IQU1}I}IQ%=9}}!Lˆ°€ÈÔ¸À¤¤(€€€€¤(€€€Y%IQU1}I}%MMU9}}=9Q%5è™±½…Ð€ô™±½…Ð (€€€€€€€½Ì¹•Ñ•¹Ø ‰Y%IQU1}I}%MMU9}}=9Q%5ˆ°½Ì¹•Ñ•¹Ø ‰Y%IQU1}I}IQ%=9}}!Lˆ°€ÈÔ¸À¤¤(€€€€¤(€€€I}AI=MM=I}]	!==-}-dèÍÑÈ€ô½Ì¹•Ñ•¹Ø ‰I}AI=MM=I}]	!==-}-dˆ°€ˆˆ¤((€€€€ŒUMMM•ÑÑ¥¹Ì(€€€UMM}M!=IQ=èÍÑÈ€ô½Ì¹•Ñ•¹Ø ‰UMM}M!=IQ=ˆ°€ˆ¨ÌØÀŒˆ¤(((€€€€Œ1½…¸M•ÑÑ¥¹Ì(€€€1=9}IAe59Q}AI9Qè™±½…Ð€ô™±½…Ð¡½Ì¹•Ñ•¹Ø ‰1=9}IAe59Q}AI9Qˆ°€À¸ÈÀ¤¤€Œ€ÈÀ”½˜½µµ¥ÍÍ¥½¹Ì½™••Ì™½ÈÉ•Á…åµ•¹Ð(€€€5a}1=Q}]%Q!I]1}AI9Qè™±½…Ð€ô™±½…Ð¡½Ì¹•Ñ•¹Ø ‰5a}1=Q}]%Q!I]1}AI9Qˆ°€À¸ÔÀ¤¤€Œ5…à€ÔÀ”½˜™±½…Ð…¸‰”Ý¥Ñ¡‘É…Ý¸(€€€5a}1=9}5=U9Q}AI}9Pè™±½…Ð€ô™±½…Ð¡½Ì¹•Ñ•¹Ø ‰5a}1=9}5=U9Q}AI}9Pˆ°€ÔÀÀÀ¸À¤¤€Œ5…à±½…¸…¸…•¹Ð…¸•Ð(€€€U1Q}A91Qe}}AI9Qè™±½…Ð€ô™±½…Ð¡½Ì¹•Ñ•¹Ø ‰U1Q}A91Qe}}AI9Qˆ°€À¸ÀÔ¤¤€Œ€Ô”Á•¹…±Ñä™•”™½È½Ù•É‘Õ”±½…¹Ì(€€€I%M-}M=I}AAI=Y1}Q!IM!=1è¥¹Ð€ô¥¹Ð¡½Ì¹•Ñ•¹Ø ‰I%M-}M=I}AAI=Y1}Q!IM!=1ˆ°€ÔÀ¤¤€Œ5¥¸É¥Í¬Í½É”™½È±½…¸…ÁÁÉ½Ù…°((€€€€ŒÉåÁÑ¼½¹™¥Éµ…Ñ¥½¹Ì(€€€	Q}A=M%Q}IEU%I}=9%I5Q%=9Lè¥¹Ð€ô¥¹Ð¡½Ì¹•Ñ•¹Ø ‰	Q}A=M%Q}IEU%I}=9%I5Q%=9Lˆ°€Ì¤¤((€€€€Œ¥…Ñ„€¡…Ñ„‰Õ¹‘±•Ì¤(€€€%Q}A%}-dèÍÑÈ€ô½Ì¹•Ñ•¹Ø ‰%Q}A%}-dˆ°€ˆˆ¤(€€€%Q}	M}UI0èÍÑÈ€ô½Ì¹•Ñ•¹Ø ‰%Q}	M}UI0ˆ°€‰¡ÑÑÁÌè¼½¥‘…Ñ… ¹½´½ÝÀµ©Í½¸½ÕÍÑ½´½ØÄˆ¤(€€€%Q}Q%5=UQ}M=9Lè™±½…Ð€ô™±½…Ð¡½Ì¹•Ñ•¹Ø ‰%Q}Q%5=UQ}M=9Lˆ°€ÄÈ¸À¤¤(€€€%Q}UMI}5I-UA}AI9Qè™±½…Ð€ô™±½…Ð¡½Ì¹•Ñ•¹Ø ‰%Q}UMI}5I-UA}AI9Qˆ°€À¸ÄÀ¤¤(€€€%Q}UMI}5I-UA}!Lè™±½…Ð€ô™±½…Ð¡½Ì¹•Ñ•¹Ø ‰%Q}UMI}5I-UA}!Lˆ°€À¸À¤¤(€€€%Q}M9}M5Lè‰½½°€ôÍÑÈ¡½Ì¹•Ñ•¹Ø ‰%Q}M9}M5Lˆ°€‰™…±Í”ˆ¤½È€‰™…±Í”ˆ¤¹ÍÑÉ¥À ¤¹±½Ý•È ¤¥¸ì(€€€€€€€€ˆÄˆ°(€€€€€€€€‰ÑÉÕ”ˆ°(€€€€€€€€‰å•Ìˆ°(€€€€€€€€‰½¸ˆ°(€€€ô()Í•ÑÑ¥¹Ì€ôM•ÑÑ¥¹Ì ¤(
+import os
+from dotenv import dotenv_values, load_dotenv
+
+_BACKEND_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+_ROOT_DIR = os.path.dirname(_BACKEND_DIR)
+
+# Load the shared root .env first, then let backend/.env override backend-only secrets.
+load_dotenv(os.path.join(_ROOT_DIR, ".env"))
+_BACKEND_ENV = dotenv_values(os.path.join(_BACKEND_DIR, ".env"))
+for _key, _value in _BACKEND_ENV.items():
+    # Empty local placeholders should not erase a valid shared or deployed value.
+    if _value is not None and str(_value).strip():
+        os.environ[_key] = str(_value)
+
+class Settings:
+    ENV = os.getenv("ENV", "development")
+    BACKEND_URL = (
+        os.getenv("BACKEND_URL", "")
+        or os.getenv("PUBLIC_BACKEND_URL", "")
+        or ("https://api.cybercash.space" if ENV.lower() in {"prod", "production", "live"} else "http://localhost:8000")
+    )
+
+    SQLALCHEMY_DATABASE_URL = os.getenv("DATABASE_URL")
+
+    SECRET_KEY = os.getenv("SECRET_KEY", "")
+    KYC_ENCRYPTION_KEY = os.getenv("KYC_ENCRYPTION_KEY", "")
+    ALGORITHM = os.getenv("ALGORITHM", "HS256")
+    ACCESS_TOKEN_EXPIRE_MINUTES = int(os.getenv("ACCESS_TOKEN_EXPIRE_MINUTES", 1440))
+
+    MAIL_USERNAME = os.getenv("MAIL_USERNAME")
+    MAIL_PASSWORD = os.getenv("MAIL_PASSWORD")
+    MAIL_FROM = os.getenv("MAIL_FROM")
+    MAIL_PORT = int(os.getenv("MAIL_PORT", 587))
+    MAIL_SERVER = os.getenv("MAIL_SERVER")
+    MAIL_FROM_NAME = os.getenv("MAIL_FROM_NAME", "CYBER CASH")
+    MAIL_LOGO_URL = (
+        os.getenv("MAIL_LOGO_URL")
+        or "https://raw.githubusercontent.com/cybercashspace-sudo/Cybercash/codex-branded-apk-main/assets/home/01_branding/cyber_cash_shield_logo.png"
+    ).strip()
+    MAIL_TIMEOUT_SECONDS = max(5, min(30, int(os.getenv("MAIL_TIMEOUT_SECONDS", "15"))))
+    MAIL_PROVIDER = str(os.getenv("MAIL_PROVIDER", "auto") or "auto").strip().lower()
+    RESEND_API_KEY = os.getenv("RESEND_API_KEY", "")
+    AIRTIME_ORDER_EMAIL = os.getenv("AIRTIME_ORDER_EMAIL", "Cybercashspace@gmail.com").strip()
+    DATA_BUNDLE_ORDER_EMAIL = "cybercashspace@gmail.com"
+    BILL_ORDER_EMAIL = os.getenv("BILL_ORDER_EMAIL", "cybercashspace@gmail.com").strip()
+    HUBTEL_AUTH: str = os.getenv("HUBTEL_AUTH", "")
+    HUBTEL_BASE_URL: str = os.getenv("HUBTEL_BASE_URL", "https://api-otp.hubtel.com")
+    HUBTEL_SENDER_ID: str = os.getenv("HUBTEL_SENDER_ID", "CyberCash")
+    HUBTEL_COUNTRY_CODE: str = os.getenv("HUBTEL_COUNTRY_CODE", "GH")
+    HUBTEL_TIMEOUT_SECONDS: float = float(os.getenv("HUBTEL_TIMEOUT_SECONDS", 10))
+
+    AGENT_REGISTRATION_FEE: float = float(os.getenv("AGENT_REGISTRATION_FEE", 100.0))
+    AGENT_STARTUP_LOAN_AMOUNT: float = float(os.getenv("AGENT_STARTUP_LOAN_AMOUNT", 50.0))
+    AIRTIME_CASH_PAYOUT_RATE: float = float(os.getenv("AIRTIME_CASH_PAYOUT_RATE", 0.80))
+    AIRTIME_CASH_MIN_AMOUNT: float = float(os.getenv("AIRTIME_CASH_MIN_AMOUNT", 1.0))
+    AIRTIME_CASH_MAX_AMOUNT: float = float(os.getenv("AIRTIME_CASH_MAX_AMOUNT", 1000.0))
+    AIRTIME_CASH_MANUAL_REVIEW_THRESHOLD: float = float(os.getenv("AIRTIME_CASH_MANUAL_REVIEW_THRESHOLD", 200.0))
+    AIRTIME_CASH_MERCHANT_MTN: str = os.getenv("AIRTIME_CASH_MERCHANT_MTN", "0247689184")
+    AIRTIME_CASH_MERCHANT_TELECEL: str = os.getenv("AIRTIME_CASH_MERCHANT_TELECEL", "0500560074")
+    AIRTIME_CASH_MERCHANT_AIRTELTIGO: str = os.getenv("AIRTIME_CASH_MERCHANT_AIRTELTIGO", "0279000000")
+    AIRTIME_CASH_MERCHANT_DEFAULT: str = os.getenv("AIRTIME_CASH_MERCHANT_DEFAULT", "0247689184")
+    AIRTIME_CASH_AIRTELTIGO_ENABLED: bool = (
+        str(os.getenv("AIRTIME_CASH_AIRTELTIGO_ENABLED", "false")).strip().lower()
+        in {"1", "true", "yes", "on"}
+    )
+    AIRTIME_CASH_SMS_WEBHOOK_TOKEN: str = os.getenv("AIRTIME_CASH_SMS_WEBHOOK_TOKEN", "")
+    AIRTIME_CASH_MOMO_CALLBACK_URL: str = os.getenv("AIRTIME_CASH_MOMO_CALLBACK_URL", "")
+    ESCROW_MIN_DEAL_AMOUNT_GHS: float = float(os.getenv("ESCROW_MIN_DEAL_AMOUNT_GHS", 20.0))
+    ESCROW_CREATE_FEE_GHS: float = float(os.getenv("ESCROW_CREATE_FEE_GHS", 5.0))
+    ESCROW_RELEASE_FEE_GHS: float = float(os.getenv("ESCROW_RELEASE_FEE_GHS", 5.0))
+    INVESTMENT_MIN_AMOUNT_GHS: float = float(os.getenv("INVESTMENT_MIN_AMOUNT_GHS", 10.0))
+    INVESTMENT_MIN_DAYS: int = int(os.getenv("INVESTMENT_MIN_DAYS", 7))
+    INVESTMENT_MAX_DAYS: int = int(os.getenv("INVESTMENT_MAX_DAYS", 365))
+    INVESTMENT_RISK_FREE_ANNUAL_RATE: float = float(os.getenv("INVESTMENT_RISK_FREE_ANNUAL_RATE", 12.0))
+    INVESTMENT_PROFIT_FEE_RATE: float = float(os.getenv("INVESTMENT_PROFIT_FEE_RATE", 0.10))
+    WITHDRAWAL_APPROVAL_THRESHOLD_GHS: float = float(os.getenv("WITHDRAWAL_APPROVAL_THRESHOLD_GHS", 1000.0))
+    TRANSACTION_FEE_PERCENTAGE: float = float(os.getenv("TRANSACTION_FEE_PERCENTAGE", 0.01))
+    AGENT_COMMISSION_RATE: float = float(os.getenv("AGENT_COMMISSION_RATE", 0.02)) # 2% commission rate
+    AGENT_DATA_BUNDLE_COMMISSION_PERCENTAGE: float = float(os.getenv("AGENT_DATA_BUNDLE_COMMISSION_PERCENTAGE", 0.10))
+    AGENT_AIRTIME_COMMISSION_PERCENTAGE: float = float(os.getenv("AGENT_AIRTIME_COMMISSION_PERCENTAGE", 0.10))
+    AGENT_DATA_BUNDLE_DISCOUNT_PERCENTAGE: float = float(os.getenv("AGENT_DATA_BUNDLE_DISCOUNT_PERCENTAGE", 0.10))
+
+    # Google OAuth Credentials
+    GOOGLE_CLIENT_ID: str = os.getenv("GOOGLE_CLIENT_ID", "")
+    GOOGLE_CLIENT_SECRET: str = os.getenv("GOOGLE_CLIENT_SECRET", "")
+
+    # Binance API Credentials (for BTC integration)
+    BINANCE_API_KEY: str = os.getenv("BINANCE_API_KEY", "")
+    BINANCE_API_SECRET: str = os.getenv("BINANCE_API_SECRET", "")
+    # Preferred name (matches root .env); falls back to legacy BINANCE_API_SECRET.
+    BINANCE_SECRET_KEY: str = os.getenv("BINANCE_SECRET_KEY", "") or os.getenv("BINANCE_API_SECRET", "")
+    BINANCE_BASE_URL: str = os.getenv("BINANCE_BASE_URL", "https://api.binance.com")
+    BINANCE_TIMEOUT_SECONDS: float = float(os.getenv("BINANCE_TIMEOUT_SECONDS", 10.0))
+    BINANCE_RECV_WINDOW: int = int(os.getenv("BINANCE_RECV_WINDOW", 5000))
+    BINANCE_WITHDRAWALS_ENABLED: bool = str(os.getenv("BINANCE_WITHDRAWALS_ENABLED", "false") or "false").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+        "on",
+    }
+
+    # Paystack API Credentials
+    PAYSTACK_PUBLIC_KEY: str = (
+        os.getenv("PAYSTACK_PUBLIC_KEY", "")
+        or os.getenv("PAYSTACK_LIVE_PUBLIC_KEY", "")
+        or os.getenv("PAYSTACK_TEST_PUBLIC_KEY", "")
+    )
+    PAYSTACK_SECRET_KEY: str = (
+        os.getenv("PAYSTACK_SECRET_KEY", "")
+        or os.getenv("PAYSTACK_SECRET", "")
+        or os.getenv("PAYSTACK_API_SECRET_KEY", "")
+        or os.getenv("PAYSTACK_LIVE_SECRET_KEY", "")
+        or os.getenv("PAYSTACK_TEST_SECRET_KEY", "")
+    )
+    PAYSTACK_BASE_URL: str = os.getenv("PAYSTACK_BASE_URL", "https://api.paystack.co")
+    PAYSTACK_WALLET_CALLBACK_URL: str = os.getenv("PAYSTACK_WALLET_CALLBACK_URL", "")
+    PAYSTACK_MIN_WALLET_TOPUP_GHS: float = float(os.getenv("PAYSTACK_MIN_WALLET_TOPUP_GHS", 1.0))
+    PAYSTACK_MAX_WALLET_TOPUP_GHS: float = float(os.getenv("PAYSTACK_MAX_WALLET_TOPUP_GHS", 10000.0))
+    PAYSTACK_FALLBACK_EMAIL_DOMAIN: str = os.getenv("PAYSTACK_FALLBACK_EMAIL_DOMAIN", "cybercash.app")
+
+    # Flutterwave API Credentials
+    FLUTTERWAVE_BASE_URL: str = os.getenv("FLUTTERWAVE_BASE_URL", "https://api.flutterwave.com/v3")
+    FLUTTERWAVE_TOKEN_URL: str = os.getenv("FLUTTERWAVE_TOKEN_URL", "https://idp.flutterwave.com/oauth/token")
+    FLW_CLIENT_ID: str = os.getenv("FLW_CLIENT_ID", "")
+    FLW_CLIENT_SECRET: str = os.getenv("FLW_CLIENT_SECRET", "")
+    FLW_ENCRYPTION_KEY: str = os.getenv("FLW_ENCRYPTION_KEY", "")
+    FLUTTERWAVE_SECRET_KEY: str = os.getenv("FLUTTERWAVE_SECRET_KEY", "")
+    FLUTTERWAVE_WEBHOOK_HASH: str = os.getenv("FLUTTERWAVE_WEBHOOK_HASH", "")
+
+    # FX Settings
+    FX_SPREAD_PERCENTAGE: float = float(os.getenv("FX_SPREAD_PERCENTAGE", 0.01)) # 1% spread on FX transactions
+
+    # Virtual Card Settings
+    VIRTUAL_CARD_CREATION_FEE_GHS: float = float(os.getenv("VIRTUAL_CARD_CREATION_FEE_GHS", 25.0))
+    VIRTUAL_CARD_ISSUANCE_FEE_RECHARGEABLE: float = float(
+        os.getenv("VIRTUAL_CARD_ISSUANCE_FEE_RECHARGEABLE", os.getenv("VIRTUAL_CARD_CREATION_FEE_GHS", 25.0))
+    )
+    VIRTUAL_CARD_ISSUANCE_FEE_ONETIME: float = float(
+        os.getenv("VIRTUAL_CARD_ISSUANCE_FEE_ONETIME", os.getenv("VIRTUAL_CARD_CREATION_FEE_GHS", 25.0))
+    )
+    CARD_PROCESSOR_WEBHOOK_KEY: str = os.getenv("CARD_PROCESSOR_WEBHOOK_KEY", "")
+
+    # USSD Settings
+    USSD_SHORTCODE: str = os.getenv("USSD_SHORTCODE", "*360#")
+
+
+    # Loan Settings
+    LOAN_REPAYMENT_PERCENTAGE: float = float(os.getenv("LOAN_REPAYMENT_PERCENTAGE", 0.20)) # 20% of commissions/fees for repayment
+    MAX_FLOAT_WITHDRAWAL_PERCENTAGE: float = float(os.getenv("MAX_FLOAT_WITHDRAWAL_PERCENTAGE", 0.50)) # Max 50% of float can be withdrawn
+    MAX_LOAN_AMOUNT_PER_AGENT: float = float(os.getenv("MAX_LOAN_AMOUNT_PER_AGENT", 5000.0)) # Max loan an agent can get
+    DEFAULT_PENALTY_FEE_PERCENTAGE: float = float(os.getenv("DEFAULT_PENALTY_FEE_PERCENTAGE", 0.05)) # 5% penalty fee for overdue loans
+    RISK_SCORE_APPROVAL_THRESHOLD: int = int(os.getenv("RISK_SCORE_APPROVAL_THRESHOLD", 50)) # Min risk score for loan approval
+
+    # Crypto confirmations
+    BTC_DEPOSIT_REQUIRED_CONFIRMATIONS: int = int(os.getenv("BTC_DEPOSIT_REQUIRED_CONFIRMATIONS", 3))
+
+    # iData (Data bundles)
+    IDATA_API_KEY: str = os.getenv("IDATA_API_KEY", "")
+    IDATA_BASE_URL: str = os.getenv("IDATA_BASE_URL", "https://idatagh.com/wp-json/custom/v1")
+    IDATA_TIMEOUT_SECONDS: float = float(os.getenv("IDATA_TIMEOUT_SECONDS", 12.0))
+    IDATA_USER_MARKUP_PERCENTAGE: float = float(os.getenv("IDATA_USER_MARKUP_PERCENTAGE", 0.10))
+    IDATA_USER_MARKUP_GHS: float = float(os.getenv("IDATA_USER_MARKUP_GHS", 0.0))
+    IDATA_SEND_SMS: bool = str(os.getenv("IDATA_SEND_SMS", "false") or "false").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+        "on",
+    }
+
+settings = Settings()
+
