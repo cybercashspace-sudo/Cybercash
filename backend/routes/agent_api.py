@@ -8,6 +8,9 @@ from datetime import datetime, timezone
 from decimal import Decimal, ROUND_HALF_UP
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request
+from fastapi.openapi.docs import get_swagger_ui_html
+from fastapi.openapi.utils import get_openapi
+from fastapi.responses import HTMLResponse, JSONResponse
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -184,12 +187,29 @@ async def revoke_my_api_key(
         await db.close()
 
 
-@agent_api.post("/payments/checkout", response_model=AgentCheckoutResponse, status_code=201)
+@agent_api.post(
+    "/payments/checkout",
+    response_model=AgentCheckoutResponse,
+    status_code=201,
+    summary="Create a customer checkout",
+    description=(
+        "Create a Paystack checkout with a Live key, or an isolated simulated "
+        "checkout with a Test key. A wallet is credited only after verified "
+        "Live payment completion. Reuse the Idempotency-Key for safe retries."
+    ),
+    responses={
+        401: {"description": "Missing or invalid API key."},
+        403: {"description": "Agent or account is not active."},
+        409: {"description": "Idempotency conflict or wallet is unavailable."},
+        422: {"description": "Invalid amount or customer email."},
+        502: {"description": "Payment provider could not start checkout."},
+    },
+)
 async def create_customer_checkout(
     request: AgentCheckoutRequest,
     http_request: Request,
-    api_key_value: str = Header(..., alias="X-CyberCash-API-Key", min_length=40, max_length=120),
-    idempotency_header: str = Header(..., alias="Idempotency-Key", min_length=8, max_length=128),
+    api_key_value: str = Header(..., alias="X-CyberCash-API-Key", min_length=40, max_length=120, description="Secret Test or Live API key. Keep it on your server."),
+    idempotency_header: str = Header(..., alias="Idempotency-Key", min_length=8, max_length=128, description="Unique order key. Reuse the same value and request fields when retrying."),
     db: AsyncSession = Depends(get_db),
     paystack_service: PaystackService = Depends(get_paystack_service),
 ):
@@ -308,7 +328,19 @@ async def create_customer_checkout(
         await db.close()
 
 
-@agent_api.get("/payments/{reference}")
+@agent_api.get(
+    "/payments/{reference}",
+    summary="Check checkout status",
+    description=(
+        "Retrieve a checkout created by this API key. Live payment is confirmed "
+        "only when status is completed. Test checkouts never represent a payment."
+    ),
+    responses={
+        401: {"description": "Missing or invalid API key."},
+        403: {"description": "Agent or account is not active."},
+        404: {"description": "Reference is not available to this API key."},
+    },
+)
 async def get_customer_checkout_status(
     reference: str,
     api_key_value: str = Header(..., alias="X-CyberCash-API-Key", min_length=40, max_length=120),
@@ -341,6 +373,81 @@ async def get_customer_checkout_status(
         return response
     finally:
         await db.close()
+
+
+def _agent_openapi_schema() -> dict:
+    """Generate a scoped OpenAPI document containing only the Agent payment API."""
+    return get_openapi(
+        title="CYBER CASH Agent Payment API",
+        version="1.0.0",
+        description=(
+            "Server-to-server customer checkout API for approved CYBER CASH Agents. "
+            "Use Test keys for integration checks and Live keys for real Paystack "
+            "checkouts. Keep secret keys on your server."
+        ),
+        routes=agent_api.routes,
+        tags=[
+            {
+                "name": "Agent Payment API",
+                "description": "Create customer checkouts and verify their payment status.",
+            }
+        ],
+    )
+
+
+@router.get(
+    "/agent-api/openapi.json",
+    response_class=JSONResponse,
+    include_in_schema=False,
+)
+async def agent_api_openapi():
+    schema = _agent_openapi_schema()
+    # Relative URL keeps the docs bound to the exact host serving this endpoint.
+    schema["servers"] = [{"url": "/"}]
+    return schema
+
+
+@router.get(
+    "/agent-api/docs",
+    response_class=HTMLResponse,
+    include_in_schema=False,
+)
+async def agent_api_documentation():
+    response = get_swagger_ui_html(
+        openapi_url="/agent-api/openapi.json",
+        title="CYBER CASH Developer API",
+        swagger_ui_parameters={
+            "docExpansion": "none",
+            "displayRequestDuration": True,
+            "filter": True,
+            "persistAuthorization": False,
+            "defaultModelsExpandDepth": -1,
+        },
+    )
+    page = response.body.decode("utf-8")
+    brand_style = """
+<style>
+:root { color-scheme: dark; }
+body { margin: 0; background: #080b10; color: #f3f5f7; }
+.swagger-ui { max-width: 1120px; margin: 0 auto; padding: 16px 22px 36px; }
+.swagger-ui .topbar { display: none; }
+.swagger-ui .info { margin: 18px 0 24px; }
+.swagger-ui .info .title { color: #f4c96a; font-size: 30px; }
+.swagger-ui .info p, .swagger-ui .markdown p { color: #b9c0c9; }
+.swagger-ui .scheme-container { background: #111720; box-shadow: none; }
+.swagger-ui .opblock-tag { color: #f4c96a; border-color: #28313c; }
+.cybercash-brand { max-width: 1120px; margin: 0 auto; padding: 24px 22px 8px;
+  font: 700 14px/1.4 system-ui, sans-serif; letter-spacing: .14em; color: #f4c96a; }
+.cybercash-brand span { display: block; margin-top: 5px; color: #b9c0c9;
+  font-size: 13px; font-weight: 400; letter-spacing: 0; }
+</style>"""
+    brand_header = (
+        '<header class="cybercash-brand">CYBER CASH'
+        '<span>Secure checkout API for approved Agents</span></header>'
+    )
+    page = page.replace("</head>", brand_style + "</head>")
+    page = page.replace("<body>", "<body>" + brand_header, 1)
+    return HTMLResponse(content=page, status_code=200)
 
 
 def _read_metadata(raw: str | None) -> dict:

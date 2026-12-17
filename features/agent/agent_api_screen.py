@@ -13,6 +13,8 @@ from kivymd.uix.label import MDLabel
 from kivymd.uix.textfield import MDTextField
 
 from core.navigation import navigate
+from api.client import resolve_api_url
+from core.app_updates import open_external_url
 from core.message_sanitizer import extract_backend_message, sanitize_backend_message
 from core.popup_manager import show_backend_result_popup, show_confirm_dialog
 from core.responsive_screen import ResponsiveScreen
@@ -46,6 +48,24 @@ class AgentApiScreen(ResponsiveScreen):
 
     def go_back(self):
         return super().go_back()
+
+    def open_api_docs(self):
+        base_url = str(resolve_api_url() or "").strip().rstrip("/")
+        if not base_url.startswith(("https://", "http://")):
+            show_backend_result_popup(
+                self,
+                "The API documentation link is unavailable. Check your connection and try again.",
+                title="Documentation unavailable",
+            )
+            return False
+        if not open_external_url(f"{base_url}/agent-api/docs"):
+            show_backend_result_popup(
+                self,
+                "Your browser could not open the API documentation. Try again shortly.",
+                title="Documentation unavailable",
+            )
+            return False
+        return True
 
     def pull_to_refresh(self):
         self.load_api_keys()

@@ -50,7 +50,7 @@
                 MDCard:
                     orientation: "vertical"
                     size_hint_y: None
-                    height: dp(150)
+                    height: dp(178)
                     radius: [dp(20)]
                     elevation: 0
                     md_bg_color: 0.09, 0.10, 0.12, 1
@@ -70,6 +70,12 @@
                         theme_text_color: "Secondary"
                         font_size: sp(13)
                         adaptive_height: True
+
+                    MDTextButton:
+                        text: "Open integration documentation"
+                        theme_text_color: "Custom"
+                        text_color: 0.94, 0.79, 0.46, 1
+                        on_release: root.open_api_docs()
 
                 MDCard:
                     orientation: "vertical"
