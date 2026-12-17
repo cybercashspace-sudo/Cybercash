@@ -138,6 +138,7 @@ SCREEN_SPECS = {
     "admin_users": ("screens.admin_users", "AdminUsersScreen"),
     "admin_transactions": ("screens.admin_transactions", "AdminTransactionsScreen"),
     "admin_revenue": ("screens.admin_revenue", "AdminRevenueScreen"),
+    "admin_escrow_disputes": ("screens.admin_escrow_disputes", "AdminEscrowDisputesScreen"),
     "admin_fraud_alerts": ("screens.admin_fraud_alerts", "AdminFraudAlertsScreen"),
 }
 

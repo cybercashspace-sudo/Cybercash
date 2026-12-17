@@ -423,14 +423,15 @@ class EscrowScreen(ActionScreen):
         disputed_deals = []
         for deal in deals:
             status_value = str(deal.get("status", "active") or "active").strip().lower()
-            if status_value == "released":
+            if status_value == "released" or status_value.startswith("resolved_to_"):
                 released_deals.append(deal)
             elif status_value == "disputed":
                 disputed_deals.append(deal)
             else:
                 active_deals.append(deal)
 
-        held_deals = [item for item in deals if str(item.get("status", "active")).lower() != "released"]
+        settled_statuses = {"released", "resolved_to_sender", "resolved_to_recipient"}
+        held_deals = [item for item in deals if str(item.get("status", "active")).lower() not in settled_statuses]
         held_total = sum(safe_float(item.get("amount")) for item in held_deals)
         self.held_balance_display = self._format_money(held_total)
         self.deal_status_text = (
@@ -483,6 +484,8 @@ class EscrowScreen(ActionScreen):
                 "release_pending": "Release approval in progress",
                 "disputed": "Frozen · under review",
                 "released": "Released",
+                "resolved_to_sender": "Resolved · sender credited",
+                "resolved_to_recipient": "Resolved · receiver credited",
             }.get(status_value, status_value.replace("_", " ").title())
             approvals_label = f"Sender: {'Approved' if sender_ok else 'Pending'} · Receiver: {'Approved' if receiver_ok else 'Pending'}"
             created = self._format_date_label(deal.get("created_at"))

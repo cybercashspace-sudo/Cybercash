@@ -127,7 +127,7 @@ class TransactionEngine:
         query = select(VirtualCard).filter(VirtualCard.user_id == user_id)
         if card_id:
             query = query.filter(VirtualCard.id == card_id) # Assuming internal ID for now
-        
+        query = query.with_for_update()
         result = await self.db.execute(query)
         card = result.scalars().first()
         if not card:
@@ -251,15 +251,30 @@ class TransactionEngine:
                     raise ValueError("Escrow deal not found for release.")
                 deal_metadata = _parse_metadata_json(deal_tx.metadata_json)
                 approvals = deal_metadata.get("release_approvals")
-                if (
-                    str(deal_metadata.get("deal_status", "")).lower() != "release_pending"
-                    or not isinstance(approvals, dict)
-                    or not bool(approvals.get("sender"))
-                    or not bool(approvals.get("recipient"))
-                ):
-                    raise ValueError("Both escrow participants must approve before funds can be released.")
-                deal_metadata["deal_status"] = "released"
-                deal_metadata["released_at"] = datetime.utcnow().isoformat()
+                if metadata.get("admin_override"):
+                    if str(deal_metadata.get("deal_status", "")).lower() != "disputed":
+                        raise ValueError("Only a disputed escrow deal can be resolved by an administrator.")
+                    sender_id = int(deal_tx.user_id)
+                    winner_id = int(metadata.get("recipient_id"))
+                    participant_recipient_id = int(deal_metadata.get("recipient_id"))
+                    if winner_id not in {sender_id, participant_recipient_id}:
+                        raise ValueError("Escrow resolution recipient is not a deal participant.")
+                    winner_role = "sender" if winner_id == sender_id else "recipient"
+                    deal_metadata["deal_status"] = f"resolved_to_{winner_role}"
+                    deal_metadata["resolved_at"] = datetime.utcnow().isoformat()
+                    deal_metadata["resolved_by_admin_id"] = int(metadata["resolved_by_admin_id"])
+                    deal_metadata["resolution_reason"] = str(metadata.get("resolution_reason") or "").strip()[:240]
+                    deal_metadata["resolution_winner"] = winner_role
+                else:
+                    if (
+                        str(deal_metadata.get("deal_status", "")).lower() != "release_pending"
+                        or not isinstance(approvals, dict)
+                        or not bool(approvals.get("sender"))
+                        or not bool(approvals.get("recipient"))
+                    ):
+                        raise ValueError("Both escrow participants must approve before funds can be released.")
+                    deal_metadata["deal_status"] = "released"
+                    deal_metadata["released_at"] = datetime.utcnow().isoformat()
                 deal_metadata["release_transaction_id"] = int(transaction.id)
                 deal_metadata["release_fee"] = float(_money(metadata.get("fee", ESCROW_RELEASE_FEE_GHS)))
                 deal_metadata["recipient_wallet_id"] = metadata.get("recipient_wallet_id")
@@ -580,6 +595,19 @@ class TransactionEngine:
                     f"Investment payout fee must be {INVESTMENT_PROFIT_FEE_RATE * 100:.0f}% of gross profit."
                 )
 
+        if tx_type == TransactionType.CARD_SPEND and metadata.get("card_id"):
+            card_result = await self.db.execute(
+                select(VirtualCard).where(
+                    VirtualCard.id == int(metadata["card_id"]),
+                    VirtualCard.user_id == wallet.user_id,
+                ).with_for_update()
+            )
+            card = card_result.scalars().first()
+            if not card:
+                raise ValueError("Virtual card not found for this account.")
+            if str(card.status or "").strip().lower() not in {"active", "live"}:
+                raise ValueError("This card is frozen. Unfreeze it before making card purchases.")
+
         if tx_type == TransactionType.ESCROW_CREATE:
             recipient_id = metadata.get("recipient_id") if metadata else None
             if not recipient_id:
@@ -623,10 +651,13 @@ class TransactionEngine:
             if wallet.escrow_balance < amount:
                 raise ValueError("Insufficient escrow balance.")
 
+            admin_override = bool(metadata.get("admin_override"))
             release_fee = _money(fee or 0.0)
-            if release_fee != ESCROW_RELEASE_FEE_GHS:
+            if admin_override and release_fee != Decimal("0.00"):
+                raise ValueError("Admin escrow resolution cannot charge a release fee.")
+            if not admin_override and release_fee != ESCROW_RELEASE_FEE_GHS:
                 raise ValueError(f"Escrow release fee is fixed at GHS {ESCROW_RELEASE_FEE_GHS:.2f}.")
-            if amount <= release_fee:
+            if not admin_override and amount <= release_fee:
                 raise ValueError(
                     f"Escrow release amount must exceed the fixed GHS {ESCROW_RELEASE_FEE_GHS:.2f} receiver fee."
                 )
@@ -638,7 +669,7 @@ class TransactionEngine:
                 recipient_id_int = int(recipient_id)
             except (TypeError, ValueError):
                 raise ValueError("Recipient user ID is invalid.")
-            if recipient_id_int == wallet.user_id:
+            if recipient_id_int == wallet.user_id and not admin_override:
                 raise ValueError("Escrow recipient must be a different user.")
 
             recipient_result = await self.db.execute(select(User).filter(User.id == recipient_id_int))
@@ -681,7 +712,12 @@ class TransactionEngine:
             deal_metadata = _parse_metadata_json(deal_tx.metadata_json)
             deal_status = str(deal_metadata.get("deal_status", "active")).strip().lower()
             approvals = deal_metadata.get("release_approvals")
-            if (
+            if admin_override:
+                if deal_status != "disputed":
+                    raise ValueError("Only a disputed escrow deal can be resolved by an administrator.")
+                if recipient_id_int not in {int(deal_tx.user_id), int(deal_metadata.get("recipient_id"))}:
+                    raise ValueError("Escrow resolution recipient is not a deal participant.")
+            elif (
                 deal_status != "release_pending"
                 or not isinstance(approvals, dict)
                 or not bool(approvals.get("sender"))
@@ -694,7 +730,7 @@ class TransactionEngine:
                 expected_recipient_int = int(expected_recipient)
             except (TypeError, ValueError):
                 raise ValueError("Escrow deal recipient is invalid.")
-            if expected_recipient_int != recipient_id_int:
+            if not admin_override and expected_recipient_int != recipient_id_int:
                 raise ValueError("Escrow release recipient does not match the original deal recipient.")
 
             if _money(deal_tx.amount) != amount:
@@ -904,7 +940,12 @@ class TransactionEngine:
             receiver_net_amount = amount - fee
             if receiver_net_amount < 0:
                 raise ValueError("Escrow release fee cannot exceed release amount.")
-            entries.append({"account_name": "Customer Escrow (Liability)", "debit": amount})
+            escrow_account = (
+                "Escrow Dispute Review (Liability)"
+                if metadata.get("admin_override") and metadata.get("escrow_hold_account") == "dispute_review"
+                else "Customer Escrow (Liability)"
+            )
+            entries.append({"account_name": escrow_account, "debit": amount})
             entries.append(
                 {
                     "account_name": "Customer Wallets (Liability)",
@@ -919,17 +960,66 @@ class TransactionEngine:
         elif tx_type == TransactionType.INVESTMENT_CREATE:
             entries.append({"account_name": "Customer Wallets (Liability)", "debit": amount})
             entries.append({"account_name": "Customer Investments (Liability)", "credit": amount})
+            reserve_amount = _money(metadata.get("profit_reserve_amount", 0.0))
+            allocations = metadata.get("profit_reserve_allocations")
+            allocated = Decimal("0.00")
+            if isinstance(allocations, list):
+                for allocation in allocations:
+                    if not isinstance(allocation, dict):
+                        continue
+                    part = _money(allocation.get("amount", 0.0))
+                    if part <= 0 or not str(allocation.get("account_name") or "").startswith("Revenue"):
+                        raise ValueError("Investment profit reserve allocation is invalid.")
+                    entries.append({
+                        "account_name": allocation["account_name"],
+                        "debit": part,
+                        "description": f"Investment profit reserved from platform revenue for transaction {transaction.id}",
+                    })
+                    allocated += part
+            if allocated != reserve_amount:
+                raise ValueError("Investment profit reserve does not match its revenue allocation.")
+            if reserve_amount > 0:
+                entries.append({
+                    "account_name": "Investment Profit Reserve (Liability)",
+                    "credit": reserve_amount,
+                })
 
         elif tx_type == TransactionType.INVESTMENT_PAYOUT:
             net_profit = _money(metadata.get("gain", 0.0))
-            gross_profit = _money(metadata.get("gross_profit", net_profit))
-            profit_fee = _money(metadata.get("fee", 0.0))
             total_payout = amount + net_profit
-            entries.append({"account_name": "Customer Investments (Liability)", "debit": amount}) # Principal
-            if gross_profit > 0:
-                entries.append({"account_name": "Investment Payout (Expense)", "debit": gross_profit})
-            if profit_fee > 0:
-                entries.append({"account_name": "Revenue - Investment Management Fees", "credit": profit_fee})
+            entries.append({"account_name": "Customer Investments (Liability)", "debit": amount})
+            reserve_amount = _money(metadata.get("profit_reserve_amount", 0.0))
+            reserve_allocations = metadata.get("profit_reserve_allocations")
+            direct_allocations = metadata.get("profit_direct_revenue_allocations")
+            reserve_allocated = Decimal("0.00")
+            if isinstance(reserve_allocations, list):
+                for allocation in reserve_allocations:
+                    if not isinstance(allocation, dict):
+                        continue
+                    part = _money(allocation.get("amount", 0.0))
+                    if part <= 0 or not str(allocation.get("account_name") or "").startswith("Revenue"):
+                        raise ValueError("Investment profit reserve allocation is invalid.")
+                    reserve_allocated += part
+            if reserve_allocated != reserve_amount or reserve_amount < 0 or reserve_amount > net_profit:
+                raise ValueError("Reserved investment profit does not match its revenue allocation.")
+            if reserve_amount > 0:
+                entries.append({
+                    "account_name": "Investment Profit Reserve (Liability)",
+                    "debit": reserve_amount,
+                })
+
+            direct_allocated = Decimal("0.00")
+            if isinstance(direct_allocations, list):
+                for allocation in direct_allocations:
+                    if not isinstance(allocation, dict):
+                        continue
+                    part = _money(allocation.get("amount", 0.0))
+                    if part <= 0 or not str(allocation.get("account_name") or "").startswith("Revenue"):
+                        raise ValueError("Investment payout revenue allocation is invalid.")
+                    entries.append({"account_name": allocation["account_name"], "debit": part})
+                    direct_allocated += part
+            if reserve_amount + direct_allocated != net_profit:
+                raise ValueError("Investment payout does not have sufficient revenue backing.")
             entries.append({"account_name": "Customer Wallets (Liability)", "credit": total_payout})
 
         # --- VIRTUAL CARDS ---

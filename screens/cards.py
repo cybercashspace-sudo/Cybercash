@@ -258,7 +258,7 @@ KV = """
                                 pos_hint: {"center_y": .5}
 
                             MDLabel:
-                                text: "Freeze Card" if not root.is_frozen else "Unfreeze Card"
+                                text: "Updating card..." if root.card_action_busy else ("Freeze Card" if not root.is_frozen else "Unfreeze Card")
                                 theme_text_color: "Custom"
                                 text_color: TEXT_MAIN
                                 font_size: sp(13 * root.text_scale)
@@ -531,7 +531,7 @@ class VirtualCardScreen(ActionScreen):
         super().__init__(**kwargs)
         self._card_refresh_generation = 0
         self._clipboard_clear_event = None
-        self._copied_card_number = ""
+        self._copied_card_number = False
         self._pending_one_time_cvv = ""
 
     @staticmethod
@@ -934,26 +934,30 @@ class VirtualCardScreen(ActionScreen):
         self._card_refresh_generation += 1
         self.card_refresh_busy = False
         self.details_visible = False
+        self._clear_copied_card_number()
         self._raw_number = ""
         self._raw_cvv = ""
         self._pending_one_time_cvv = ""
         self.card_loaded = False
         self.card_number_display = "**** **** **** ****"
         self.cvv = "***"
-        self._clear_copied_card_number()
         parent_on_leave = getattr(super(), "on_leave", None)
         if callable(parent_on_leave):
             return parent_on_leave(*_args)
 
     def copy_card_number(self):
         if self._raw_number:
-            Clipboard.copy(self._raw_number)
-            self._copied_card_number = self._raw_number
+            try:
+                Clipboard.copy(self._raw_number)
+            except Exception:
+                self._show_popup("Copy unavailable", "Your device couldn't copy the card number. Reveal the details and copy it manually.")
+                return
+            self._copied_card_number = True
             event = self._clipboard_clear_event
             if event is not None:
                 event.cancel()
             self._clipboard_clear_event = Clock.schedule_once(self._clear_copied_card_number, 30)
-            self._show_popup("Card Number Copied", "Your card number was copied. Keep it private and clear your clipboard when finished.")
+            self._show_popup("Card Number Copied", "Your card number was copied. It will be cleared from your clipboard after 30 seconds if you haven't copied something else.")
         else:
             self._show_popup("Card Unavailable", "Load your card details before copying the card number.")
 
@@ -965,12 +969,12 @@ class VirtualCardScreen(ActionScreen):
                 event.cancel()
             except Exception:
                 pass
-        copied = self._copied_card_number
-        self._copied_card_number = ""
+        copied = bool(self._copied_card_number)
+        self._copied_card_number = False
         if not copied:
             return
         try:
-            if Clipboard.paste() == copied:
+            if str(Clipboard.paste() or "") == str(self._raw_number or "") and self._raw_number:
                 Clipboard.copy("")
         except Exception:
             pass

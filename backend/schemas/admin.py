@@ -6,6 +6,11 @@ class WalletPayoutRequest(BaseModel):
     amount: float = Field(..., gt=0, le=100000000)
     idempotency_key: str = Field(..., min_length=8, max_length=100, pattern=r"^[A-Za-z0-9._:-]+$")
 
+
+class EscrowDisputeResolutionRequest(BaseModel):
+    winner: Literal["sender", "recipient"]
+    reason: str = Field(..., min_length=3, max_length=240)
+
 class WithdrawalApprovalRequest(BaseModel):
     status: Literal["approved", "rejected"]
     reason: Optional[str] = None

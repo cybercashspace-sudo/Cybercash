@@ -7,7 +7,7 @@ import pytest
 from backend.core.security import create_access_token
 from backend.core.transaction_types import TransactionType
 from backend.database import SessionLocal
-from backend.models import Transaction, User, Wallet
+from backend.models import Account, JournalEntry, LedgerEntry, Transaction, User, Wallet
 from utils.security import hash_pin
 
 
@@ -60,6 +60,36 @@ def _post_investment(client, *, json: dict, headers: dict):
     payload["otp"] = "123456"
     return client.post("/transactions/investment/create", json=payload, headers=headers)
 
+
+
+
+def _credit_investment_admin_revenue(amount: float) -> None:
+    """Seed available platform revenue for maturity payout tests."""
+    db = SessionLocal()
+    try:
+        account = db.query(Account).filter(Account.name == "Revenue - Investment Management Fees").first()
+        if account is None:
+            account = Account(
+                name="Revenue - Investment Management Fees",
+                type="Revenue",
+                description="Test revenue backing investment profits.",
+                balance=0.0,
+            )
+            db.add(account)
+            db.flush()
+        journal = JournalEntry(description="Seed platform revenue for investment payout test")
+        db.add(journal)
+        db.flush()
+        db.add(LedgerEntry(
+            journal_entry_id=journal.id,
+            account_id=account.id,
+            debit=0.0,
+            credit=amount,
+            description="Test-only admin revenue",
+        ))
+        db.commit()
+    finally:
+        db.close()
 
 def _build_payout_payload(investment_id: int | None, amount: float = 0.0, pin: str = "1234") -> dict:
     payload = {
@@ -393,6 +423,7 @@ def test_investment_payout_rejects_before_maturity(client, db_session):
 
 
 def test_investment_payout_charges_ten_percent_of_gross_profit(client, db_session):
+    _credit_investment_admin_revenue(10.80)
     user_id = _create_user_and_wallet(db_session, "invest_mature_payout@test.com", balance=150.0)
     db_session.close()
 

@@ -34,7 +34,9 @@ class LedgerService:
             {"name": "Customer Wallets (Liability)", "type": "Liability", "description": "Funds owed to customers in their fiat wallets."},
             {"name": "Agent Float (Liability)", "type": "Liability", "description": "Digital float owed to agents."},
             {"name": "Customer Escrow (Liability)", "type": "Liability", "description": "Funds held in escrow for customers."},
+            {"name": "Escrow Dispute Review (Liability)", "type": "Liability", "description": "Customer escrow funds temporarily segregated for admin dispute review."},
             {"name": "Customer Investments (Liability)", "type": "Liability", "description": "Funds held in customer investment accounts."},
+            {"name": "Investment Profit Reserve (Liability)", "type": "Liability", "description": "Admin revenue reserved to fund matured customer investment profits."},
             {"name": "Customer Crypto Balances (Liability)", "type": "Liability", "description": "Cryptocurrency owed to customers in their crypto wallets."},
             {"name": "Commissions Payable (Liability)", "type": "Liability", "description": "Commissions earned by agents, not yet paid out."},
             {"name": "Accounts Payable (Agent Commission)", "type": "Liability", "description": "Commission payable to agents from airtime/data sales."},
@@ -117,6 +119,18 @@ class LedgerService:
                         name=name,
                         type="Liability",
                         description=f"Customer wallet liability sub-account for {name.split(' - ', 1)[1]}."
+                    )
+                    self.db.add(account)
+                    await self.db.flush()
+                elif name in {"Investment Profit Reserve (Liability)", "Escrow Dispute Review (Liability)"}:
+                    account = Account(
+                        name=name,
+                        type="Liability",
+                        description=(
+                            "Admin revenue reserved to fund matured customer investment profits."
+                            if name == "Investment Profit Reserve (Liability)"
+                            else "Customer escrow funds temporarily segregated for admin dispute review."
+                        ),
                     )
                     self.db.add(account)
                     await self.db.flush()

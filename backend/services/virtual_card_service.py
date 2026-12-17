@@ -172,7 +172,7 @@ class VirtualCardService:
         result = await self.db.execute(select(models.VirtualCard).filter(
             models.VirtualCard.id == card_id,
             models.VirtualCard.user_id == user_id
-        ))
+        ).with_for_update())
         virtual_card = result.scalars().first()
         if not virtual_card:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Virtual card not found or does not belong to user")
@@ -226,7 +226,7 @@ class VirtualCardService:
         result = await self.db.execute(select(models.VirtualCard).filter(
             models.VirtualCard.id == card_id,
             models.VirtualCard.user_id == user_id
-        ))
+        ).with_for_update())
         virtual_card = result.scalars().first()
         if not virtual_card:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Virtual card not found or does not belong to user")
@@ -235,6 +235,8 @@ class VirtualCardService:
         if normalized_status not in {"active", "blocked"}:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid virtual card status.")
 
+        # Persist a single owner-scoped status transition and return the saved
+        # state so the client can render the result of a slow request correctly.
         virtual_card.status = normalized_status
         await self.db.commit()
         await self.db.refresh(virtual_card)

@@ -264,12 +264,12 @@ async def authorize_virtual_card_spend(
         else:
             query = query.filter(VirtualCard.card_number == request.card_number)
 
-        result = await db.execute(query)
+        result = await db.execute(query.with_for_update())
         card = result.scalars().first()
         if not card:
             return CardProcessorAuthorizationResponse(approved=False, status="denied", reason="Card not found.")
 
-        if card.status.lower() != "active":
+        if str(card.status or "").strip().lower() != "active":
             return CardProcessorAuthorizationResponse(approved=False, status="denied", reason="Card is not active.")
 
         total_spend = request.amount + request.fee + request.fx_margin
