@@ -381,8 +381,17 @@ class InvestmentScreen(ActionScreen):
             field = self.ids.get(field_name)
             if field is not None:
                 field.text = ""
+        # Drop the secret PIN from memory when navigating away, but retain the
+        # non-secret idempotency reference and OTP step. This lets the user
+        # safely resume the same investment after returning without creating a
+        # second request or getting stranded at the confirmation step.
         self._pending_investment_pin = ""
-        self.investment_otp_required = False
+        self.investment_otp_required = bool(
+            self._pending_investment_request_id and self._pending_investment_terms
+        )
+        self.investment_button_text = (
+            "Confirm & Invest" if self.investment_otp_required else "Invest Now"
+        )
         parent_handler = getattr(super(), "on_pre_leave", None)
         if callable(parent_handler):
             parent_handler(*_args)
@@ -506,7 +515,9 @@ class InvestmentScreen(ActionScreen):
     def create_investment(self):
         amount = self._parse_float(self.ids.invest_amount.text)
         duration = self._selected_duration_days()
-        pin = self._pending_investment_pin if self.investment_otp_required else str(self.ids.investment_pin.text or "").strip()
+        pin = str(
+            self._pending_investment_pin or self.ids.investment_pin.text or ""
+        ).strip()
 
         if amount < INVESTMENT_MIN_AMOUNT_GHS:
             self._set_feedback("Minimum investment is GHS 10.00.", "error")
@@ -535,7 +546,7 @@ class InvestmentScreen(ActionScreen):
                 self._set_feedback("Enter the 6-digit code sent to your registered email.", "error")
                 self._show_popup("Email Code Required", "Enter the 6-digit investment code from your email to continue.")
                 return
-            self._submit_investment(amount, duration, self._pending_investment_pin, otp)
+            self._submit_investment(amount, duration, pin, otp)
             return
 
         gross_profit = round(amount * (STANDARD_ANNUAL_RATE_PCT / 100.0) * (duration / 365.0), 2)
@@ -639,12 +650,23 @@ class InvestmentScreen(ActionScreen):
     def resend_investment_otp(self):
         if self._investment_busy or not self.investment_otp_required:
             return
+        pin = str(
+            self._pending_investment_pin
+            or (self.ids.investment_pin.text if "investment_pin" in self.ids else "")
+            or ""
+        ).strip()
+        if len(pin) != 4 or not pin.isdigit():
+            self._show_popup(
+                "PIN Required",
+                "Re-enter your 4-digit transaction PIN before requesting another email code.",
+            )
+            return
         amount = self._parse_float(self.ids.invest_amount.text)
         duration = self._selected_duration_days()
         if self._pending_investment_terms != (round(float(amount), 2), int(duration)):
             self._show_popup("Review Investment", "The amount or period changed. Return to the confirmed details or start a new investment request.")
             return
-        self._request_investment_otp(amount, duration, self._pending_investment_pin)
+        self._request_investment_otp(amount, duration, pin)
 
     def _submit_investment(self, amount, duration, pin, otp):
         if self._investment_busy:
