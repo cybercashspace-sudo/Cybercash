@@ -32,7 +32,7 @@ class Settings:
     MAIL_FROM = os.getenv("MAIL_FROM")
     MAIL_PORT = int(os.getenv("MAIL_PORT", 587))
     MAIL_SERVER = os.getenv("MAIL_SERVER")
-    MAIL_FROM_NAME = os.getenv("MAIL_FROM_NAME", "Cyber Cash")
+    MAIL_FROM_NAME = os.getenv("MAIL_FROM_NAME", "CYBER CASH")
     MAIL_LOGO_URL = os.getenv(
         "MAIL_LOGO_URL",
         "https://raw.githubusercontent.com/cybercashspace-sudo/Cybercash/codex-branded-apk-main/assets/home/01_branding/cyber_cash_shield_logo.png",

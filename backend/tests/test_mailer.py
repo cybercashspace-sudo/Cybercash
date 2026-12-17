@@ -11,12 +11,13 @@ def test_gmail_app_password_removes_display_grouping_spaces(monkeypatch):
     monkeypatch.setattr(mailer.settings, "MAIL_FROM", "sender@gmail.com")
     monkeypatch.setattr(mailer.settings, "MAIL_SERVER", "smtp.gmail.com")
     monkeypatch.setattr(mailer.settings, "MAIL_PORT", 587)
-    monkeypatch.setattr(mailer.settings, "MAIL_FROM_NAME", "CyberCash")
+    monkeypatch.setattr(mailer.settings, "MAIL_FROM_NAME", "CYBER CASH")
     monkeypatch.setattr(mailer.settings, "MAIL_TIMEOUT_SECONDS", 15)
 
     config = mailer._connection_config()
 
     assert config.MAIL_PASSWORD.get_secret_value() == "abcdefghijklmnop"
+    assert config.MAIL_FROM_NAME == "CYBER CASH"
 
 
 @pytest.mark.asyncio
@@ -88,12 +89,13 @@ async def test_send_email_uses_resend_http_api_when_configured(monkeypatch):
 
     assert result == {"status": "queued", "provider": "resend"}
     assert captured["url"] == "https://api.resend.com/emails"
-    assert captured["payload"] == {
-        "from": "CyberCash <noreply@example.com>",
-        "to": ["person@example.com"],
-        "subject": "Verification",
-        "html": "<p>Code</p>",
-    }
+    assert captured["payload"]["from"] == "CYBER CASH <noreply@example.com>"
+    assert captured["payload"]["to"] == ["person@example.com"]
+    assert captured["payload"]["subject"] == "CYBER CASH | Verification"
+    assert "CYBER CASH" in captured["payload"]["html"]
+    assert "cyber_cash_shield_logo.png" in captured["payload"]["html"]
+    assert captured["payload"]["html"].count(mailer._BRAND_MARKER) == 1
+    assert "<p>Code</p>" in captured["payload"]["html"]
     assert captured["headers"]["Authorization"] == "Bearer resend-test-key"
     assert captured["headers"]["Idempotency-Key"]
 

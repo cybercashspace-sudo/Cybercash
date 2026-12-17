@@ -2,6 +2,7 @@ import logging
 import re
 import asyncio
 import hashlib
+from html import escape
 from email.utils import formataddr
 import uuid
 from typing import List
@@ -15,6 +16,49 @@ from backend.core.config import settings
 logger = logging.getLogger(__name__)
 _RESEND_API_URL = "https://api.resend.com/emails"
 _RESEND_MAX_ATTEMPTS = 2
+_BRAND_NAME = "CYBER CASH"
+_BRAND_MARKER = "<!-- cyber-cash-branded-email-v1 -->"
+
+
+def _brand_email(subject: str, body: str) -> tuple[str, str]:
+    """Apply the shared brand wrapper once to every outgoing HTML email."""
+    clean_subject = str(subject or "Notification").strip()
+    if re.search(r"cyber\s*cash", clean_subject, flags=re.IGNORECASE):
+        clean_subject = re.sub(r"cyber\s*cash", _BRAND_NAME, clean_subject, flags=re.IGNORECASE)
+    else:
+        clean_subject = f"{_BRAND_NAME} | {clean_subject}"
+
+    html_body = str(body or "")
+    if _BRAND_MARKER in html_body:
+        return clean_subject, html_body
+
+    logo_url = escape(str(settings.MAIL_LOGO_URL or "").strip(), quote=True)
+    logo = (
+        f'<img src="{logo_url}" width="48" height="48" alt="CYBER CASH" '
+        'style="display:block;width:48px;height:48px;object-fit:contain;border:0;">'
+        if logo_url
+        else '<span style="font-size:24px;font-weight:700;color:#ffffff;">CC</span>'
+    )
+    branded_body = f"""{_BRAND_MARKER}
+<!doctype html>
+<html lang="en">
+  <head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head>
+  <body style="margin:0;padding:24px 12px;background:#f3f6f8;font-family:Arial,Helvetica,sans-serif;color:#18212b;">
+    <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" style="max-width:600px;margin:0 auto;background:#ffffff;border:1px solid #e3e9ed;border-radius:14px;overflow:hidden;">
+      <tr><td style="padding:20px 24px;background:#092f2b;">
+        <table role="presentation" cellpadding="0" cellspacing="0" border="0"><tr>
+          <td style="padding-right:12px;vertical-align:middle;">{logo}</td>
+          <td style="vertical-align:middle;font-size:20px;font-weight:700;letter-spacing:.4px;color:#ffffff;">CYBER CASH</td>
+        </tr></table>
+      </td></tr>
+      <tr><td style="padding:26px 24px;font-size:15px;line-height:1.6;">{html_body}</td></tr>
+      <tr><td style="padding:16px 24px;border-top:1px solid #e8edef;color:#64727c;font-size:12px;line-height:1.5;">
+        CYBER CASH - Secure digital finance<br>Automated message - please do not reply.
+      </td></tr>
+    </table>
+  </body>
+</html>"""
+    return clean_subject, branded_body
 
 
 async def _send_with_resend(
@@ -25,8 +69,7 @@ async def _send_with_resend(
     idempotency_key: str | None = None,
 ) -> dict:
     sender_email = str(settings.MAIL_FROM or "").strip()
-    sender_name = str(settings.MAIL_FROM_NAME or "CyberCash").strip()
-    sender = formataddr((sender_name, sender_email)) if sender_name else sender_email
+    sender = formataddr((_BRAND_NAME, sender_email)) if sender_email else ""
     payload = {
         "from": sender,
         "to": recipients,
@@ -79,7 +122,7 @@ def _connection_config() -> ConnectionConfig:
         MAIL_FROM=settings.MAIL_FROM,
         MAIL_PORT=settings.MAIL_PORT,
         MAIL_SERVER=settings.MAIL_SERVER,
-        MAIL_FROM_NAME=settings.MAIL_FROM_NAME,
+        MAIL_FROM_NAME=_BRAND_NAME,
         MAIL_STARTTLS=True,
         MAIL_SSL_TLS=False,
         USE_CREDENTIALS=True,
@@ -105,6 +148,8 @@ async def send_email(
             recipient_list.append(normalized)
     if not recipient_list:
         return {"status": "error", "provider": "email", "detail": "No email recipient provided."}
+
+    subject, body = _brand_email(subject, body)
 
     if settings.MAIL_PROVIDER == "resend" and not (settings.RESEND_API_KEY and settings.MAIL_FROM):
         logger.error("Resend email provider is selected but its required settings are missing.")

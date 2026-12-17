@@ -17,7 +17,7 @@ class Settings:
     MAIL_FROM = os.getenv("MAIL_FROM")
     MAIL_PORT = int(os.getenv("MAIL_PORT", 587))
     MAIL_SERVER = os.getenv("MAIL_SERVER")
-    MAIL_FROM_NAME = os.getenv("MAIL_FROM_NAME", "CYBER CASH()")
+    MAIL_FROM_NAME = os.getenv("MAIL_FROM_NAME", "CYBER CASH")
 
     AGENT_REGISTRATION_FEE: float = float(os.getenv("AGENT_REGISTRATION_FEE", 100.0))
     AGENT_STARTUP_LOAN_AMOUNT: float = float(os.getenv("AGENT_STARTUP_LOAN_AMOUNT", 50.0))
