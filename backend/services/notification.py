@@ -58,20 +58,19 @@ def _humanize_transaction_type(value: str | None, *, direction: str | None = Non
     return label
 
 
-def _format_transfer_party(name: str | None, number: str | None, role: str) -> str:
-    clean_name = " ".join(str(name or "").split())[:100] or role
+def _format_transfer_party(name: str | None, number: str | None) -> str:
+    clean_name = " ".join(str(name or "").split())[:100]
     clean_number = " ".join(str(number or "").split())[:32]
-    identity = f"{clean_name} ({clean_number})" if clean_number else clean_name
-    return f"{role}: {identity}."
+    return f"{clean_name} ({clean_number})" if clean_number and clean_name else (clean_name or clean_number)
 
 
 class NotificationService:
-    async def send_to_user(
+    async def _send_user_html(
         self,
         user: User,
-        message: str,
+        html_body: str,
         *,
-        subject: str = "CyberCash account notification",
+        subject: str,
         idempotency_key: str | None = None,
     ) -> dict:
         email = str(getattr(user, "email", "") or "").strip().lower()
@@ -87,11 +86,11 @@ class NotificationService:
                 result = await send_email(
                     subject,
                     [email],
-                    f"<p>{html.escape(str(message))}</p>",
+                    html_body,
                     idempotency_key=idempotency_key,
                 )
             else:
-                result = await send_email(subject, [email], f"<p>{html.escape(str(message))}</p>")
+                result = await send_email(subject, [email], html_body)
         except Exception as exc:
             # Email is a side effect: a provider outage must not make a
             # committed transaction appear to have failed in the app.
@@ -113,6 +112,21 @@ class NotificationService:
             )
         return result
 
+    async def send_to_user(
+        self,
+        user: User,
+        message: str,
+        *,
+        subject: str = "CyberCash account notification",
+        idempotency_key: str | None = None,
+    ) -> dict:
+        return await self._send_user_html(
+            user,
+            f"<p>{html.escape(str(message))}</p>",
+            subject=subject,
+            idempotency_key=idempotency_key,
+        )
+
     async def send_transaction_notification(
         self,
         user: User,
@@ -120,7 +134,7 @@ class NotificationService:
         amount: Decimal | float | int | str,
         *,
         currency: str = "GHS",
-        subject: str = "Transaction update",
+        subject: str | None = None,
         direction: str | None = None,
         sender_name: str | None = None,
         sender_number: str | None = None,
@@ -137,36 +151,89 @@ class NotificationService:
             return {"status": "error", "provider": "email", "detail": "Invalid transaction amount."}
         label = _humanize_transaction_type(transaction_type, direction=direction)
         amount_text = f"{currency.upper()} {abs(amount_value):.2f}"
-        if label == "deposit":
-            message = f"CyberCash: Your {label} of {amount_text} was completed successfully."
-        elif label == "transfer received":
-            message = f"CyberCash: You received {amount_text} via transfer."
+        if label == "transfer received":
+            intro = f"You received {amount_text} by transfer."
         elif label == "transfer sent":
-            message = f"CyberCash: Your transfer of {amount_text} was sent successfully."
+            intro = f"Your transfer of {amount_text} was sent successfully."
         elif label == "withdrawal":
-            message = f"CyberCash: Your withdrawal of {amount_text} was processed successfully."
+            intro = f"Your {label} of {amount_text} was processed successfully."
         else:
-            message = f"CyberCash: Your {label} of {amount_text} was completed successfully."
-        if label in {"deposit", "withdrawal", "wallet top up"}:
-            message = f"CyberCash: Your {label} of {amount_text} was completed successfully."
-        if label in {"transfer sent", "transfer received"} and any(
-            (sender_name, sender_number, receiver_name, receiver_number)
-        ):
-            sender = _format_transfer_party(sender_name, sender_number, "Sender")
-            receiver = _format_transfer_party(receiver_name, receiver_number, "Receiver")
-            message = f"{message} {sender} {receiver}"
+            intro = f"Your {label} of {amount_text} was completed successfully."
+
+        requested_subject = " ".join(str(subject or "").split())
+        if not requested_subject or requested_subject.lower() in {
+            "transaction update",
+            "account notification",
+            "cybercash account notification",
+        }:
+            subject_by_type = {
+                "deposit": "Deposit completed",
+                "withdrawal": "Withdrawal completed",
+                "transfer sent": "Transfer sent",
+                "transfer received": "Transfer received",
+                "wallet top up": "Wallet top up completed",
+                "airtime purchase": "Airtime purchase update",
+                "data bundle purchase": "Data bundle purchase update",
+                "loan disbursement": "Loan disbursed",
+                "loan repayment": "Loan repayment update",
+                "investment": "Investment confirmed",
+                "investment payout": "Investment payout",
+                "escrow funding": "Escrow funded",
+                "escrow release": "Escrow payment released",
+                "escrow fee": "Escrow fee update",
+                "card top-up": "Card top up completed",
+                "card withdrawal": "Card withdrawal completed",
+                "card purchase": "Card purchase update",
+                "crypto deposit": "Crypto deposit confirmed",
+                "crypto withdrawal": "Crypto withdrawal update",
+            }
+            requested_subject = subject_by_type.get(label, f"{label.title()} update")
+
+        holder_name = " ".join(str(getattr(user, "full_name", "") or "").split())[:100]
+        detail_rows = [
+            ("Status", "Completed"),
+            ("Transaction", label.title()),
+            ("Amount", amount_text),
+        ]
         if fee is not None:
             try:
                 fee_value = Decimal(str(fee)).quantize(Decimal("0.01"))
                 if fee_value < 0:
                     raise ValueError("fee cannot be negative")
-                message = f"{message} Fees: {currency.upper()} {fee_value:.2f}."
+                detail_rows.append(("Fee", f"{currency.upper()} {fee_value:.2f}"))
             except Exception:
                 logger.warning("Transaction notification fee omitted for user_id=%s: invalid fee", user.id)
+        if label in {"transfer sent", "transfer received"}:
+            if any((sender_name, sender_number)):
+                detail_rows.append(("Sender", _format_transfer_party(sender_name, sender_number)))
+            if any((receiver_name, receiver_number)):
+                detail_rows.append(("Receiver", _format_transfer_party(receiver_name, receiver_number)))
         clean_reference = " ".join(str(reference or "").split())[:100]
         if clean_reference:
-            message = f"{message} Reference: {clean_reference}."
-        return await self.send_to_user(user, message, subject=subject, idempotency_key=idempotency_key)
+            detail_rows.append(("Reference", clean_reference))
+        if holder_name:
+            greeting = f"<p>Hello {html.escape(holder_name)},</p>"
+        else:
+            greeting = "<p>Hello,</p>"
+        rows_html = "".join(
+            "<tr>"
+            f'<td style="padding:9px 12px;border-bottom:1px solid #e8edef;color:#64727c;">{html.escape(key)}</td>'
+            f'<td style="padding:9px 12px;border-bottom:1px solid #e8edef;color:#18212b;font-weight:600;text-align:right;">{html.escape(value)}</td>'
+            "</tr>"
+            for key, value in detail_rows
+        )
+        details_html = (
+            '<table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" '
+            'style="border:1px solid #e8edef;border-radius:8px;border-collapse:separate;border-spacing:0;">'
+            f"{rows_html}</table>"
+        )
+        body = f"{greeting}<p>{html.escape(intro)}</p><h2 style=\"font-size:16px;margin:22px 0 10px;\">Transaction details</h2>{details_html}"
+        return await self._send_user_html(
+            user,
+            body,
+            subject=requested_subject,
+            idempotency_key=idempotency_key,
+        )
 
     async def send_to_user_id(
         self,

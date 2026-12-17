@@ -100,10 +100,41 @@ async def test_send_transaction_notification_sends_for_completed_transaction(mon
 
     assert result["status"] == "queued"
     assert len(sends) == 1
-    assert sends[0][0] == "Transaction update"
+    assert sends[0][0] == "Deposit completed"
     assert "deposit" in sends[0][2].lower()
     assert "250" in sends[0][2]
     assert "ghs" in sends[0][2].lower()
+    assert "Transaction details" in sends[0][2]
+    assert "Status" in sends[0][2]
+
+
+@pytest.mark.asyncio
+async def test_transaction_email_uses_event_subject_and_escapes_detail_rows(monkeypatch):
+    sends = []
+
+    async def fake_send_email(subject, recipients, body, **kwargs):
+        sends.append((subject, recipients, body, kwargs))
+        return {"status": "queued", "provider": "email"}
+
+    monkeypatch.setattr(notification, "send_email", fake_send_email)
+    user = SimpleNamespace(id=10, email="customer@example.com", full_name="Ama Customer")
+
+    await notification.NotificationService().send_transaction_notification(
+        user,
+        "withdrawal",
+        14,
+        fee="1.40",
+        reference="WD-100",
+    )
+
+    subject, recipients, body, _ = sends[0]
+    assert subject == "Withdrawal completed"
+    assert recipients == ["customer@example.com"]
+    assert "Hello Ama Customer" in body
+    assert "Withdrawal" in body
+    assert "GHS 14.00" in body
+    assert "GHS 1.40" in body
+    assert "WD-100" in body
 
 
 @pytest.mark.asyncio
@@ -134,10 +165,10 @@ async def test_transfer_email_includes_both_party_names_and_numbers_safely(monke
     assert result["status"] == "queued"
     assert len(sends) == 1
     body = sends[0][2]
-    assert "Sender: Ama Mensah (0241234567)" in body
-    assert "Receiver: Kojo &lt;Test&gt; (0207654321)" in body
-    assert "Fees: GHS 1.25" in body
-    assert "Reference: TRX-42" in body
+    assert "Ama Mensah (0241234567)" in body
+    assert "Kojo &lt;Test&gt; (0207654321)" in body
+    assert "Fee" in body and "GHS 1.25" in body
+    assert "Reference" in body and "TRX-42" in body
     assert sends[0][3]["idempotency_key"] == "transaction:8:user:8:success"
 
 
@@ -173,10 +204,10 @@ async def test_transfer_received_email_has_registered_parties_amount_reference_a
     assert subject == "Transfer received"
     assert recipients == ["receiver@example.com"]
     assert "received GHS 75.50" in body
-    assert "Sender: Kwame Sender (0241112233)" in body
-    assert "Receiver: Ama Receiver (0204445566)" in body
-    assert "Fees: GHS 0.38" in body
-    assert "Reference: TRX-98765" in body
+    assert "Kwame Sender (0241112233)" in body
+    assert "Ama Receiver (0204445566)" in body
+    assert "Fee" in body and "GHS 0.38" in body
+    assert "Reference" in body and "TRX-98765" in body
     assert options["idempotency_key"] == "transaction:99:user:9:success"
 
 
