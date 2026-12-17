@@ -25,7 +25,7 @@ class _FakeSession:
 
 
 def test_normalize_api_url_adds_https_to_bare_domain():
-    assert client._normalize_api_url("www.cybercash.space") == "https://www.cybercash.space"
+    assert client._normalize_api_url("www.cybercash.space") == "https://cyber-cash.onrender.com"
 
 
 def test_resolve_api_url_normalizes_default_backend(monkeypatch):
@@ -33,9 +33,9 @@ def test_resolve_api_url_normalizes_default_backend(monkeypatch):
         monkeypatch.delenv(env_name, raising=False)
 
     monkeypatch.setattr(client, "_load_app_config", lambda: {})
-    monkeypatch.setattr(client, "DEFAULT_API_URL", "www.cybercash.space")
+    monkeypatch.setattr(client, "DEFAULT_API_URL", "https://cyber-cash.onrender.com")
 
-    assert client.resolve_api_url() == "https://www.cybercash.space"
+    assert client.resolve_api_url() == "https://cyber-cash.onrender.com"
 
 
 def test_authenticated_request_tries_fallback_after_unauthorized():

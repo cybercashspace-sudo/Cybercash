@@ -32,7 +32,7 @@ RETRY_STATUS_CODES = (429, 500, 502, 503, 504)
 FAILOVER_STATUS_CODES = (502, 503, 504)
 PAYSTACK_FAILOVER_STATUS_CODES = (500, 502, 503, 504)
 AUTH_FAILOVER_STATUS_CODES = (401, 403)
-DEFAULT_API_URL = "www.cybercash.space"
+DEFAULT_API_URL = "https://cyber-cash.onrender.com"
 
 
 def _normalize_api_url(value: str | None) -> str:
@@ -52,8 +52,10 @@ def _normalize_api_url(value: str | None) -> str:
         _is_mobile_platform() or resolve_environment() != Environment.DEVELOPMENT
     ):
         return ""
-    if cleaned.lower().startswith("https://cybercash.space"):
-        return "https://www.cybercash.space"
+    if host in {"cybercash.space", "www.cybercash.space"}:
+        # These are the customer-facing website domains. Keep app API traffic
+        # on the single Render service that owns the live backend.
+        return "https://cyber-cash.onrender.com"
     return cleaned
 
 
@@ -88,31 +90,10 @@ def resolve_api_url() -> str:
 
 
 def resolve_api_urls() -> list[str]:
-    urls: list[str] = []
-    seen: set[str] = set()
-    primary = resolve_api_url()
-
-    def _append(value: str | None) -> None:
-        normalized = _normalize_api_url(value)
-        if not normalized or normalized in seen:
-            return
-        seen.add(normalized)
-        urls.append(normalized)
-
-    _append(primary)
-    try:
-        primary_host = (urlsplit(primary).hostname or "").lower()
-    except ValueError:
-        primary_host = ""
-    if primary_host in {"localhost", "127.0.0.1", "::1"} and not _is_mobile_platform():
-        return urls
-    for value in (
-        "https://cybercash.space",
-        "https://www.cybercash.space",
-        "https://cyber-cash.onrender.com",
-    ):
-        _append(value)
-    return urls
+    # Use exactly one backend for reads and writes. Failing a request over to a
+    # second deployment can return a different auth contract or stale data.
+    primary = _normalize_api_url(resolve_api_url())
+    return [primary] if primary else []
 
 
 def _is_payment_reference_path(path: str) -> bool:

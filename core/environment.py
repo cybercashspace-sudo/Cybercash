@@ -91,11 +91,11 @@ def _load_app_config() -> dict:
 
 def _default_api_url(environment: Environment) -> str:
     if environment == Environment.STAGING:
-        return "https://staging-api.cybercash.space"
+        return "https://cyber-cash.onrender.com"
     if environment == Environment.PRODUCTION:
-        return "https://api.cybercash.space"
+        return "https://cyber-cash.onrender.com"
     if _is_mobile_platform():
-        return "https://dev-api.cybercash.space"
+        return "https://cyber-cash.onrender.com"
     return "http://127.0.0.1:8000"
 
 
@@ -152,13 +152,5 @@ def resolve_api_urls(environment: Environment | None = None) -> list[str]:
     _append(primary)
     if local_desktop_development:
         return urls
-
-    legacy_urls = (
-        "https://cybercash.space",
-        "https://www.cybercash.space",
-        "https://cyber-cash.onrender.com",
-    )
-    for value in legacy_urls:
-        _append(value)
 
     return urls
