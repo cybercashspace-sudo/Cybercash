@@ -2,7 +2,7 @@
 
 Official server-to-server checkout API for approved CYBER CASH Agents.
 
-- Production base URL: `https://api.cybercash.space`
+- Production base URL: `https://www.cybercash.space` (the API host used by the official app)
 - Interactive reference: `/agent-api/docs` on your configured API host
 - OpenAPI JSON: `/agent-api/openapi.json` on your configured API host
 - Currency: GHS
