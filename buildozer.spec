@@ -23,7 +23,7 @@ android.archs = arm64-v8a, armeabi-v7a
 # CI distributes signed APKs for direct installation and in-app updates.
 android.release_artifact = apk
 android.enable_androidx = True
-android.accept_android_sdk_license = True
+android.accept_sdk_license = True
 android.logcat_filters = *:S python:D
 
 [buildozer]
