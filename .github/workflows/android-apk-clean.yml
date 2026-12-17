@@ -139,7 +139,7 @@ jobs:
 
       - name: Build signed release APK
         env:
-          CYBERCASH_API_URL: https://cyber-cash.onrender.com
+          CYBERCASH_API_URL: https://www.cybercash.space
           ANDROID_BUILD_MODE: release
           P4A_RELEASE_KEYALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           P4A_RELEASE_KEYSTORE_PASSWD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}

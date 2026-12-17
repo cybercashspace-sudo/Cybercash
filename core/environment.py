@@ -91,11 +91,11 @@ def _load_app_config() -> dict:
 
 def _default_api_url(environment: Environment) -> str:
     if environment == Environment.STAGING:
-        return "https://cyber-cash.onrender.com"
+        return "https://www.cybercash.space"
     if environment == Environment.PRODUCTION:
-        return "https://cyber-cash.onrender.com"
+        return "https://www.cybercash.space"
     if _is_mobile_platform():
-        return "https://cyber-cash.onrender.com"
+        return "https://www.cybercash.space"
     return "http://127.0.0.1:8000"
 
 

@@ -32,7 +32,7 @@ RETRY_STATUS_CODES = (429, 500, 502, 503, 504)
 FAILOVER_STATUS_CODES = (502, 503, 504)
 PAYSTACK_FAILOVER_STATUS_CODES = (500, 502, 503, 504)
 AUTH_FAILOVER_STATUS_CODES = (401, 403)
-DEFAULT_API_URL = "https://cyber-cash.onrender.com"
+DEFAULT_API_URL = "https://www.cybercash.space"
 
 
 def _normalize_api_url(value: str | None) -> str:
@@ -52,10 +52,6 @@ def _normalize_api_url(value: str | None) -> str:
         _is_mobile_platform() or resolve_environment() != Environment.DEVELOPMENT
     ):
         return ""
-    if host in {"cybercash.space", "www.cybercash.space"}:
-        # These are the customer-facing website domains. Keep app API traffic
-        # on the single Render service that owns the live backend.
-        return "https://cyber-cash.onrender.com"
     return cleaned
 
 
