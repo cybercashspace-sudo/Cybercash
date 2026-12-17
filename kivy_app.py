@@ -30,7 +30,7 @@ from core.config import config as app_config
 from core.logger import get_logger
 from core.session import session
 from core.event_bus import EventBus
-from core.navigation import navigate
+from core.navigation import navigate, navigate_back
 from core.popup_manager import show_confirm_dialog, show_message_dialog
 import storage as app_storage
 from core.session_lifecycle import background_idle_expired, login_required_after_restart
@@ -511,6 +511,14 @@ class CyberCashApp(MDApp):
                 message="You were signed out after being away for 5 minutes. Sign in to continue.",
                 close_label="Sign in",
             )
+
+    def on_request_close(self, **kwargs):
+        """Use Android/system Back to dismiss overlays before leaving the app."""
+        manager = getattr(self, "root", None)
+        current_screen = getattr(manager, "current_screen", None) if manager is not None else None
+        if current_screen is not None and navigate_back(current_screen):
+            return True
+        return False
 
     def on_stop(self) -> None:
         if str(getattr(self, "access_token", "") or "").strip():
