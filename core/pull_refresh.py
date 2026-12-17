@@ -40,7 +40,6 @@ class PullToRefreshMixin:
         "deposit": ("refresh_wallet", {}),
         "withdraw": ("refresh_wallet", {}),
         "transactions": ("load_transactions", {}),
-        "bitcoin": ("load_dashboard", {}),
         "notifications": ("refresh_notifications", {}),
         "agent_dashboard": ("load_dashboard", {}),
         "agent_transactions": ("load_transactions", {}),
@@ -204,3 +203,4 @@ class PullToRefreshMixin:
                 done = getattr(widget, "refresh_done", None)
                 if callable(done):
                     done()
+

@@ -88,8 +88,6 @@ from storage import (
 )
 from theme import CyberTheme
 
-from kivy.cache import Cache
-
 # Prevent third-party logging formatting failures from flooding stderr and freezing UI.
 logging.raiseExceptions = False
 logging.getLogger("urllib3").setLevel(logging.WARNING)
@@ -119,7 +117,6 @@ SCREEN_SPECS = {
     "escrow": ("screens.escrow", "EscrowScreen"),
     "virtual_card": ("screens.cards", "VirtualCardScreen"),
     "btc": ("features.bitcoin.bitcoin_screen", "BitcoinScreen"),
-    "bitcoin": ("features.bitcoin.bitcoin_screen", "BitcoinScreen"),
     "pay_bills": ("screens.pay_bills", "PayBillsScreen"),
     "transactions": ("features.transactions.transaction_screen", "TransactionScreen"),
     "notifications": ("features.notifications.notification_screen", "NotificationScreen"),
@@ -142,6 +139,27 @@ SCREEN_SPECS = {
     "admin_fraud_alerts": ("screens.admin_fraud_alerts", "AdminFraudAlertsScreen"),
 }
 
+# A screen class must have only one ScreenManager entry. Keep old route names as
+# aliases to the first registered name instead of constructing a second screen.
+_screen_names_by_spec = {}
+SCREEN_ALIASES = {}
+for _screen_name, _screen_spec in SCREEN_SPECS.items():
+    _canonical_name = _screen_names_by_spec.setdefault(_screen_spec, _screen_name)
+    if _canonical_name != _screen_name:
+        SCREEN_ALIASES[_screen_name] = _canonical_name
+SCREEN_ALIASES.setdefault("bitcoin", "btc")
+
+
+def canonical_screen_name(screen_name: str) -> str:
+    name = str(screen_name or "").strip()
+    # Resolve chained aliases defensively while keeping malformed cycles bounded.
+    for _ in range(len(SCREEN_ALIASES) + 1):
+        canonical = SCREEN_ALIASES.get(name)
+        if not canonical or canonical == name:
+            break
+        name = canonical
+    return name
+
 class AppScreenManager(ScreenManager):
     previous_screen = StringProperty("")
     _last_screen = ""
@@ -151,11 +169,15 @@ class AppScreenManager(ScreenManager):
         super().__init__(**kwargs)
 
     def has_screen(self, name):
+        name = canonical_screen_name(name)
         if super().has_screen(name):
             return True
         app = MDApp.get_running_app()
         ensure_screen = getattr(app, "ensure_screen", None)
         return bool(ensure_screen and ensure_screen(str(name or "")))
+
+    def get_screen(self, name):
+        return super().get_screen(canonical_screen_name(name))
 
     def on_current(self, _instance, value):
         previous = self._last_screen
@@ -285,7 +307,7 @@ class CyberCashApp(MDApp):
         )
 
     def ensure_screen(self, screen_name: str) -> bool:
-        screen_name = str(screen_name or "").strip()
+        screen_name = canonical_screen_name(screen_name)
         sm = getattr(self, "root", None)
         if not screen_name or not sm:
             return False
@@ -314,13 +336,15 @@ class CyberCashApp(MDApp):
             logger.exception("Failed to load screen %s", screen_name)
             return False
         finally:
-            # Clear image cache to free memory on low-end devices
-            Cache.remove('kv.image')
             self._loading_screen_name = ""
 
     def ensure_screens(self, screen_names) -> None:
+        loaded = set()
         for screen_name in screen_names:
-            self.ensure_screen(screen_name)
+            canonical_name = canonical_screen_name(screen_name)
+            if canonical_name and canonical_name not in loaded:
+                self.ensure_screen(canonical_name)
+                loaded.add(canonical_name)
 
     def go_to_screen(
         self,
@@ -328,7 +352,7 @@ class CyberCashApp(MDApp):
         fallback: str = "login",
         transition_style: str | None = None,
     ) -> bool:
-        target = str(screen_name or "").strip()
+        target = canonical_screen_name(screen_name)
         if not target:
             return False
         if target == "loans" and not self._loan_terms_accepted():
@@ -974,3 +998,4 @@ class CyberCashApp(MDApp):
         sm.current = "splash"
 
         return sm
+
