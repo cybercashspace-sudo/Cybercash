@@ -1,4 +1,6 @@
 import os
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+
 from sqlalchemy.ext.asyncio import create_async_engine, AsyncSession, async_sessionmaker
 from sqlalchemy import create_engine
 from sqlalchemy.orm import DeclarativeBase, sessionmaker
@@ -19,7 +21,29 @@ def _normalize_database_url(url: str, *, asynchronous: bool) -> str:
 
     if asynchronous:
         if value.startswith(("postgresql://", "postgresql+psycopg://", "postgresql+psycopg2://")):
-            return "postgresql+asyncpg://" + value.split("://", 1)[1]
+            value = "postgresql+asyncpg://" + value.split("://", 1)[1]
+
+        # Render/libpq connection URLs commonly use sslmode, but asyncpg
+        # receives its TLS option as `ssl`. Passing sslmode through unchanged
+        # makes asyncpg raise TypeError before any database-backed request
+        # (including login) can execute.
+        if value.startswith("postgresql+asyncpg://"):
+            parts = urlsplit(value)
+            query = parse_qsl(parts.query, keep_blank_values=True)
+            has_ssl = any(key.lower() == "ssl" for key, _ in query)
+            sslmode = None
+            normalized_query = []
+            for key, item in query:
+                if key.lower() == "sslmode":
+                    if sslmode is None:
+                        sslmode = item
+                    continue
+                normalized_query.append((key, item))
+            if sslmode is not None and not has_ssl:
+                normalized_query.append(("ssl", sslmode))
+            value = urlunsplit(
+                (parts.scheme, parts.netloc, parts.path, urlencode(normalized_query), parts.fragment)
+            )
         return value
 
     # Render may provide SQLAlchemy URLs pinned to psycopg 3. The API image
