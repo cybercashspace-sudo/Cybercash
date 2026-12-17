@@ -34,6 +34,7 @@ from core.app_updates import installed_app_version, open_external_url
 from components.app_snackbar import show_app_snackbar
 from storage import get_last_app_update_notice, save_last_app_update_notice
 from utils.formatter import safe_float
+from utils.transaction_details import transaction_detail_message
 
 AGENT_REGISTRATION_FEE_GHS = 100.0
 AGENT_STARTUP_LOAN_GHS = 50.0
@@ -1133,6 +1134,7 @@ class DashboardScreen(PullToRefreshMixin, MDScreen):
             line_color=[0.20, 0.23, 0.28, 0.62],
             elevation=0,
         )
+        card.bind(on_release=lambda *_args, record=dict(tx): self._show_recent_transaction_details(record))
         row = MDBoxLayout(orientation="horizontal", spacing=dp(9 * layout_scale))
 
         icon_wrap = MDCard(
@@ -1211,6 +1213,17 @@ class DashboardScreen(PullToRefreshMixin, MDScreen):
         row.add_widget(amount_label)
         card.add_widget(row)
         return card
+
+    def _show_recent_transaction_details(self, tx: dict) -> None:
+        """Show the same compact, sanitized transaction receipt used by Agent Dashboard."""
+        record = tx if isinstance(tx, dict) else {}
+        title = self._friendly_title(record)
+        show_message_dialog(
+            self,
+            title="Transaction details",
+            message=transaction_detail_message(record, title),
+            close_label="Close",
+        )
 
     def _render_recent_activity(self, rows: list[dict]):
         container = self.ids.recent_container

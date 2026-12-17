@@ -494,3 +494,74 @@ def test_escrow_receiver_can_dispute_and_outsider_cannot_access(client, db_sessi
         assert verify_db.query(Wallet).filter(Wallet.user_id == recipient_id).first().balance == 0.0
     finally:
         verify_db.close()
+
+
+def test_admin_can_load_disputed_escrow_queue(client, db_session):
+    admin = User(
+        email="escrow_admin@test.com",
+        momo_number="0243000101",
+        phone_number="0243000101",
+        password_hash=hash_pin("1234"),
+        pin_hash=hash_pin("1234"),
+        role="admin",
+        is_admin=True,
+        is_active=True,
+        is_verified=True,
+    )
+    sender = User(
+        email="escrow_queue_sender@test.com",
+        momo_number="0243000102",
+        phone_number="0243000102",
+        password_hash=hash_pin("1234"),
+        pin_hash=hash_pin("1234"),
+        is_active=True,
+        is_verified=True,
+    )
+    recipient = User(
+        email="escrow_queue_recipient@test.com",
+        momo_number="0243000103",
+        phone_number="0243000103",
+        password_hash=hash_pin("1234"),
+        pin_hash=hash_pin("1234"),
+        is_active=True,
+        is_verified=True,
+    )
+    db_session.add_all([admin, sender, recipient])
+    db_session.commit()
+    for user in (admin, sender, recipient):
+        db_session.refresh(user)
+    wallet = Wallet(user_id=sender.id, balance=0.0, escrow_balance=25.0, currency="GHS")
+    db_session.add(wallet)
+    db_session.commit()
+    db_session.refresh(wallet)
+    deal = Transaction(
+        user_id=sender.id,
+        wallet_id=wallet.id,
+        type=TransactionType.ESCROW_CREATE,
+        entry_type="debit",
+        amount=25.0,
+        currency="GHS",
+        status="completed",
+        metadata_json=json.dumps({
+            "deal_status": "disputed",
+            "recipient_id": str(recipient.id),
+            "dispute_reason": "Item not received",
+        }),
+    )
+    db_session.add(deal)
+    db_session.commit()
+    admin_id = admin.id
+    deal_id = deal.id
+    sender_id = sender.id
+    recipient_id = recipient.id
+    db_session.close()
+
+    response = client.get("/admin/escrow/disputes", headers=_auth_headers(admin_id))
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["count"] == 1
+    assert payload["disputes"][0]["deal_id"] == deal_id
+    assert payload["disputes"][0]["sender"]["id"] == sender_id
+    assert payload["disputes"][0]["recipient"]["id"] == recipient_id
+    assert payload["disputes"][0]["reason"] == "Item not received"

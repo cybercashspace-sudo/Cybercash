@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import logging
+from decimal import Decimal, ROUND_HALF_UP
 from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, Depends, Request
@@ -19,6 +20,7 @@ from backend.schemas.loan_application import LoanApplicationCreate
 from backend.services import loan_service
 from backend.services.momo import MomoService
 from backend.services.transaction_engine import TransactionEngine, get_transaction_engine
+from backend.services.investment_funding import allocate_investment_profit_from_revenue
 from backend.services.manual_airtime import create_manual_airtime_order, schedule_manual_airtime_email
 from utils.network import detect_network, normalize_ghana_number
 from utils.security import verify_pin
@@ -741,6 +743,13 @@ async def _handle_invest(
         raise ValueError("Invalid PIN.")
 
     gross_profit, profit_fee, net_profit = _investment_projection(amount, duration_days)
+    reserve_allocations = await allocate_investment_profit_from_revenue(
+        db, net_profit, allow_partial=True
+    )
+    reserved_profit = sum(
+        (Decimal(str(item.get("amount", 0) or 0)) for item in reserve_allocations),
+        Decimal("0.00"),
+    ).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
 
     tx = await transaction_engine.process_transaction(
         user_id=user.id,
@@ -754,6 +763,8 @@ async def _handle_invest(
             "projected_gross_profit": gross_profit,
             "projected_profit_fee": profit_fee,
             "projected_net_profit": net_profit,
+            "profit_reserve_amount": float(reserved_profit),
+            "profit_reserve_allocations": reserve_allocations,
             "profit_fee_rate": INVESTMENT_PROFIT_FEE_RATE,
             "investment_status": "active",
             "investment_created_at": datetime.utcnow().isoformat(),

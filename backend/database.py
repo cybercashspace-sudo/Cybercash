@@ -17,10 +17,20 @@ def _normalize_database_url(url: str, *, asynchronous: bool) -> str:
     if value.startswith("postgres://"):
         value = "postgresql://" + value[len("postgres://"):]
 
-    if asynchronous and value.startswith("postgresql://"):
-        return "postgresql+asyncpg://" + value[len("postgresql://"):]
-    if not asynchronous and value.startswith("postgresql+asyncpg://"):
-        return "postgresql://" + value[len("postgresql+asyncpg://"):]
+    if asynchronous:
+        if value.startswith(("postgresql://", "postgresql+psycopg://", "postgresql+psycopg2://")):
+            return "postgresql+asyncpg://" + value.split("://", 1)[1]
+        return value
+
+    # Render may provide SQLAlchemy URLs pinned to psycopg 3. The API image
+    # installs psycopg2-binary, so normalize every PostgreSQL sync URL to that
+    # installed driver instead of failing during app startup with ImportError.
+    if value.startswith("postgresql+asyncpg://"):
+        return "postgresql+psycopg2://" + value[len("postgresql+asyncpg://"):]
+    if value.startswith("postgresql+psycopg://"):
+        return "postgresql+psycopg2://" + value[len("postgresql+psycopg://"):]
+    if value.startswith("postgresql://"):
+        return "postgresql+psycopg2://" + value[len("postgresql://"):]
     return value
 
 

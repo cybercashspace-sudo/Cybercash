@@ -38,6 +38,7 @@ from backend.schemas.admin import (
     AdminCryptoWithdrawalInitiateRequest,
     AgentStatusUpdateRequest,
     WalletPayoutRequest,
+    EscrowDisputeResolutionRequest,
 )
 from backend.schemas.wallet import WalletResponse # New Import
 from backend.schemas.loan_admin import LoanOverviewResponse, AgentCreditProfileResponse, LoanPolicyUpdateRequest # New Import
@@ -58,6 +59,9 @@ from backend.services import loan_service # New Import
 from backend.services.agent_startup_loan import grant_startup_loan_credit
 from backend.services.kyc_storage import decrypt_identity, decrypt_image, image_data_url
 from backend.services.paystack_fulfillment import AGENT_REGISTRATION_TX_TYPE
+from backend.services.transaction_engine import TransactionEngine, get_transaction_engine
+from backend.core.transaction_types import TransactionType
+from utils.network import normalize_ghana_number
 
 router = APIRouter(prefix="/admin", tags=["Admin"])
 
@@ -65,6 +69,7 @@ momo_service = MomoService()
 crypto_service = CryptoService()
 bank_service = BankService() # Initialize BankService
 idata_service = IDataService()
+
 
 def get_admin_user(current_user: User = Depends(get_current_user)):
     role = str(getattr(current_user, "role", "") or "").strip().lower()
@@ -75,6 +80,159 @@ def get_admin_user(current_user: User = Depends(get_current_user)):
         )
     return current_user
 
+
+@router.get("/escrow/disputes")
+async def list_escrow_disputes(
+    db: AsyncSession = Depends(get_db),
+    admin_user: User = Depends(get_admin_user),
+):
+    """List disputed deals; the held amount remains a customer escrow liability."""
+    try:
+        result = await db.execute(
+            select(Transaction)
+            .where(Transaction.type == TransactionType.ESCROW_CREATE)
+            .order_by(Transaction.timestamp.desc(), Transaction.id.desc())
+            .limit(200)
+        )
+        disputed_deals = []
+        participant_ids = set()
+        for deal in result.scalars().all():
+            try:
+                metadata = json.loads(deal.metadata_json or "{}")
+                if not isinstance(metadata, dict):
+                    metadata = {}
+            except (TypeError, ValueError):
+                metadata = {}
+            if str(metadata.get("deal_status", "")).lower() != "disputed":
+                continue
+            try:
+                recipient_id = int(metadata.get("recipient_id") or 0)
+            except (TypeError, ValueError):
+                recipient_id = 0
+            participant_ids.add(int(deal.user_id))
+            if recipient_id > 0:
+                participant_ids.add(recipient_id)
+            disputed_deals.append((deal, metadata, recipient_id))
+
+        users_result = await db.execute(select(User).where(User.id.in_(participant_ids))) if participant_ids else None
+        participants = {
+            int(user.id): user
+            for user in (users_result.scalars().all() if users_result is not None else [])
+        }
+        disputes = []
+        for deal, metadata, recipient_id in disputed_deals:
+            sender = participants.get(int(deal.user_id))
+            recipient = participants.get(recipient_id)
+            disputes.append({
+                "deal_id": int(deal.id),
+                "amount": float(deal.amount or 0),
+                "created_at": deal.timestamp.isoformat() if deal.timestamp else None,
+                "disputed_at": metadata.get("disputed_at"),
+                "reason": str(metadata.get("dispute_reason") or "Participant requested review")[:240],
+                "description": str(metadata.get("description") or "Escrow deal")[:120],
+                "sender": {
+                    "id": int(sender.id) if sender else int(deal.user_id),
+                    "name": str(sender.full_name or "Sender") if sender else "Sender",
+                    "number": str(sender.momo_number or sender.phone_number or "") if sender else "",
+                },
+                "recipient": {
+                    "id": int(recipient.id) if recipient else recipient_id,
+                    "name": str(recipient.full_name or "Recipient") if recipient else "Recipient",
+                    "number": str(recipient.momo_number or recipient.phone_number or "") if recipient else "",
+                },
+            })
+        return {"disputes": disputes, "count": len(disputes)}
+    finally:
+        await db.close()
+
+
+@router.post("/escrow/disputes/{deal_id}/resolve")
+async def resolve_escrow_dispute(
+    deal_id: int,
+    request: EscrowDisputeResolutionRequest,
+    db: AsyncSession = Depends(get_db),
+    admin_user: User = Depends(get_admin_user),
+    transaction_engine: TransactionEngine = Depends(get_transaction_engine),
+):
+    """Release a disputed escrow hold once to the admin-selected participant."""
+    try:
+        deal = (await db.execute(
+            select(Transaction).where(
+                Transaction.id == deal_id,
+                Transaction.type == TransactionType.ESCROW_CREATE,
+            ).with_for_update()
+        )).scalars().first()
+        if not deal:
+            raise HTTPException(status_code=404, detail="Escrow dispute not found.")
+        try:
+            metadata = json.loads(deal.metadata_json or "{}")
+            if not isinstance(metadata, dict):
+                metadata = {}
+        except (TypeError, ValueError):
+            metadata = {}
+
+        deal_status = str(metadata.get("deal_status", "")).lower()
+        if deal_status.startswith("resolved_to_"):
+            return {
+                "status": deal_status,
+                "deal_id": int(deal.id),
+                "release_transaction_id": metadata.get("release_transaction_id"),
+                "amount": float(deal.amount or 0),
+                "duplicate": True,
+            }
+        if deal_status != "disputed":
+            raise HTTPException(status_code=409, detail="Only a disputed deal can be resolved.")
+
+        sender_id = int(deal.user_id)
+        try:
+            recipient_id = int(metadata.get("recipient_id"))
+        except (TypeError, ValueError):
+            raise HTTPException(status_code=409, detail="This dispute has incomplete participant details.")
+        winner_id = sender_id if request.winner == "sender" else recipient_id
+        winner = (await db.execute(select(User).where(User.id == winner_id))).scalars().first()
+        if not winner or not winner.is_active or not winner.is_verified:
+            raise HTTPException(status_code=409, detail="The selected participant cannot receive funds right now.")
+        winner_number = normalize_ghana_number(str(winner.momo_number or winner.phone_number or ""))
+        if len(winner_number) != 10 or not winner_number.isdigit():
+            raise HTTPException(status_code=409, detail="The selected participant has no valid registered number.")
+
+        resolution_reason = " ".join(request.reason.split())[:240]
+        release = await transaction_engine.process_transaction(
+            user_id=sender_id,
+            transaction_type=TransactionType.ESCROW_RELEASE,
+            amount=float(deal.amount or 0),
+            metadata={
+                "escrow_deal_id": int(deal.id),
+                "escrow_hold_account": metadata.get("dispute_hold_account", "customer_escrow"),
+                "recipient_id": winner_id,
+                "recipient_wallet_id": winner_number,
+                "fee": 0,
+                "admin_override": True,
+                "resolved_by_admin_id": int(admin_user.id),
+                "resolution_reason": resolution_reason,
+                "pin_verified": True,
+                "biometric_verified": True,
+                "channel": "ADMIN",
+                "daily_limit": 1000000000.0,
+                "biometric_threshold": 0.0,
+            },
+        )
+        return {
+            "status": f"resolved_to_{request.winner}",
+            "deal_id": int(deal.id),
+            "release_transaction_id": int(release.id),
+            "winner_name": str(winner.full_name or "Participant"),
+            "amount": float(deal.amount or 0),
+            "duplicate": False,
+        }
+    except HTTPException:
+        await db.rollback()
+        raise
+    except ValueError as exc:
+        await db.rollback()
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    finally:
+        await db.close()
 
 @router.get("/bundles", response_model=List[BundleCatalogResponse])
 async def list_bundle_catalog(
@@ -1265,8 +1423,8 @@ async def transfer_admin_revenue_to_wallet(
             select(Account).where(Account.type == "Revenue").order_by(Account.id).with_for_update()
         )
         revenue_accounts = revenue_result.scalars().all()
-        remaining = amount
-        journal_lines = []
+        revenue_balances = []
+        net_revenue = Decimal("0.00")
         for account in revenue_accounts:
             totals = await db.execute(
                 select(
@@ -1275,7 +1433,20 @@ async def transfer_admin_revenue_to_wallet(
                 ).where(LedgerEntry.account_id == account.id)
             )
             credits, debits = totals.one()
-            available = max(Decimal("0.00"), Decimal(str(credits or 0)) - Decimal(str(debits or 0)))
+            balance = Decimal(str(credits or 0)) - Decimal(str(debits or 0))
+            net_revenue += balance
+            revenue_balances.append((account, max(Decimal("0.00"), balance)))
+
+        available_revenue = max(Decimal("0.00"), net_revenue).quantize(Decimal("0.01"))
+        if amount > available_revenue:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Available revenue is GHS {available_revenue:,.2f}; enter a lower amount.",
+            )
+
+        remaining = amount
+        journal_lines = []
+        for account, available in revenue_balances:
             debit = min(remaining, available).quantize(Decimal("0.01"))
             if debit:
                 journal_lines.append({"account_name": account.name, "debit": debit})
@@ -1284,11 +1455,7 @@ async def transfer_admin_revenue_to_wallet(
                 break
 
         if remaining > 0:
-            total_available = amount - remaining
-            raise HTTPException(
-                status_code=400,
-                detail=f"Available revenue is GHS {total_available:,.2f}; enter a lower amount.",
-            )
+            raise HTTPException(status_code=503, detail="Could not safely allocate the available revenue. No balance was changed.")
 
         transaction = Transaction(
             user_id=admin_user.id, wallet_id=wallet.id,

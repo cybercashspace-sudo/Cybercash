@@ -1,13 +1,14 @@
 from fastapi import APIRouter, Depends, Header, HTTPException, Request, status
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select
+from sqlalchemy import select, or_
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal, ROUND_HALF_UP
 import json
 import hashlib
 from typing import List
 
 from backend.database import get_db
-from backend.models import User, Transaction, Wallet
+from backend.models import User, Transaction, Wallet, UserNotification
 from backend.dependencies.auth import get_current_user
 from backend.schemas.transaction import TransactionResponse
 from backend.schemas.transaction_operations import (
@@ -24,6 +25,8 @@ from backend.schemas.transaction_operations import (
 from backend.services.transaction_engine import TransactionEngine, get_transaction_engine
 from backend.services.manual_airtime import create_manual_airtime_order, schedule_manual_airtime_email
 from backend.services.otp_service import OTPService, get_otp_service
+from backend.services.investment_funding import allocate_investment_profit_from_revenue
+from backend.services.ledger_service import LedgerService
 from backend.routes.otp import _enforce_rate_limit
 from backend.core.transaction_types import TransactionType
 from backend.core.config import settings
@@ -409,6 +412,8 @@ async def get_escrow_deals(
                     "released_at": metadata.get("released_at"),
                     "disputed_at": metadata.get("disputed_at"),
                     "dispute_reason": metadata.get("dispute_reason"),
+                    "resolved_at": metadata.get("resolved_at"),
+                    "resolution_winner": metadata.get("resolution_winner"),
                     "release_transaction_id": metadata.get("release_transaction_id"),
                 }
             )
@@ -604,11 +609,44 @@ async def dispute_escrow_deal(
         if deal_status == "disputed":
             return {"deal_id": deal_id, "status": "disputed", "message": "This deal is already under review."}
 
+        sender_wallet = (await db.execute(
+            select(Wallet).where(Wallet.user_id == int(deal_tx.user_id)).with_for_update()
+        )).scalars().first()
+        if not sender_wallet or float(sender_wallet.escrow_balance or 0) < float(deal_tx.amount or 0):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="This escrow balance needs support review before the dispute can be frozen.",
+            )
+
         metadata["deal_status"] = "disputed"
         metadata["disputed_at"] = datetime.utcnow().isoformat()
         metadata["dispute_reason"] = " ".join(str(reason or "Dispute raised by participant").split())[:240]
+        metadata["dispute_hold_account"] = "dispute_review"
         deal_tx.metadata_json = json.dumps(metadata)
         db.add(deal_tx)
+        await LedgerService(db).create_journal_entry(
+            description=f"Escrow deal #{deal_id} segregated for admin dispute review",
+            ledger_entries_data=[
+                {"account_name": "Customer Escrow (Liability)", "debit": float(deal_tx.amount or 0)},
+                {"account_name": "Escrow Dispute Review (Liability)", "credit": float(deal_tx.amount or 0)},
+            ],
+            auto_commit=False,
+        )
+        admins = (await db.execute(
+            select(User).where(or_(
+                User.is_admin.is_(True),
+                User.role.in_(["admin", "super_admin"]),
+            ))
+        )).scalars().all()
+        for admin in admins:
+            db.add(UserNotification(
+                user_id=admin.id,
+                transaction_id=deal_tx.id,
+                notification_type="escrow_dispute",
+                title="Escrow dispute requires review",
+                message=f"Escrow deal #{deal_id} for GHS {float(deal_tx.amount or 0):,.2f} was frozen for admin review.",
+                dedupe_key=f"escrow-dispute:{deal_id}:admin:{admin.id}",
+            ))
         await db.commit()
         return {"deal_id": deal_id, "status": "disputed", "message": "Deal frozen for review."}
     finally:
@@ -784,6 +822,18 @@ async def create_investment(
                 "client_request_id": request_id or None,
             }
         )
+        # Reserve whatever admin revenue is available now. The principal can
+        # still be invested when revenue is low; any unreserved profit must be
+        # backed by new revenue before the maturity payout is released.
+        allocations = await allocate_investment_profit_from_revenue(
+            db, net_profit, allow_partial=True
+        )
+        reserved_profit = sum(
+            (Decimal(str(item.get("amount", 0) or 0)) for item in allocations),
+            Decimal("0.00"),
+        ).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        metadata["profit_reserve_amount"] = float(reserved_profit)
+        metadata["profit_reserve_allocations"] = allocations
         return await transaction_engine.process_transaction(
             user_id=current_user.id,
             transaction_type=TransactionType.INVESTMENT_CREATE,
@@ -887,6 +937,26 @@ async def payout_investment(
                 "payout_currency": "GHS",
             }
         )
+        net_profit_cents = Decimal(str(net_profit)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        reserved_amount = Decimal(str(investment_metadata.get("profit_reserve_amount", 0) or 0)).quantize(
+            Decimal("0.01"), rounding=ROUND_HALF_UP
+        )
+        reserve_allocations = investment_metadata.get("profit_reserve_allocations")
+        reserve_total = sum(
+            (Decimal(str(item.get("amount", 0) or 0)) for item in reserve_allocations if isinstance(item, dict)),
+            Decimal("0.00"),
+        ) if isinstance(reserve_allocations, list) else Decimal("0.00")
+        if reserve_total.quantize(Decimal("0.01")) != reserved_amount or reserved_amount > net_profit_cents:
+            raise HTTPException(status_code=400, detail="Investment profit reserve is invalid. Contact support.")
+        metadata["profit_reserve_amount"] = float(reserved_amount)
+        metadata["profit_reserve_allocations"] = reserve_allocations if isinstance(reserve_allocations, list) else []
+        remaining_profit = (net_profit_cents - reserved_amount).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        if remaining_profit > 0:
+            # Reserve any still-unfunded amount from current admin revenue before
+            # paying the customer. The transaction engine journals both sources.
+            metadata["profit_direct_revenue_allocations"] = await allocate_investment_profit_from_revenue(
+                db, float(remaining_profit)
+            )
         # Persist the closed state in the same transaction as the wallet credit.
         # TransactionEngine commits both together, preventing a retry from paying twice.
         investment_metadata["investment_status"] = "paid_out"

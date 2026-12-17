@@ -558,6 +558,29 @@ KV = """
                                 text_color: app.ui_text_primary
                                 bold: True
 
+                    MDCard:
+                        radius: [dp(16 * root.layout_scale)]
+                        md_bg_color: app.ui_surface_soft
+                        elevation: 0
+                        ripple_behavior: True
+                        padding: [dp(8 * root.layout_scale)] * 4
+                        on_release: root.open_escrow_disputes()
+                        MDBoxLayout:
+                            orientation: "vertical"
+                            spacing: dp(2 * root.layout_scale)
+                            MDIconButton:
+                                icon: "handshake-outline"
+                                theme_text_color: "Custom"
+                                text_color: app.gold
+                                pos_hint: {"center_x": 0.5}
+                                disabled: True
+                            MDLabel:
+                                text: "Escrow\\nDisputes"
+                                halign: "center"
+                                theme_text_color: "Custom"
+                                text_color: app.ui_text_primary
+                                bold: True
+
                 MDLabel:
                     text: "Platform Activity"
                     theme_text_color: "Custom"
@@ -1087,6 +1110,9 @@ class AdminDashboardScreen(ActionScreen):
 
     def open_fraud_alerts(self):
         self._goto("admin_fraud_alerts", title="Fraud Alerts")
+
+    def open_escrow_disputes(self):
+        self._goto("admin_escrow_disputes", title="Escrow Disputes")
 
 
 Builder.load_string(KV)
