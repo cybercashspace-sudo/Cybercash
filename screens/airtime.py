@@ -348,7 +348,12 @@ class AirtimeScreen(ActionScreen):
         self._finish_pull_refresh()
         if ok and isinstance(payload, dict):
             tx_id = payload.get("id")
-            msg = "Order received. Your airtime will be completed manually; the amount is reserved until processing finishes."
+            state = str(payload.get("status") or "").strip().lower()
+            msg = "Your airtime order is processing with iDataGH. Weâ€™ll update the order when delivery is confirmed."
+            if state == "completed":
+                msg = "Your airtime was delivered successfully."
+            elif state == "failed":
+                msg = "The provider could not complete this order. Any confirmed refund is returned to your wallet."
             if tx_id:
                 msg += f" Reference: AIR-{tx_id}."
             self._order_request_key = uuid.uuid4().hex
@@ -361,3 +366,5 @@ class AirtimeScreen(ActionScreen):
 
 
 Builder.load_string(KV)
+
+
