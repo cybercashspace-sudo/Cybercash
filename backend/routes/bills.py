@@ -13,6 +13,7 @@ from backend.core.transaction_types import TransactionType
 from backend.database import get_db
 from backend.dependencies.auth import get_current_user
 from backend.models import BillOrderEmailOutbox, Transaction, User, Wallet
+from backend.services.ledger_service import LedgerService, get_ledger_service
 from backend.schemas.bill_order import ManualBillOrderCreate
 from backend.schemas.transaction import TransactionResponse
 
@@ -26,6 +27,7 @@ async def create_manual_bill_order(
     http_request: Request,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
+    ledger_service: LedgerService = Depends(get_ledger_service),
 ):
     try:
         biller = " ".join(str(request.biller or "").split())
@@ -111,6 +113,15 @@ async def create_manual_bill_order(
             "reference_code": f"BILL-{transaction.id}",
             "fulfillment": "manual",
         })
+        await ledger_service.create_journal_entry(
+            description=f"Bill order {transaction.id} reserved for manual completion",
+            ledger_entries_data=[
+                {"account_name": "Customer Wallets (Liability)", "debit": str(amount), "credit": "0"},
+                {"account_name": "Provider Orders Payable (Liability)", "debit": "0", "credit": str(amount)},
+            ],
+            transaction=transaction,
+            auto_commit=False,
+        )
         outbox = BillOrderEmailOutbox(
             transaction_id=transaction.id,
             idempotency_key=f"bill-order:{transaction.id}:operations",

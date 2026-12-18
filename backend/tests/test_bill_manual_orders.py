@@ -1,7 +1,7 @@
 import asyncio
 from unittest.mock import AsyncMock, patch
 
-from backend.models import BillOrderEmailOutbox, Transaction, User, Wallet
+from backend.models import Account, BillOrderEmailOutbox, JournalEntry, Transaction, User, UserNotification, Wallet
 
 
 def _bill_user(db_session, email="bill_user@test.com", balance=100.0):
@@ -124,3 +124,95 @@ def test_bill_order_validates_required_fields(client, db_session):
         headers=headers,
     )
     assert response.status_code == 422
+
+
+
+def _admin_headers(db_session):
+    admin = User(
+        email="manual_admin@test.com",
+        password_hash="hash",
+        is_active=True,
+        is_verified=True,
+        is_admin=True,
+        role="admin",
+        full_name="Manual Admin",
+    )
+    db_session.add(admin)
+    db_session.commit()
+    from backend.core.security import create_access_token
+
+    return {"Authorization": f"Bearer {create_access_token(data={'sub': str(admin.id)})}"}
+
+
+def test_admin_can_complete_manual_bill_once_and_settle_ledger(client, db_session):
+    user, wallet, headers = _bill_user(db_session, email="bill_complete@test.com")
+    headers["Idempotency-Key"] = "bill-complete"
+    admin_headers = _admin_headers(db_session)
+    with patch("backend.services.bill_order_email_outbox.schedule_bill_order_email"):
+        created = _submit(client, headers)
+    tx_id = created.json()["id"]
+
+    queue = client.get("/admin/manual-orders", headers=admin_headers)
+    assert queue.status_code == 200
+    assert [row["id"] for row in queue.json()] == [tx_id]
+    assert queue.json()[0]["account_number"] == "METER-12345"
+
+    completed = client.post(
+        f"/admin/manual-orders/{tx_id}/status",
+        json={"status": "completed"},
+        headers=admin_headers,
+    )
+    assert completed.status_code == 200
+    assert completed.json()["status"] == "completed"
+    repeated = client.post(
+        f"/admin/manual-orders/{tx_id}/status",
+        json={"status": "completed"},
+        headers=admin_headers,
+    )
+    assert repeated.status_code == 200
+    assert repeated.json()["duplicate"] is True
+
+    db_session.refresh(wallet)
+    tx = db_session.query(Transaction).filter_by(id=tx_id).one()
+    assert float(wallet.balance) == 74.5
+    assert tx.status == "completed"
+    assert db_session.query(JournalEntry).filter_by(transaction_id=tx_id).count() == 2
+    payable = db_session.query(Account).filter_by(name="Provider Orders Payable (Liability)").one()
+    assert float(payable.balance) == 0.0
+    assert db_session.query(UserNotification).filter_by(transaction_id=tx_id).count() == 1
+
+
+def test_admin_failed_manual_bill_refunds_once_and_rejects_non_admin(client, db_session):
+    _user, wallet, headers = _bill_user(db_session, email="bill_failed@test.com")
+    headers["Idempotency-Key"] = "bill-failed"
+    with patch("backend.services.bill_order_email_outbox.schedule_bill_order_email"):
+        created = _submit(client, headers)
+    tx_id = created.json()["id"]
+
+    denied = client.get("/admin/manual-orders", headers=headers)
+    assert denied.status_code == 403
+
+    admin_headers = _admin_headers(db_session)
+    failed = client.post(
+        f"/admin/manual-orders/{tx_id}/status",
+        json={"status": "failed"},
+        headers=admin_headers,
+    )
+    assert failed.status_code == 200
+    assert failed.json()["status"] == "failed"
+    again = client.post(
+        f"/admin/manual-orders/{tx_id}/status",
+        json={"status": "failed"},
+        headers=admin_headers,
+    )
+    assert again.status_code == 200
+    assert again.json()["duplicate"] is True
+
+    db_session.refresh(wallet)
+    tx = db_session.query(Transaction).filter_by(id=tx_id).one()
+    assert float(wallet.balance) == 100.0
+    assert tx.status == "failed"
+    assert db_session.query(JournalEntry).filter_by(transaction_id=tx_id).count() == 2
+    payable = db_session.query(Account).filter_by(name="Provider Orders Payable (Liability)").one()
+    assert float(payable.balance) == 0.0
+    assert db_session.query(UserNotification).filter_by(transaction_id=tx_id).count() == 1
