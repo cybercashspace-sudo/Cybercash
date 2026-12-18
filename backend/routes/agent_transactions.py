@@ -5,10 +5,14 @@ from typing import Optional, List
 from datetime import datetime, timezone
 from decimal import Decimal, ROUND_HALF_UP
 import json
-from pydantic import BaseModel
+from pydantic import BaseModel, Field, SecretStr
+from decimal import InvalidOperation
+import hashlib
+import hmac
+import re
 
 from backend.database import get_db
-from backend.models import User, Agent, Wallet, Transaction, Loan, UserNotification, Account, LedgerEntry
+from backend.models import User, Agent, Wallet, Transaction, Loan, UserNotification, Account, LedgerEntry, AgentCheckerOrder
 from backend.schemas.transaction import TransactionResponse
 from backend.schemas.agent import AgentCashDepositRequest, AgentCashWithdrawalRequest
 from backend.schemas.admin import WalletPayoutRequest
@@ -18,6 +22,14 @@ from backend.services.ledger_service import LedgerService, get_ledger_service
 from backend.services.transaction_engine import TransactionEngine, get_transaction_engine
 from backend.services.commission_service import record_commission
 from backend.services import loan_service
+from backend.services.idata_service import IDataApiError, IDataService
+from backend.services.idata_wallet_orders import (
+    complete_provider_product,
+    money as _idata_money,
+    notify_order,
+    reserve_order,
+    reverse_airtime_charge,
+)
 from backend.core.config import settings
 from backend.core.transaction_types import TransactionType
 from backend.core.fees import WITHDRAWAL_FEE_RATE
@@ -27,6 +39,23 @@ router = APIRouter(
     prefix="/agent-transactions",
     tags=["Agent Transactions"]
 )
+idata_service = IDataService()
+
+
+class AFARegistrationRequest(BaseModel):
+    full_name: str = Field(..., min_length=2, max_length=120)
+    phone_number: str = Field(..., min_length=6, max_length=20)
+    town: str = Field(..., min_length=2, max_length=80)
+    occupation: str = Field(..., min_length=2, max_length=80)
+    id_type: str = Field(..., min_length=2, max_length=40)
+    idnumber: SecretStr = Field(..., min_length=4, max_length=80)
+    client_reference: str | None = Field(default=None, min_length=8, max_length=100)
+
+
+class CheckerOrderRequest(BaseModel):
+    exam: str = Field(..., min_length=4, max_length=8)
+    phone: str | None = Field(default=None, max_length=20)
+    client_reference: str = Field(..., min_length=8, max_length=100)
 async def _repay_agent_loan_from_commission(
     *,
     db: AsyncSession,
@@ -205,6 +234,360 @@ async def get_current_active_agent(
             detail="Agent account is not active"
         )
     return agent
+
+
+def _idata_local_key(kind: str, user_id: int, reference: str) -> str:
+    digest = hashlib.sha256(f"idata:{kind}:{int(user_id)}:{reference}".encode("utf-8")).hexdigest()
+    return f"idata-{kind}:{digest}"
+
+
+def _validate_client_reference(value: str) -> str:
+    reference = str(value or "").strip()
+    if not re.fullmatch(r"[A-Za-z0-9._-]{8,100}", reference):
+        raise HTTPException(status_code=400, detail="Invalid order reference. Please try again.")
+    return reference
+
+
+def _idata_user_error(exc: IDataApiError, product: str) -> HTTPException:
+    code = str(exc.provider_code or "").lower()
+    messages = {
+        "low_balance": "The provider service is temporarily out of funds. Your Cyber Cash balance was not charged.",
+        "invalid_exam": "Choose BECE or WASSCE and try again.",
+        "invalid_phone": "Check the phone number and try again.",
+        "out_of_stock": "This checker is out of stock. Nothing was charged.",
+        "request_in_progress": "The service is busy. Wait a few seconds and retry the same request.",
+        "api_paused": "This service is temporarily paused. Please try again later.",
+        "invalid_request": "Check the submitted details and try again.",
+    }
+    fallback = f"We couldn't submit the {product} request. Please check the details and try again."
+    status_code = 400 if code in {"invalid_exam", "invalid_phone", "invalid_request"} else (
+        409 if code == "out_of_stock" else (
+            503 if code == "api_paused" or exc.outcome_unknown or exc.status_code in {408, 425, 429, 500, 502, 503, 504} else 424
+        )
+    )
+    return HTTPException(status_code=status_code, detail=messages.get(code, fallback))
+
+
+@router.post("/afa-registration")
+async def submit_afa_registration(
+    request: AFARegistrationRequest,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+    agent: Agent = Depends(get_current_active_agent),
+):
+    """Submit AFA registration; identity fields are sent upstream but never stored."""
+    try:
+        if not idata_service.is_configured():
+            raise HTTPException(status_code=503, detail="MTN AFA registration is temporarily unavailable.")
+        reference = _validate_client_reference(request.client_reference or uuid.uuid4().hex)
+        phone = normalize_ghana_number(request.phone_number)
+        if not phone or len(phone) != 10 or not phone.isdigit():
+            raise HTTPException(status_code=400, detail="Enter a valid 10-digit Ghana phone number.")
+        price = _idata_money(getattr(settings, "IDATA_AFA_PRICE_GHS", 5.0))
+        fingerprint_payload = json.dumps({
+            "full_name": request.full_name.strip(), "phone_number": phone,
+            "town": request.town.strip(), "occupation": request.occupation.strip(),
+            "id_type": request.id_type.strip(), "idnumber": request.idnumber.get_secret_value().strip(),
+        }, sort_keys=True, ensure_ascii=False).encode("utf-8")
+        fingerprint_key = str(settings.SECRET_KEY or settings.IDATA_API_KEY or "").encode("utf-8")
+        request_fingerprint = hmac.new(fingerprint_key, fingerprint_payload, hashlib.sha256).hexdigest()
+        transaction, duplicate = await reserve_order(
+            db,
+            user=current_user,
+            agent=agent,
+            amount=price,
+            transaction_type="AFA_REGISTRATION",
+            idempotency_key=_idata_local_key("afa", current_user.id, reference),
+            metadata={"product": "afa", "client_reference": reference, "request_fingerprint": request_fingerprint},
+        )
+        metadata = json.loads(transaction.metadata_json or "{}")
+        if duplicate:
+            if transaction.status == "completed":
+                return {
+                    "status": "success", "type": "AFA",
+                    "order_id": metadata.get("provider_reference") or transaction.provider_reference or transaction.id,
+                    "amount": float(transaction.amount), "duplicate": True,
+                    "full_name": request.full_name, "phone_number": phone,
+                }
+            # The AFA endpoint has no documented idempotency field. Never issue a
+            # second provider POST while the original result is uncertain.
+            return {
+                "status": "processing", "type": "AFA", "order_id": transaction.id,
+                "amount": float(transaction.amount), "duplicate": True,
+                "message": "The registration is being checked. Please check recent activity before retrying.",
+            }
+
+        try:
+            receipt = await idata_service.afa_order(fields={
+                "full_name": request.full_name,
+                "phone_number": phone,
+                "town": request.town,
+                "occupation": request.occupation,
+                "id_type": request.id_type,
+                "idnumber": request.idnumber.get_secret_value().strip(),
+            })
+        except IDataApiError as exc:
+            if exc.outcome_unknown:
+                metadata["provider_check_pending"] = True
+                transaction.metadata_json = json.dumps(metadata)
+                await db.commit()
+                return {
+                    "status": "processing", "type": "AFA", "order_id": transaction.id,
+                    "amount": float(transaction.amount),
+                    "message": "We are confirming the registration. Check recent activity before retrying.",
+                }
+            await reverse_airtime_charge(db, transaction=transaction, ledger=LedgerService(db))
+            await db.commit()
+            raise _idata_user_error(exc, "AFA registration") from exc
+
+        order_id = str(receipt.get("order_id") or "").strip()
+        if not order_id:
+            metadata["provider_check_pending"] = True
+            transaction.metadata_json = json.dumps(metadata)
+            await db.commit()
+            return {"status": "processing", "type": "AFA", "order_id": transaction.id, "amount": float(transaction.amount)}
+        try:
+            provider_amount = _idata_money(receipt.get("amount", transaction.amount))
+            if provider_amount != _idata_money(transaction.amount):
+                from backend.services.idata_wallet_orders import adjust_reserved_amount
+                await adjust_reserved_amount(db, transaction=transaction, final_amount=provider_amount)
+            await complete_provider_product(
+                db, transaction=transaction, ledger=LedgerService(db),
+                provider_reference=order_id, provider_charge=provider_amount,
+            )
+        except ValueError:
+            metadata["provider_check_pending"] = True
+            transaction.metadata_json = json.dumps(metadata)
+            await db.commit()
+            return {"status": "processing", "type": "AFA", "order_id": order_id, "amount": float(transaction.amount)}
+        metadata = json.loads(transaction.metadata_json or "{}")
+        metadata.pop("provider_check_pending", None)
+        transaction.metadata_json = json.dumps(metadata)
+        await notify_order(
+            db, transaction, title="AFA registration submitted",
+            message=f"Your MTN AFA registration was submitted. Reference: {order_id}.",
+            suffix="accepted", notification_type="afa",
+        )
+        await db.commit()
+        return {
+            "status": "success", "type": "AFA", "order_id": order_id,
+            "amount": float(transaction.amount), "full_name": str(receipt.get("full_name") or request.full_name)[:120],
+            "phone_number": str(receipt.get("phone_number") or phone)[:20],
+        }
+    except HTTPException:
+        await db.rollback()
+        raise
+    except ValueError as exc:
+        await db.rollback()
+        code = 402 if "balance" in str(exc).lower() else 400
+        raise HTTPException(status_code=code, detail=str(exc)) from exc
+    finally:
+        await db.close()
+
+
+@router.get("/checker-info")
+async def get_checker_info(
+    _agent: Agent = Depends(get_current_active_agent),
+):
+    if not idata_service.is_configured():
+        raise HTTPException(status_code=503, detail="Live checker prices are temporarily unavailable.")
+    try:
+        data = await idata_service.checker_info()
+    except IDataApiError as exc:
+        raise HTTPException(status_code=503, detail="Live checker prices are temporarily unavailable. Please refresh shortly.") from exc
+    exams = []
+    for item in data.get("exams", []):
+        if not isinstance(item, dict):
+            continue
+        exam = str(item.get("exam") or "").strip().lower()
+        if exam not in {"bece", "wassce"}:
+            continue
+        try:
+            price = float(item.get("price") or 0)
+        except (TypeError, ValueError):
+            continue
+        exams.append({
+            "exam": exam,
+            "name": "BECE" if exam == "bece" else "WASSCE",
+            "price": max(0.0, price),
+            "in_stock": item.get("in_stock") is True or str(item.get("in_stock") or "").lower() in {"1", "true", "yes", "available"},
+            "website": "https://eresults.waecgh.org/" if exam == "bece" else "https://ghana.waecdirect.org/",
+        })
+    return {"status": "success", "currency": str(data.get("currency") or "GHS")[:8], "exams": exams}
+
+
+@router.post("/checker-order")
+async def purchase_checker(
+    request: CheckerOrderRequest,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+    agent: Agent = Depends(get_current_active_agent),
+):
+    try:
+        if not idata_service.is_configured():
+            raise HTTPException(status_code=503, detail="Results checker purchases are temporarily unavailable.")
+        exam = str(request.exam or "").strip().lower()
+        if exam not in {"bece", "wassce"}:
+            raise HTTPException(status_code=400, detail="Choose BECE or WASSCE.")
+        reference = _validate_client_reference(request.client_reference)
+        phone = normalize_ghana_number(request.phone) if request.phone else ""
+        if request.phone and (len(phone) != 10 or not phone.isdigit()):
+            raise HTTPException(status_code=400, detail="Enter a valid 10-digit Ghana phone number or leave it blank.")
+        info = await idata_service.checker_info()
+        offer = next((item for item in info["exams"] if str(item.get("exam") or "").lower() == exam), None)
+        if not offer:
+            raise HTTPException(status_code=503, detail="Live price for this checker is unavailable. Please refresh.")
+        in_stock = offer.get("in_stock") is True or str(offer.get("in_stock") or "").lower() in {"1", "true", "yes", "available"}
+        if not in_stock:
+            raise HTTPException(status_code=409, detail="This exam is out of stock. Nothing was charged.")
+        price = _idata_money(offer.get("price"))
+        if price <= 0:
+            raise HTTPException(status_code=503, detail="Live price for this checker is unavailable. Please refresh.")
+        transaction, duplicate = await reserve_order(
+            db,
+            user=current_user,
+            agent=agent,
+            amount=price,
+            transaction_type="RESULTS_CHECKER",
+            idempotency_key=_idata_local_key("checker", current_user.id, reference),
+            metadata={
+                "product": "checker", "exam": exam, "client_reference": reference,
+                "request_fingerprint": hashlib.sha256(f"{exam}:{phone}".encode("utf-8")).hexdigest(),
+            },
+        )
+        order_row = (await db.execute(
+            select(AgentCheckerOrder).where(AgentCheckerOrder.client_reference == reference)
+        )).scalars().first()
+        if order_row and (order_row.user_id != current_user.id or order_row.agent_id != agent.id):
+            raise HTTPException(status_code=409, detail="This order reference belongs to another account.")
+        if not order_row:
+            order_row = AgentCheckerOrder(
+                user_id=current_user.id, agent_id=agent.id,
+                client_reference=reference, exam=exam,
+            )
+            db.add(order_row)
+            await db.commit()
+
+        if duplicate and str(transaction.status or "").lower() == "failed":
+            raise HTTPException(status_code=409, detail="This purchase was not completed. Start a new request and try again.")
+        try:
+            receipt = await idata_service.checker_order(exam=exam, phone=phone or None, client_reference=reference)
+        except IDataApiError as exc:
+            if exc.outcome_unknown:
+                metadata = json.loads(transaction.metadata_json or "{}")
+                metadata["provider_check_pending"] = True
+                transaction.metadata_json = json.dumps(metadata)
+                await db.commit()
+                return {
+                    "status": "processing", "type": "checker", "client_reference": reference,
+                    "message": "Purchase is being confirmed. Retry safely with the same request reference.",
+                }
+            await reverse_airtime_charge(db, transaction=transaction, ledger=LedgerService(db))
+            await db.commit()
+            raise _idata_user_error(exc, "results checker") from exc
+
+        order_id = str(receipt.get("order_id") or "").strip()
+        pin = str(receipt.get("pin") or "").strip()
+        serial = str(receipt.get("serial") or "").strip()
+        if not order_id or not pin or not serial:
+            metadata = json.loads(transaction.metadata_json or "{}")
+            metadata.update({"provider_check_pending": True, "provider_order_id": order_id[:80]})
+            transaction.metadata_json = json.dumps(metadata)
+            if order_id:
+                order_row.provider_order_id = order_id[:80]
+            await db.commit()
+            return {
+                "status": "processing", "type": "checker", "order_id": order_id,
+                "client_reference": reference,
+                "message": "The order was accepted, but credentials are still loading. Retrieve it again shortly.",
+            }
+        try:
+            actual_price = _idata_money(receipt.get("amount", price))
+            if actual_price != _idata_money(transaction.amount):
+                from backend.services.idata_wallet_orders import adjust_reserved_amount
+                await adjust_reserved_amount(db, transaction=transaction, final_amount=actual_price)
+            await complete_provider_product(
+                db, transaction=transaction, ledger=LedgerService(db),
+                provider_reference=order_id, provider_charge=actual_price,
+            )
+        except ValueError as exc:
+            metadata = json.loads(transaction.metadata_json or "{}")
+            metadata.update({"provider_check_pending": True, "provider_order_id": order_id[:80]})
+            transaction.metadata_json = json.dumps(metadata)
+            order_row.provider_order_id = order_id[:80]
+            await db.commit()
+            return {
+                "status": "processing", "type": "checker", "order_id": order_id,
+                "client_reference": reference,
+                "message": "Order accepted. We are confirming its payment; retrieve it again shortly.",
+            }
+        order_row.provider_order_id = order_id[:80]
+        await notify_order(
+            db, transaction, title="Results checker ready",
+            message=f"Your {exam.upper()} results checker is ready. Order: {order_id}.",
+            suffix="completed", notification_type="results_checker",
+        )
+        await db.commit()
+        website = "https://eresults.waecgh.org/" if exam == "bece" else "https://ghana.waecdirect.org/"
+        return {
+            "status": "success", "type": "checker", "order_id": order_id,
+            "client_reference": reference, "exam": exam.upper(), "pin": pin[:64],
+            "serial": serial[:64], "amount": float(transaction.amount), "website": website,
+            "duplicate": bool(duplicate),
+        }
+    except HTTPException:
+        await db.rollback()
+        raise
+    except IDataApiError as exc:
+        await db.rollback()
+        raise HTTPException(status_code=503, detail="Live checker information is temporarily unavailable.") from exc
+    except ValueError as exc:
+        await db.rollback()
+        code = 402 if "balance" in str(exc).lower() else 400
+        raise HTTPException(status_code=code, detail=str(exc)) from exc
+    finally:
+        await db.close()
+
+
+@router.get("/checker-order/{order_id}")
+async def retrieve_checker(
+    order_id: str,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+    agent: Agent = Depends(get_current_active_agent),
+):
+    try:
+        value = str(order_id or "").strip()
+        if not value.isdigit():
+            raise HTTPException(status_code=400, detail="Enter a valid checker order number.")
+        owned = (await db.execute(
+            select(AgentCheckerOrder).where(
+                AgentCheckerOrder.provider_order_id == value,
+                AgentCheckerOrder.user_id == current_user.id,
+                AgentCheckerOrder.agent_id == agent.id,
+            )
+        )).scalars().first()
+        if not owned:
+            raise HTTPException(status_code=404, detail="That checker order was not found in your account.")
+        result = await idata_service.checker_retrieve(order_id=value)
+        pin = str(result.get("pin") or "").strip()
+        serial = str(result.get("serial") or "").strip()
+        if not pin or not serial:
+            raise HTTPException(status_code=503, detail="Checker credentials are temporarily unavailable. Please try again.")
+        exam = str(result.get("exam") or owned.exam).lower()
+        website = "https://eresults.waecgh.org/" if exam == "bece" else "https://ghana.waecdirect.org/"
+        return {
+            "status": "success", "type": "checker", "order_id": value,
+            "client_reference": owned.client_reference, "exam": exam.upper(),
+            "pin": pin[:64], "serial": serial[:64], "amount": result.get("amount"),
+            "website": website, "order_status": str(result.get("order_status") or "Completed")[:32],
+        }
+    except HTTPException:
+        raise
+    except IDataApiError as exc:
+        raise HTTPException(status_code=503, detail="Checker credentials are temporarily unavailable. Please try again.") from exc
+    finally:
+        await db.close()
 
 
 @router.post("/me/commission-to-wallet")
@@ -605,3 +988,5 @@ async def recover_agent_transaction(
     await db.commit()
 
     return _normalize_transaction_for_response(recovered_tx)
+
+
