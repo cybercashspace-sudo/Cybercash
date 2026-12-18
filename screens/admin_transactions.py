@@ -4,13 +4,14 @@ from datetime import datetime, timezone
 
 from kivy.lang import Builder
 from kivy.metrics import dp
-from kivy.properties import StringProperty
+from kivy.properties import BooleanProperty, StringProperty
 from kivymd.uix.boxlayout import MDBoxLayout
 from kivymd.uix.button import MDRaisedButton
 from kivymd.uix.card import MDCard
 from kivymd.uix.label import MDLabel
 
 from core.screen_actions import ActionScreen
+from core.popup_manager import show_confirm_dialog
 
 KV = """
 #:import dp kivy.metrics.dp
@@ -60,6 +61,10 @@ KV = """
             MDRaisedButton:
                 text: "Refresh"
                 on_release: root.load_transactions()
+
+            MDRaisedButton:
+                text: "All Transactions" if root.manual_mode else "Manual Orders"
+                on_release: root.toggle_manual_orders()
 
             MDLabel:
                 text: root.summary_text
@@ -148,6 +153,12 @@ KV = """
 
 class AdminTransactionsScreen(ActionScreen):
     summary_text = StringProperty("Loading...")
+    manual_mode = BooleanProperty(False)
+
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self._loading = False
+        self._action_busy = False
 
     def on_pre_enter(self):
         self.load_transactions()
@@ -226,10 +237,178 @@ class AdminTransactionsScreen(ActionScreen):
         card.add_widget(content)
         return card
 
-    def load_transactions(self) -> None:
-        self._set_feedback("Loading transactions...", "info")
-        params: dict[str, object] = {}
+    def toggle_manual_orders(self) -> None:
+        self.manual_mode = not self.manual_mode
+        self.load_transactions()
 
+    def _empty_card(self, text: str) -> MDCard:
+        scale = float(self.layout_scale or 1.0)
+        card = MDCard(
+            size_hint_y=None, height=dp(64 * scale),
+            radius=[dp(14 * scale)], md_bg_color=[0.08, 0.10, 0.14, 0.95], elevation=0,
+        )
+        card.add_widget(MDLabel(
+            text=text, theme_text_color="Custom", text_color=[0.74, 0.76, 0.80, 1],
+            halign="center", valign="middle", font_size=f"{13 * float(self.text_scale or 1):.1f}sp",
+        ))
+        return card
+
+    def _build_manual_order_card(self, order: dict) -> MDCard:
+        scale = float(self.layout_scale or 1.0)
+        text_scale = float(self.text_scale or 1.0)
+        order_id = int(order.get("id") or 0)
+        kind = "Bill payment" if str(order.get("type") or "") == "BILL_PAYMENT" else "Data bundle"
+        amount = float(order.get("amount") or 0)
+        currency = str(order.get("currency") or "GHS").upper()
+        details = []
+        if kind == "Bill payment":
+            details.append(str(order.get("biller") or "Bill").strip()[:36])
+            details.append(f"Account: {str(order.get('account_number') or '—')[:28]}")
+        else:
+            details.append(" ".join(part for part in [
+                str(order.get("network") or "").upper(),
+                str(order.get("bundle") or ""),
+            ]).strip() or "Data bundle")
+            details.append(f"Number: {str(order.get('phone') or '—')[:18]}")
+        name = str(order.get("user_name") or "").strip()[:36] or f"User {order.get('user_id', '—')}"
+        reference = str(order.get("reference") or f"TX-{order_id}")[:38]
+
+        card = MDCard(
+            size_hint_y=None, height=dp(188 * scale),
+            radius=[dp(16 * scale)], md_bg_color=[0.08, 0.10, 0.14, 0.95], elevation=0,
+            padding=[dp(12 * scale), dp(10 * scale), dp(12 * scale), dp(8 * scale)],
+        )
+        content = MDBoxLayout(orientation="vertical", spacing=dp(4 * scale))
+        content.add_widget(MDLabel(
+            text=f"{kind}  ·  {amount:,.2f} {currency}",
+            theme_text_color="Custom", text_color=[0.95, 0.95, 0.95, 1], bold=True,
+            font_size=f"{14 * text_scale:.1f}sp", size_hint_y=None, height=dp(24 * scale),
+        ))
+        content.add_widget(MDLabel(
+            text=f"{name}  ·  {self._friendly_time(str(order.get('created_at') or ''))}",
+            theme_text_color="Custom", text_color=[0.74, 0.76, 0.80, 1],
+            font_size=f"{11 * text_scale:.1f}sp", size_hint_y=None, height=dp(19 * scale),
+        ))
+        for line in details:
+            content.add_widget(MDLabel(
+                text=line, theme_text_color="Custom", text_color=[0.84, 0.85, 0.87, 1],
+                font_size=f"{11 * text_scale:.1f}sp", size_hint_y=None, height=dp(18 * scale),
+                shorten=True, shorten_from="right",
+            ))
+        content.add_widget(MDLabel(
+            text=f"Ref: {reference}", theme_text_color="Custom",
+            text_color=[0.74, 0.76, 0.80, 1], font_size=f"{10.5 * text_scale:.1f}sp",
+            size_hint_y=None, height=dp(18 * scale), shorten=True, shorten_from="right",
+        ))
+        actions = MDBoxLayout(orientation="horizontal", spacing=dp(8 * scale), size_hint_y=None, height=dp(40 * scale))
+        complete = MDRaisedButton(
+            text="Mark complete", size_hint_x=0.58,
+            on_release=lambda *_: self._confirm_manual_action(order_id, "completed"),
+        )
+        fail = MDRaisedButton(
+            text="Fail & refund", size_hint_x=0.42,
+            on_release=lambda *_: self._confirm_manual_action(order_id, "failed"),
+        )
+        actions.add_widget(complete)
+        actions.add_widget(fail)
+        content.add_widget(actions)
+        card.add_widget(content)
+        return card
+
+    def _confirm_manual_action(self, order_id: int, new_status: str) -> None:
+        if self._action_busy:
+            return
+        completing = new_status == "completed"
+        show_confirm_dialog(
+            self,
+            title="Complete manual order" if completing else "Fail and refund",
+            message=(
+                "Confirm the service was delivered before marking this order complete."
+                if completing else
+                "This will mark the order failed and return the reserved amount to its original balance."
+            ),
+            confirm_label="Confirm complete" if completing else "Fail & refund",
+            on_confirm=lambda: self._submit_manual_action(order_id, new_status),
+        )
+
+    def _submit_manual_action(self, order_id: int, new_status: str) -> None:
+        if self._action_busy:
+            return
+        self._action_busy = True
+        self._set_feedback("Updating order…", "info")
+
+        def completed(ok: bool, payload: object) -> None:
+            self._action_busy = False
+            if ok and isinstance(payload, dict):
+                message = str(payload.get("message") or "Order status updated.")
+                self._show_popup("Order updated", message)
+                self.load_transactions()
+                return
+            detail = self._extract_detail(payload) or "Unable to update this order."
+            self._set_feedback(detail, "error")
+            self._show_popup("Order update", detail)
+
+        self._request_async(
+            "POST",
+            f"/admin/manual-orders/{order_id}/status",
+            payload={"status": new_status},
+            callback=completed,
+        )
+
+    def _render_manual_orders(self, ok: bool, payload: object) -> None:
+        self._loading = False
+        container = self.ids.tx_list
+        container.clear_widgets()
+        if ok and isinstance(payload, list):
+            self.summary_text = f"{len(payload)} pending"
+            if not payload:
+                container.add_widget(self._empty_card("No manual orders are waiting."))
+                self._set_feedback("Manual order queue is up to date.", "info")
+                return
+            for order in payload[:100]:
+                if isinstance(order, dict):
+                    container.add_widget(self._build_manual_order_card(order))
+            self._set_feedback("Pending manual orders loaded.", "info")
+            return
+        detail = self._extract_detail(payload) or "Unable to load manual orders."
+        self.summary_text = "Load failed"
+        self._set_feedback(detail, "error")
+        self._show_popup("Manual orders", detail)
+
+    def _render_transactions(self, ok: bool, payload: object) -> None:
+        self._loading = False
+        container = self.ids.tx_list
+        container.clear_widgets()
+        if ok and isinstance(payload, list):
+            self.summary_text = f"{len(payload)} tx"
+            if not payload:
+                container.add_widget(self._empty_card("No transactions found for the selected filters."))
+                self._set_feedback("No results.", "info")
+                return
+            for tx in payload[:80]:
+                if isinstance(tx, dict):
+                    container.add_widget(self._build_tx_card(tx))
+            self._set_feedback("Transactions loaded.", "info")
+            return
+        detail = self._extract_detail(payload) or "Unable to load transactions."
+        self.summary_text = "Sync failed"
+        self._set_feedback(detail, "error")
+        self._show_popup("Transactions", detail)
+
+    def load_transactions(self) -> None:
+        if self._loading:
+            return
+        self._loading = True
+        self._set_feedback("Loading manual orders…" if self.manual_mode else "Loading transactions…", "info")
+        if self.manual_mode:
+            self._request_async(
+                "GET", "/admin/manual-orders",
+                callback=self._render_manual_orders,
+                timeout=18,
+            )
+            return
+
+        params: dict[str, object] = {}
         user_id_raw = str(getattr(self.ids.user_id_field, "text", "") or "").strip()
         if user_id_raw.isdigit():
             params["user_id"] = int(user_id_raw)
@@ -239,43 +418,10 @@ class AdminTransactionsScreen(ActionScreen):
         tx_status = str(getattr(self.ids.status_field, "text", "") or "").strip()
         if tx_status:
             params["status"] = tx_status
-
-        ok, payload = self._request("GET", "/admin/transactions", params=params or None)
-        container = self.ids.tx_list
-        container.clear_widgets()
-
-        if ok and isinstance(payload, list):
-            self.summary_text = f"{len(payload)} tx"
-            if not payload:
-                empty = MDCard(
-                    size_hint_y=None,
-                    height=dp(62 * float(self.layout_scale or 1.0)),
-                    radius=[dp(14 * float(self.layout_scale or 1.0))],
-                    md_bg_color=[0.08, 0.10, 0.14, 0.95],
-                    elevation=0,
-                )
-                empty.add_widget(
-                    MDLabel(
-                        text="No transactions found for the selected filters.",
-                        theme_text_color="Custom",
-                        text_color=[0.74, 0.76, 0.80, 1],
-                        halign="center",
-                    )
-                )
-                container.add_widget(empty)
-                self._set_feedback("No results.", "warning")
-                return
-
-            for tx in payload[:80]:
-                if isinstance(tx, dict):
-                    container.add_widget(self._build_tx_card(tx))
-            self._set_feedback("Transactions loaded.", "success")
-            return
-
-        detail = self._extract_detail(payload) or "Unable to load transactions."
-        self.summary_text = "Sync failed"
-        self._set_feedback(detail, "error")
-        self._show_popup("Transactions", detail)
+        self._request_async(
+            "GET", "/admin/transactions", params=params or None,
+            callback=self._render_transactions, timeout=18,
+        )
 
 
 Builder.load_string(KV)
