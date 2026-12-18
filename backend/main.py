@@ -391,6 +391,14 @@ async def startup_background_tasks():
         if _push_notifications.push_notifications_enabled():
             asyncio.create_task(_push_notifications.run_push_notification_worker())
 
+
+@app.on_event("shutdown")
+async def shutdown_idata_http_client():
+    """Close pooled iData connections cleanly during worker shutdown/redeploy."""
+    from backend.services.idata_service import IDataService
+
+    await IDataService.close_shared_client()
+
 # ==========================================
 # CORS CONFIG
 # ==========================================
@@ -470,3 +478,5 @@ async def admin_get_transactions():
 @app.get("/")
 async def root():
     return await app_download.app_download_page()
+
+
