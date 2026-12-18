@@ -537,6 +537,7 @@ class AgentAfaRegistrationScreen(_AgentServiceScreen):
             return self._show("Sign in required", "Please sign in again before submitting this registration.")
         keys = ("full_name", "phone_number", "town", "occupation", "id_type", "idnumber")
         payload = {key: str(self.ids[key].text or "").strip() for key in keys}
+        payload["client_reference"] = uuid.uuid4().hex
         if any(not payload[key] for key in keys):
             return self._show("Details required", "Complete all AFA registration fields before submitting.")
         phone = normalize_ghana_number(payload["phone_number"])
@@ -566,6 +567,18 @@ class AgentAfaRegistrationScreen(_AgentServiceScreen):
         result = result if isinstance(result, dict) else {}
         code = int(result.get("status_code") or 0)
         uncertain = not result.get("ok") and (code == 0 or code >= 500)
+        response_data = result.get("data") if isinstance(result.get("data"), dict) else {}
+        if result.get("ok") and str(response_data.get("status") or "").lower() == "processing":
+            self.request_uncertain = True
+            self.status_text = "Registration is being confirmed. Check recent activity before retrying."
+            if owner:
+                owner._afa_request_uncertain = True
+                owner._afa_registration_in_flight = False
+            if self._is_screen_active():
+                self._show("Registration being confirmed", "We are checking the provider response. Check recent activity or contact support before submitting again.")
+            else:
+                self._deferred_message = ("Registration being confirmed", "Check recent activity before submitting again.")
+            return
         if owner:
             owner._afa_request_uncertain = uncertain
             owner._afa_registration_in_flight = uncertain
@@ -595,7 +608,9 @@ class AgentAfaRegistrationScreen(_AgentServiceScreen):
         if uncertain:
             msg = "We couldn't confirm whether iData accepted the request. Check recent activity or contact support before submitting again."
         else:
-            msg = {400: "Check the registration details and try again.", 401: "Please sign in again.", 402: "There are not enough funds in the provider wallet.", 403: "This registration is unavailable for the account right now."}.get(code, "We couldn't submit the registration. Check your connection and try again.")
+            msg = {400: "Check the registration details and try again.", 401: "Please sign in again.", 402: "Your wallet balance is too low for this registration.", 403: "This registration is unavailable for the account right now."}.get(code, "We couldn't submit the registration. Check your connection and try again.")
+            if code == 424 and isinstance(response_data.get("detail"), str):
+                msg = response_data["detail"][:240]
             if owner:
                 owner._afa_registration_in_flight = False
         self.status_text = "We couldn't confirm the registration. Review recent activity before retrying." if uncertain else "Registration not submitted. Review the details and try again."
@@ -717,7 +732,7 @@ class AgentResultsCheckerScreen(_AgentServiceScreen):
             except (TypeError, ValueError):
                 price = 0
             available = bool(record.get("in_stock")) and price > 0
-            self.status_text = f"{self.selected_exam.upper()} · GHS {price:.2f} · " + ("Available" if available else "Out of stock")
+            self.status_text = f"{self.selected_exam.upper()} Â· GHS {price:.2f} Â· " + ("Available" if available else "Out of stock")
         else:
             available = False
             self.status_text = "Choose an exam to view its live price."
@@ -790,7 +805,7 @@ class AgentResultsCheckerScreen(_AgentServiceScreen):
     def _friendly_error(response):
         code = int(response.get("status_code") or 0) if isinstance(response, dict) else 0
         data = response.get("data") if isinstance(response, dict) else {}
-        detail = str((data or {}).get("code") or (data or {}).get("error") or "").lower() if isinstance(data, dict) else ""
+        detail = str((data or {}).get("code") or (data or {}).get("error") or (data or {}).get("detail") or "").lower() if isinstance(data, dict) else ""
         if code == 400:
             return "Check the exam and phone details, then try again."
         if code == 401:
@@ -805,6 +820,8 @@ class AgentResultsCheckerScreen(_AgentServiceScreen):
             return "The service is busy. Wait a few seconds and retry the same request."
         if code == 503:
             return "Results checker purchases are paused. Please try again later."
+        if code == 424 and isinstance(data, dict) and isinstance(data.get("detail"), str):
+            return data["detail"][:240]
         if code == 0 or code >= 500:
             return "We couldn't confirm the purchase yet. Retry safely with the same request reference."
         return "We couldn't complete this request. Please try again."
@@ -814,7 +831,20 @@ class AgentResultsCheckerScreen(_AgentServiceScreen):
         if owner:
             owner._checker_request_in_flight = False
         if isinstance(response, dict) and response.get("ok") and isinstance(response.get("data"), dict):
-            message = self._receipt(response["data"])
+            data = response["data"]
+            if str(data.get("status") or "").lower() == "processing":
+                self.pending_order = True
+                self.status_text = "Purchase is still being confirmed. Retry with the saved reference or retrieve it when ready."
+                order_id = str(data.get("order_id") or "").strip()
+                if order_id.isdigit():
+                    self.ids.order_id.text = order_id
+                if self._is_screen_active():
+                    self._show("Purchase processing", str(data.get("message") or "Your request is being confirmed. Retry safely with the same reference."))
+                else:
+                    self._deferred_message = ("Purchase processing", "Reopen Results Checker to retry or retrieve the order.")
+                self.refresh_selection()
+                return
+            message = self._receipt(data)
             self._pending = None
             self.pending_order = False
             if owner:
@@ -826,8 +856,8 @@ class AgentResultsCheckerScreen(_AgentServiceScreen):
             message = self._friendly_error(response)
             code = int((response or {}).get("status_code") or 0)
             data = (response or {}).get("data") or {}
-            detail = str((data or {}).get("code") or (data or {}).get("error") or "").lower() if isinstance(data, dict) else ""
-            if code in {400, 402, 403} or (code == 409 and "stock" in detail):
+            detail = str((data or {}).get("code") or (data or {}).get("error") or (data or {}).get("detail") or "").lower() if isinstance(data, dict) else ""
+            if code in {400, 402, 403, 424} or (code == 409 and ("stock" in detail or "new request" in detail)):
                 self._pending = None
                 self.pending_order = False
                 if owner:
@@ -885,7 +915,7 @@ class AgentCashWithdrawalScreen(_AgentServiceScreen):
     submitting = BooleanProperty(False)
     status_text = StringProperty("Enter the registered customer number and cash-out amount.")
     debit_text = StringProperty("GHS 0.00")
-    breakdown_text = StringProperty("Cash-out GHS 0.00  ·  Fee GHS 0.00")
+    breakdown_text = StringProperty("Cash-out GHS 0.00  Â·  Fee GHS 0.00")
 
     def on_pre_enter(self, *_args):
         self.submitting = False
@@ -912,7 +942,7 @@ class AgentCashWithdrawalScreen(_AgentServiceScreen):
         fee = round(amount * 0.05, 2)
         total = round(amount + fee, 2)
         self.debit_text = f"GHS {total:,.2f}"
-        self.breakdown_text = f"Cash-out GHS {amount:,.2f}  ·  Fee GHS {fee:,.2f}"
+        self.breakdown_text = f"Cash-out GHS {amount:,.2f}  Â·  Fee GHS {fee:,.2f}"
 
     def submit_withdrawal(self):
         if self.submitting:
@@ -966,7 +996,7 @@ class AgentCashDepositScreen(_AgentServiceScreen):
     submitting = BooleanProperty(False)
     status_text = StringProperty("Enter the registered customer number and deposit amount.")
     net_text = StringProperty("GHS 0.00")
-    breakdown_text = StringProperty("Deposit GHS 0.00  ·  Fee GHS 0.00")
+    breakdown_text = StringProperty("Deposit GHS 0.00  Â·  Fee GHS 0.00")
 
     def on_pre_enter(self, *_args):
         self.submitting = False
@@ -993,7 +1023,7 @@ class AgentCashDepositScreen(_AgentServiceScreen):
         fee = round(amount * 0.05, 2)
         net = round(amount - fee, 2)
         self.net_text = f"GHS {net:,.2f}"
-        self.breakdown_text = f"Deposit GHS {amount:,.2f}  ·  Fee GHS {fee:,.2f}"
+        self.breakdown_text = f"Deposit GHS {amount:,.2f}  Â·  Fee GHS {fee:,.2f}"
 
     def submit_deposit(self):
         if self.submitting:
@@ -1060,5 +1090,7 @@ class AgentCashDepositScreen(_AgentServiceScreen):
         parent = getattr(super(), "on_leave", None)
         if callable(parent):
             return parent(*_args)
+
+
 
 
