@@ -722,6 +722,286 @@ def update_loan_policy_admin(
     
     return {"message": "Loan policy settings updated successfully."}
 
+
+@router.get("/manual-orders")
+async def list_manual_completion_orders(
+    db: AsyncSession = Depends(get_db),
+    admin_user: User = Depends(get_admin_user),
+):
+    """Return a compact, admin-only queue of paid orders awaiting manual fulfillment."""
+    try:
+        allowed_types = ("DATA", "agent_data_bundle_sale", "BILL_PAYMENT")
+        result = await db.execute(
+            select(Transaction)
+            .options(selectinload(Transaction.user))
+            .where(Transaction.status == "pending", Transaction.type.in_(allowed_types))
+            .order_by(Transaction.timestamp.asc(), Transaction.id.asc())
+            .limit(100)
+        )
+        rows = []
+        for tx in result.scalars().all():
+            try:
+                metadata = json.loads(tx.metadata_json or "{}")
+                if not isinstance(metadata, dict):
+                    continue
+            except (TypeError, ValueError):
+                continue
+            if str(metadata.get("fulfillment") or "").strip().lower() != "manual":
+                continue
+            user = tx.user
+            rows.append({
+                "id": int(tx.id),
+                "user_id": int(tx.user_id),
+                "user_name": str(getattr(user, "full_name", "") or "").strip(),
+                "user_phone": str(getattr(user, "phone_number", "") or getattr(user, "momo_number", "") or "").strip(),
+                "type": str(tx.type or ""),
+                "amount": float(tx.amount or 0),
+                "currency": str(tx.currency or "GHS"),
+                "reference": str(metadata.get("reference") or tx.provider_reference or f"TX-{tx.id}"),
+                "phone": str(metadata.get("phone") or metadata.get("phone_number") or "").strip(),
+                "network": str(metadata.get("network") or metadata.get("network_provider") or "").strip(),
+                "bundle": str(metadata.get("bundle_code") or "").strip(),
+                "biller": str(metadata.get("biller") or "").strip(),
+                "account_number": str(metadata.get("account_number") or "").strip(),
+                "created_at": tx.timestamp.isoformat() if tx.timestamp else None,
+            })
+        return rows
+    finally:
+        await db.close()
+
+
+@router.post("/manual-orders/{transaction_id}/status")
+async def update_manual_order_status(
+    transaction_id: int,
+    request: dict,
+    db: AsyncSession = Depends(get_db),
+    admin_user: User = Depends(get_admin_user),
+    ledger_service: LedgerService = Depends(get_ledger_service),
+):
+    """Complete a manually fulfilled order or fail it and refund its reserved funds once."""
+    try:
+        new_status = str((request or {}).get("status") or "").strip().lower()
+        if new_status not in {"completed", "failed"}:
+            raise HTTPException(status_code=400, detail="Choose completed or failed.")
+        note = " ".join(str((request or {}).get("reason") or "").split())[:240]
+
+        from backend.models import Commission, DataOrder, JournalEntry
+
+        tx = (
+            await db.execute(
+                select(Transaction).where(Transaction.id == transaction_id).with_for_update()
+            )
+        ).scalars().first()
+        if tx is None:
+            raise HTTPException(status_code=404, detail="Manual order not found.")
+
+        current_status = str(tx.status or "").strip().lower()
+        if current_status in {"completed", "failed"}:
+            if current_status == new_status:
+                return {"transaction_id": tx.id, "status": current_status, "duplicate": True}
+            raise HTTPException(status_code=409, detail="This order already has a final status.")
+        if current_status != "pending":
+            raise HTTPException(status_code=409, detail="Only pending manual orders can be updated.")
+
+        if str(tx.type or "") not in {"DATA", "agent_data_bundle_sale", "BILL_PAYMENT"}:
+            raise HTTPException(status_code=400, detail="This order type is not supported for manual completion.")
+        try:
+            metadata = json.loads(tx.metadata_json or "{}")
+            if not isinstance(metadata, dict):
+                metadata = {}
+        except (TypeError, ValueError):
+            metadata = {}
+        if str(metadata.get("fulfillment") or "").strip().lower() != "manual":
+            raise HTTPException(status_code=400, detail="This order is not assigned for manual completion.")
+
+        from decimal import Decimal, ROUND_HALF_UP
+        amount = Decimal(str(tx.amount or 0)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        if amount <= 0:
+            raise HTTPException(status_code=409, detail="The order amount is invalid. No change was made.")
+
+        is_bill = tx.type == "BILL_PAYMENT"
+        is_agent_data = tx.type == "agent_data_bundle_sale"
+        payable_account = "Provider Orders Payable (Liability)" if is_bill else "Data Bundle Orders Payable (Liability)"
+        funding_source = "wallet"
+        if is_agent_data:
+            funding_source = str(metadata.get("funding_source") or "wallet").strip().lower()
+            if funding_source not in {"wallet", "agent_float"}:
+                raise HTTPException(status_code=409, detail="The order funding source is invalid. No change was made.")
+
+        wallet = (
+            await db.execute(select(Wallet).where(Wallet.id == tx.wallet_id).with_for_update())
+        ).scalars().first()
+        if wallet is None:
+            raise HTTPException(status_code=409, detail="The order wallet is unavailable. No change was made.")
+
+        agent = None
+        if is_agent_data:
+            agent = (
+                await db.execute(select(Agent).where(Agent.id == tx.agent_id).with_for_update())
+            ).scalars().first()
+            if agent is None:
+                raise HTTPException(status_code=409, detail="The agent account is unavailable. No change was made.")
+
+        data_order = None
+        if is_agent_data and metadata.get("data_order_id"):
+            data_order = (
+                await db.execute(select(DataOrder).where(DataOrder.id == str(metadata["data_order_id"])).with_for_update())
+            ).scalars().first()
+
+        payment = None
+        try:
+            payment_id = int(metadata.get("payment_id") or 0)
+        except (TypeError, ValueError):
+            payment_id = 0
+        if payment_id:
+            payment = (
+                await db.execute(select(Payment).where(Payment.id == payment_id).with_for_update())
+            ).scalars().first()
+
+        # Older bill rows did not write the reserve journal. Add it before resolving
+        # those rows so completion and refunds reconcile in the same balanced ledger.
+        journal_count = await db.scalar(
+            select(func.count(JournalEntry.id)).where(JournalEntry.transaction_id == tx.id)
+        )
+        if not journal_count:
+            source_account = "Agent Float (Liability)" if is_agent_data and funding_source == "agent_float" else "Customer Wallets (Liability)"
+            await ledger_service.create_journal_entry(
+                description=f"Manual order {tx.id} funds reserved",
+                ledger_entries_data=[
+                    {"account_name": source_account, "debit": str(amount), "credit": "0"},
+                    {"account_name": payable_account, "debit": "0", "credit": str(amount)},
+                ],
+                transaction=tx,
+                auto_commit=False,
+            )
+
+        if new_status == "failed":
+            if is_agent_data and funding_source == "agent_float":
+                agent.float_balance = Decimal(str(agent.float_balance or 0)) + amount
+                db.add(agent)
+                refund_account = "Agent Float (Liability)"
+            else:
+                wallet.balance = Decimal(str(wallet.balance or 0)) + amount
+                db.add(wallet)
+                refund_account = "Customer Wallets (Liability)"
+            await ledger_service.create_journal_entry(
+                description=f"Manual order {tx.id} failed; reserved funds refunded",
+                ledger_entries_data=[
+                    {"account_name": payable_account, "debit": str(amount), "credit": "0"},
+                    {"account_name": refund_account, "debit": "0", "credit": str(amount)},
+                ],
+                transaction=tx,
+                payment=payment,
+                auto_commit=False,
+            )
+            tx.status = "failed"
+            metadata["manual_completion"] = {
+                "status": "failed",
+                "admin_user_id": int(admin_user.id),
+                "updated_at": datetime.now(timezone.utc).isoformat(),
+                "reason": note or "Manual fulfillment could not be completed.",
+                "refunded": True,
+            }
+            if payment is not None:
+                payment.status = "failed"
+                db.add(payment)
+            if data_order is not None:
+                data_order.status = "failed"
+                db.add(data_order)
+            title = "Order not completed"
+            message = f"Your {('bill' if is_bill else 'data bundle')} order could not be completed. GHS {amount:,.2f} was returned to your balance."
+        else:
+            await ledger_service.create_journal_entry(
+                description=f"Manual order {tx.id} completed and paid for fulfillment",
+                ledger_entries_data=[
+                    {"account_name": payable_account, "debit": str(amount), "credit": "0"},
+                    {"account_name": "Cash (External Bank)", "debit": "0", "credit": str(amount)},
+                ],
+                transaction=tx,
+                payment=payment,
+                auto_commit=False,
+            )
+            tx.status = "completed"
+            metadata["manual_completion"] = {
+                "status": "completed",
+                "admin_user_id": int(admin_user.id),
+                "updated_at": datetime.now(timezone.utc).isoformat(),
+                "reason": note,
+                "refunded": False,
+            }
+            if payment is not None:
+                payment.status = "successful"
+                db.add(payment)
+            if data_order is not None:
+                data_order.status = "completed"
+                db.add(data_order)
+
+            if is_agent_data and agent is not None:
+                existing_commission = await db.scalar(
+                    select(func.count(Commission.id)).where(Commission.transaction_id == tx.id)
+                )
+                if not existing_commission:
+                    rate = Decimal(str(agent.commission_rate or 0))
+                    try:
+                        selling_price = Decimal(str(metadata.get("user_price") or amount))
+                    except Exception:
+                        selling_price = amount
+                    commission_amount = (selling_price * rate).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+                    if commission_amount > 0:
+                        from backend.services.commission_service import record_commission
+                        agent.commission_balance = Decimal(str(agent.commission_balance or 0)) + commission_amount
+                        tx.commission_earned = commission_amount
+                        db.add(agent)
+                        await record_commission(
+                            db,
+                            agent_id=agent.id,
+                            user_id=tx.user_id,
+                            amount=float(commission_amount),
+                            currency=str(tx.currency or "GHS"),
+                            commission_type="AGENT_DATA_SALE_COMMISSION",
+                            status="accrued",
+                            transaction=tx,
+                            metadata={"manual_completion": True, "data_order_id": metadata.get("data_order_id")},
+                        )
+                        await ledger_service.create_journal_entry(
+                            description=f"Agent {agent.id} commission for completed manual data order {tx.id}",
+                            ledger_entries_data=[
+                                {"account_name": "Commission Expense (Agent)", "debit": str(commission_amount), "credit": "0"},
+                                {"account_name": "Accounts Payable (Agent Commission)", "debit": "0", "credit": str(commission_amount)},
+                            ],
+                            transaction=tx,
+                            auto_commit=False,
+                        )
+            title = "Order completed"
+            message = f"Your {('bill' if is_bill else 'data bundle')} order is complete. Reference: {tx.provider_reference or f'TX-{tx.id}'}."
+
+        tx.metadata_json = json.dumps(metadata)
+        db.add(tx)
+        db.add(UserNotification(
+            user_id=tx.user_id,
+            notification_type="transaction",
+            title=title,
+            message=message,
+            transaction_id=tx.id,
+            dedupe_key=f"manual-order:{tx.id}:{new_status}",
+        ))
+        await db.commit()
+        return {
+            "transaction_id": int(tx.id),
+            "status": new_status,
+            "duplicate": False,
+            "message": message,
+        }
+    except HTTPException:
+        await db.rollback()
+        raise
+    except Exception:
+        await db.rollback()
+        raise HTTPException(status_code=500, detail="Unable to update this order. No changes were saved.")
+    finally:
+        await db.close()
+
+
 @router.get("/transactions", response_model=List[TransactionResponse])
 async def get_all_transactions_admin(
     user_id: Optional[int] = None,
