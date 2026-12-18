@@ -238,7 +238,8 @@ class CyberCashApp(MDApp):
 
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
-        self._close_handler_bound = False
+        self._close_request_bound = False
+        self._back_key_bound = False
         self._exit_dialog_open = False
         self._exit_confirmed = False
 
@@ -277,14 +278,19 @@ class CyberCashApp(MDApp):
             pass
 
     def on_start(self) -> None:
-        # Bind once for Android hardware-back and desktop window-close requests.
-        if not self._close_handler_bound:
+        # Bind each close path once, independently, so partial failures never duplicate handlers.
+        if not self._close_request_bound:
             try:
                 Window.bind(on_request_close=self._handle_request_close)
-                Window.bind(on_keyboard=self._handle_keyboard_back)
-                self._close_handler_bound = True
+                self._close_request_bound = True
             except Exception:
                 logger.exception("Could not bind the app close handler")
+        if not self._back_key_bound:
+            try:
+                Window.bind(on_keyboard=self._handle_keyboard_back)
+                self._back_key_bound = True
+            except Exception:
+                logger.exception("Could not bind the app Back-key handler")
         # Kick off startup routing only after the first frame has been scheduled.
         self.request_startup_route()
 
