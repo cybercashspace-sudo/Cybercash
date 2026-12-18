@@ -1,0 +1,3 @@
+# Kivy's official iOS toolchain. Xcode and the Apple SDK are supplied by the
+# macOS GitHub Actions runner; pyjnius is Android-only and intentionally absent.
+kivy-ios==2025.5.17

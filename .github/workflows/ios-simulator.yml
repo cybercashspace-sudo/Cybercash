@@ -1,0 +1,98 @@
+name: Build CYBER CASH for iOS Simulator
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - codex-branded-apk-main
+    paths:
+      - "main.py"
+      - "kivy_app.py"
+      - "app_config.json"
+      - "api/**"
+      - "animations/**"
+      - "assets/**"
+      - "core/**"
+      - "features/**"
+      - "screens/**"
+      - "services/**"
+      - "theme/**"
+      - "utils/**"
+      - "widgets.py"
+      - "storage.py"
+      - "sitecustomize.py"
+      - "ios/**"
+      - "scripts/ios/**"
+      - ".github/workflows/ios-simulator.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  build-ios-simulator:
+    runs-on: macos-15
+    timeout-minutes: 360
+    env:
+      PIP_DISABLE_PIP_VERSION_CHECK: "1"
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Select Xcode
+        run: |
+          xcode-select -p
+          xcodebuild -version
+          xcodebuild -showsdks | grep -q iphonesimulator
+
+      - name: Install iOS toolchain system dependencies
+        run: |
+          brew install autoconf automake libtool pkg-config
+          brew link libtool
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: ios/requirements-build.txt
+
+      - name: Install Kivy iOS toolchain
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r ios/requirements-build.txt
+
+      - name: Stage the app without backend or secrets
+        run: python scripts/ios/stage_app.py "$RUNNER_TEMP/cybercash-ios-source"
+
+      - name: Build Kivy iOS recipes and Python app dependencies
+        run: |
+          toolchain build python3 kivy
+          toolchain pip3 install -r "$GITHUB_WORKSPACE/ios/requirements-app.txt"
+
+      - name: Generate and build the iOS Simulator project
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          toolchain create CyberCash "$RUNNER_TEMP/cybercash-ios-source"
+          project="$RUNNER_TEMP/CyberCash-ios/CyberCash.xcodeproj"
+          test -d "$project"
+          xcodebuild -list -project "$project"
+          xcodebuild \
+            -project "$project" \
+            -scheme CyberCash \
+            -configuration Debug \
+            -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath "$RUNNER_TEMP/cybercash-derived-data" \
+            CODE_SIGNING_ALLOWED=NO \
+            PRODUCT_BUNDLE_IDENTIFIER=org.cybercash.cybercash \
+            INFOPLIST_KEY_CFBundleDisplayName='CYBER CASH' \
+            build
+          test -d "$RUNNER_TEMP/cybercash-derived-data/Build/Products/Debug-iphonesimulator/CyberCash.app"
+
+      - name: Upload simulator app
+        uses: actions/upload-artifact@v4
+        with:
+          name: cyber-cash-ios-simulator
+          path: ${{ runner.temp }}/cybercash-derived-data/Build/Products/Debug-iphonesimulator/CyberCash.app
+          if-no-files-found: error
+          retention-days: 14

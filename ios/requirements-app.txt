@@ -1,0 +1,4 @@
+kivymd==1.2.0
+requests
+charset-normalizer
+python-dotenv
