@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import func, or_, select
 from typing import Optional, List
@@ -13,6 +13,7 @@ from backend.schemas.transaction import TransactionResponse
 from backend.schemas.agent import AgentCashDepositRequest, AgentCashWithdrawalRequest
 from backend.schemas.admin import WalletPayoutRequest
 from backend.dependencies.auth import get_current_user
+from backend.routes.wallet import _transaction_counterparty_names, _tx_to_dict
 from backend.services.ledger_service import LedgerService, get_ledger_service
 from backend.services.transaction_engine import TransactionEngine, get_transaction_engine
 from backend.services.commission_service import record_commission
@@ -470,17 +471,31 @@ async def get_agent_wallet_structure(
     )
 
 
-@router.get("/me/history", response_model=List[TransactionResponse], status_code=status.HTTP_200_OK)
+@router.get("/me/history", response_model=List[dict], status_code=status.HTTP_200_OK)
 async def get_agent_transaction_history(
+    before_id: int | None = Query(None, ge=1),
+    limit: int = Query(100, ge=1, le=500),
     db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
     agent: Agent = Depends(get_current_active_agent),
 ):
-    result = await db.execute(
-        select(Transaction)
-        .filter(Transaction.agent_id == agent.id)
-        .order_by(Transaction.timestamp.desc())
-    )
-    return _normalize_transactions_for_response(result.scalars().all())
+    query = select(Transaction).filter(Transaction.agent_id == agent.id)
+    if before_id is not None:
+        query = query.filter(Transaction.id < before_id)
+    result = await db.execute(query.order_by(Transaction.id.desc()).limit(limit))
+    transactions = result.scalars().all()
+    counterparties = await _transaction_counterparty_names(db, transactions, current_user)
+    return [
+        _tx_to_dict(
+            transaction,
+            current_user,
+            sender_name=counterparties.get(int(transaction.id), ("", "", "", ""))[0],
+            receiver_name=counterparties.get(int(transaction.id), ("", "", "", ""))[1],
+            sender_number=counterparties.get(int(transaction.id), ("", "", "", ""))[2],
+            receiver_number=counterparties.get(int(transaction.id), ("", "", "", ""))[3],
+        )
+        for transaction in transactions
+    ]
 
 
 @router.get("/me/recovery-candidates", response_model=List[TransactionResponse], status_code=status.HTTP_200_OK)

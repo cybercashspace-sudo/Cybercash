@@ -74,6 +74,8 @@ class TransactionController:
             "receiver_number": str(payload.get("receiver_number") or "").strip(),
             "counterparty_name": str(payload.get("counterparty_name") or "").strip(),
             "counterparty_role": str(payload.get("counterparty_role") or "").strip(),
+            "fee": payload.get("fee"),
+            "metadata_json": metadata,
             "is_read": bool(payload.get("is_read", True)),
         }
 

@@ -36,6 +36,8 @@ class TransactionScreen(PullToRefreshMixin, RefreshableScreenMixin, MDScreen):
         "Your deposits, transfers, and withdrawals will appear here."
     )
     search_query = StringProperty("")
+    history_title = StringProperty("Transaction History")
+    history_subtitle = StringProperty("All wallet activity, newest first")
     selected_filter = StringProperty("all")
     transactions = ListProperty([])
 
@@ -48,6 +50,10 @@ class TransactionScreen(PullToRefreshMixin, RefreshableScreenMixin, MDScreen):
         self._history_generation = 0
 
     def on_enter(self):
+        app = MDApp.get_running_app()
+        self._history_is_agent = self._is_agent_account(app)
+        self.history_title = "Agent Transaction History" if self._history_is_agent else "Transaction History"
+        self.history_subtitle = "All agent activity, newest first" if self._history_is_agent else "All wallet activity, newest first"
         owner_identity = self._current_owner_identity()
         if owner_identity != self._owner_identity:
             self._owner_identity = owner_identity
@@ -65,23 +71,32 @@ class TransactionScreen(PullToRefreshMixin, RefreshableScreenMixin, MDScreen):
         self.refresh_transactions()
 
     @staticmethod
+    def _is_agent_account(app=None) -> bool:
+        app = app or MDApp.get_running_app()
+        role = str(getattr(app, "user_role", "") or "").strip().lower() if app else ""
+        return bool(getattr(app, "is_agent_active", False)) or role == "agent"
+
+    @staticmethod
     def _current_owner_identity() -> str:
         try:
             user = session.get_user() or {}
         except Exception:
             user = {}
+        identity = ""
         if isinstance(user, dict):
             for key in ("id", "user_id", "email", "phone_number", "momo_number"):
                 value = str(user.get(key) or "").strip().lower()
                 if value:
-                    return f"{key}:{value}"
+                    identity = f"{key}:{value}"
+                    break
         app = MDApp.get_running_app()
-        token = str(getattr(app, "access_token", "") or "").strip()
-        if token:
-            import hashlib
-
-            return "token:" + hashlib.sha256(token.encode("utf-8")).hexdigest()
-        return "signed-out"
+        if not identity:
+            token = str(getattr(app, "access_token", "") or "").strip() if app else ""
+            if token:
+                import hashlib
+                identity = "token:" + hashlib.sha256(token.encode("utf-8")).hexdigest()
+        role = "agent" if TransactionScreen._is_agent_account(app) else "user"
+        return f"{identity or 'signed-out'}|role:{role}"
 
     def start_animation(self, *_args):
         AuthAnimations.enter(self.ids.get("title_block"), 0.00, 0.35)
@@ -131,7 +146,11 @@ class TransactionScreen(PullToRefreshMixin, RefreshableScreenMixin, MDScreen):
 
     def _load_transactions_worker(self, page: int, before_id: int | None, generation: int):
         try:
-            rows = self.controller.load_transactions(before_id=before_id, limit=int(self.page_size))
+            rows = self.controller.load_transactions(
+                before_id=before_id,
+                limit=int(self.page_size),
+                is_agent=self._history_is_agent,
+            )
             Clock.schedule_once(
                 lambda _dt: self._apply_transactions(rows, page, generation)
             )
@@ -253,6 +272,11 @@ class TransactionScreen(PullToRefreshMixin, RefreshableScreenMixin, MDScreen):
         amount_text = f"{currency} {abs(amount):,.2f}"
         if amount < 0:
             amount_text = f"- {amount_text}"
+        try:
+            fee_value = float(row.get("fee")) if row.get("fee") is not None else None
+        except (TypeError, ValueError, OverflowError):
+            fee_value = None
+        fee_text = f"{currency} {abs(fee_value):,.2f}" if fee_value is not None else "Not provided"
         return {
             "Username": self._compact_detail(username, "Account holder"),
             "Sender": self._compact_detail(sender_name),
@@ -261,6 +285,7 @@ class TransactionScreen(PullToRefreshMixin, RefreshableScreenMixin, MDScreen):
             "Receiver Number": self._compact_detail(receiver_number),
             "MoMo Number": self._compact_detail(momo),
             "Type and Amount": f"{self._compact_detail(row.get('type'), 'Transaction', 60)} - {amount_text}",
+            "Fee": fee_text,
             "Time and Date": self._format_transaction_time(row.get("created_at", "")),
             "Reference": self._compact_detail(row.get("reference")),
             "Status": self._compact_detail(row.get("status"), "Unknown", 40),
@@ -279,6 +304,7 @@ class TransactionScreen(PullToRefreshMixin, RefreshableScreenMixin, MDScreen):
                 "Receiver Number",
                 "MoMo Number",
                 "Type and Amount",
+                "Fee",
                 "Time and Date",
                 "Reference",
                 "Status",

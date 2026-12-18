@@ -14,6 +14,12 @@ class AgentService(BaseApiService):
     def transactions(self):
         return self.get_json("/agent/transactions")
 
+    def transaction_history_page(self, *, before_id: int | None = None, limit: int = 100):
+        params = {"limit": max(1, min(int(limit or 100), 500))}
+        if before_id is not None:
+            params["before_id"] = max(1, int(before_id))
+        return self.get_json("/agent-transactions/me/history", params=params)
+
     def api_keys(self):
         return self.get_json("/agents/me/api-keys")
 
