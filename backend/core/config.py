@@ -158,6 +158,7 @@ class Settings:
     IDATA_API_KEY: str = os.getenv("IDATA_API_KEY", "")
     IDATA_BASE_URL: str = os.getenv("IDATA_BASE_URL", "https://idatagh.com/wp-json/custom/v1")
     IDATA_TIMEOUT_SECONDS: float = float(os.getenv("IDATA_TIMEOUT_SECONDS", 12.0))
+    IDATA_AFA_PRICE_GHS: float = max(0.01, float(os.getenv("IDATA_AFA_PRICE_GHS", 5.0)))
     IDATA_USER_MARKUP_PERCENTAGE: float = float(os.getenv("IDATA_USER_MARKUP_PERCENTAGE", 0.10))
     IDATA_USER_MARKUP_GHS: float = float(os.getenv("IDATA_USER_MARKUP_GHS", 0.0))
     IDATA_SEND_SMS: bool = str(os.getenv("IDATA_SEND_SMS", "false") or "false").strip().lower() in {
@@ -168,4 +169,6 @@ class Settings:
     }
 
 settings = Settings()
+
+
 
