@@ -149,39 +149,27 @@ async def purchase_airtime(
     idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
-    transaction_engine: TransactionEngine = Depends(get_transaction_engine),
 ):
-    try:
-        phone = normalize_ghana_number(request.phone_number)
-        if not phone or len(phone) != 10 or not phone.isdigit():
-            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Enter a valid 10-digit phone number.")
-        network = str(request.network or "").strip().upper()
-        if network == "TELECEL":
-            network = "VODAFONE"
-        if network not in {"MTN", "VODAFONE", "AIRTELTIGO"}:
-            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Choose MTN, Telecel, or AirtelTigo.")
-        wallet = (await db.execute(
-            select(Wallet).where(Wallet.user_id == current_user.id).with_for_update()
-        )).scalars().first()
-        if wallet is None:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Wallet not found.")
-        transaction, outbox_id = await create_manual_airtime_order(
-            db,
-            user=current_user,
-            wallet=wallet,
+    # Keep older APKs compatible while routing every airtime order through the
+    # same provider-backed, idempotent flow as current clients.
+    from starlette.requests import Request as StarletteRequest
+    from backend.routes.airtime import purchase_airtime as live_airtime_purchase
+    from backend.schemas.airtime import AirtimePurchaseRequest as LiveAirtimePurchaseRequest
+
+    headers = []
+    if idempotency_key:
+        headers.append((b"idempotency-key", idempotency_key.encode("utf-8")))
+    request_proxy = StarletteRequest({"type": "http", "headers": headers})
+    return await live_airtime_purchase(
+        LiveAirtimePurchaseRequest(
+            network=request.network,
+            phone=request.phone_number,
             amount=request.amount,
-            phone=phone,
-            network=network,
-            idempotency_key=idempotency_key,
-        )
-        await db.commit()
-        await db.refresh(transaction)
-        schedule_manual_airtime_email(outbox_id)
-        return transaction
-    except ValueError as exc:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
-    finally:
-        await db.close()
+        ),
+        request_proxy,
+        db,
+        current_user,
+    )
 
 
 @router.post("/data", response_model=TransactionResponse, status_code=status.HTTP_201_CREATED)
@@ -381,7 +369,7 @@ async def get_escrow_deals(
                 or getattr(recipient, "phone_number", None)
                 or ""
             ))
-            masked_number = lambda number: f"••••{number[-4:]}" if len(number) >= 4 else "Not available"
+            masked_number = lambda number: f"â€¢â€¢â€¢â€¢{number[-4:]}" if len(number) >= 4 else "Not available"
             output.append(
                 {
                     "deal_id": deal.id,
@@ -1019,3 +1007,5 @@ async def spend_with_virtual_card(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
     finally:
         await db.close()
+
+
