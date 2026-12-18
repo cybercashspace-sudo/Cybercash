@@ -1,4 +1,4 @@
-﻿from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Request, UploadFile, status
+from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Request, UploadFile, status
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 from sqlalchemy.orm import selectinload
@@ -26,7 +26,6 @@ from backend.services.kyc_storage import (
 )
 from backend.core.mailer import send_email
 from backend.services.commission_service import record_commission
-from backend.services.manual_airtime import create_manual_airtime_order, schedule_manual_airtime_email
 from backend.services.paystack_fulfillment import (
     AGENT_REGISTRATION_TX_TYPE,
     PAYSTACK_PENDING_STATUSES,
@@ -462,93 +461,109 @@ async def agent_sell_airtime(
     idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
-    ledger_service: LedgerService = Depends(get_ledger_service)
+    ledger_service: LedgerService = Depends(get_ledger_service),
 ):
-    if airtime_request.amount <= 0:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Airtime amount must be positive.")
+    from backend.services.idata_service import IDataApiError, IDataService
+    from backend.services.idata_wallet_orders import reserve_order, reverse_airtime_charge
+    from backend.routes.airtime import _apply_provider_airtime_status
 
-    result = await db.execute(select(Agent).filter(Agent.user_id == current_user.id).with_for_update())
-    agent = result.scalars().first()
-    if not agent:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Agent profile not found for current user.")
-    if str(agent.status or "").strip().lower() != "active":
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Agent services are available after identity approval.")
-
-    result = await db.execute(select(Wallet).filter(Wallet.user_id == current_user.id).with_for_update())
-    user_wallet = result.scalars().first()
-    if not user_wallet:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Wallet not found for current user.")
-
-    phone_number = normalize_ghana_number(airtime_request.phone_number)
-    if not phone_number or len(phone_number) != 10 or not phone_number.isdigit():
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Enter a valid 10-digit phone number.")
-
-    network_provider = (airtime_request.network_provider or "").strip()
-    if not network_provider or network_provider.upper() == "UNKNOWN":
-        network_provider = detect_network(phone_number)
-    network_provider = network_provider.upper()
-    if network_provider == "TELECEL":
-        network_provider = "VODAFONE"
-    if network_provider not in {"MTN", "VODAFONE", "AIRTELTIGO"}:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Choose MTN, Telecel, or AirtelTigo.")
-
-    sale_amount = Decimal(str(airtime_request.amount)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
-    funding_source = "agent_float" if Decimal(str(agent.float_balance or 0)) >= sale_amount else "wallet"
-    if funding_source == "wallet" and Decimal(str(user_wallet.balance or 0)) < sale_amount:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Insufficient balance. Top up agent float or wallet to continue.",
-        )
     try:
-        db_transaction, outbox_id = await create_manual_airtime_order(
+        amount = Decimal(str(airtime_request.amount)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        if amount <= 0:
+            raise HTTPException(status_code=400, detail="Enter an airtime amount greater than GHS 0.00.")
+        phone = normalize_ghana_number(airtime_request.phone_number)
+        if not phone or len(phone) != 10 or not phone.isdigit():
+            raise HTTPException(status_code=400, detail="Enter a valid 10-digit Ghana phone number.")
+        agent_result = await db.execute(select(Agent).where(Agent.user_id == current_user.id))
+        agent = agent_result.scalars().first()
+        if not agent:
+            raise HTTPException(status_code=404, detail="Agent profile not found.")
+        if str(agent.status or "").strip().lower() != "active":
+            raise HTTPException(status_code=403, detail="Airtime sales are available after agent approval.")
+
+        network = (airtime_request.network_provider or "").strip().upper()
+        if not network or network == "UNKNOWN":
+            network = detect_network(phone).upper()
+        if network in {"VODAFONE", "TELECEL"}:
+            network, provider_network = "TELECEL", "telecel"
+        elif network == "MTN":
+            provider_network = "mtn"
+        elif network in {"AIRTELTIGO", "AIRTEL TIGO", "AIRTEL", "TIGO"}:
+            network, provider_network = "AIRTELTIGO", "airteltigo"
+        else:
+            raise HTTPException(status_code=400, detail="Choose MTN, Telecel, or AirtelTigo.")
+
+        service = IDataService()
+        if not service.is_configured():
+            raise HTTPException(status_code=503, detail="Airtime sales are temporarily unavailable. Please try again shortly.")
+        raw_key = str(idempotency_key or uuid.uuid4().hex).strip()
+        if len(raw_key) > 180:
+            raise HTTPException(status_code=400, detail="Invalid order request key.")
+        local_key = f"agent-airtime:{agent.id}:{raw_key}"
+        provider_reference = f"cc-agent-air-{uuid.uuid4().hex}"
+        commission_rate = max(Decimal("0.00"), Decimal(str(getattr(settings, "AGENT_AIRTIME_COMMISSION_PERCENTAGE", 0.10))))
+        provider_amount = (amount * max(Decimal("0.00"), Decimal("1.00") - commission_rate)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        transaction, _duplicate = await reserve_order(
             db,
             user=current_user,
-            wallet=user_wallet,
             agent=agent,
-            amount=sale_amount,
-            phone=phone_number,
-            network=network_provider,
-            idempotency_key=idempotency_key,
+            amount=amount,
             transaction_type=TransactionType.AIRTIME,
-            funding_source=funding_source,
+            idempotency_key=local_key,
+            metadata={
+                "network": network,
+                "phone": phone,
+                "client_reference": provider_reference,
+                "fulfillment": "idata",
+                "product": "airtime",
+                "agent_sale": True,
+                "retail_amount": str(amount),
+                "airtime_amount": str(provider_amount),
+            },
+            use_agent_float=True,
         )
-        payment_ref = f"AG_AIR_{db_transaction.id}"
-        existing_payment = (await db.execute(
-            select(Payment).where(Payment.our_transaction_id == payment_ref)
-        )).scalars().first()
-        if existing_payment is None:
-            db.add(Payment(
-                user_id=current_user.id,
-                agent_id=agent.id,
-                processor="manual",
-                type="agent_airtime_sale",
-                amount=sale_amount,
-                currency=airtime_request.currency,
-                status="pending",
-                our_transaction_id=payment_ref,
-                metadata_json=json.dumps({
-                    "phone_number": phone_number,
-                    "network_provider": network_provider,
-                    "funding_source": funding_source,
-                    "fulfillment": "manual",
-                }),
-            ))
-            await db.flush()
-        await db.commit()
-        schedule_manual_airtime_email(outbox_id)
+        metadata = json.loads(transaction.metadata_json or "{}")
+        provider_reference = str(metadata.get("client_reference") or provider_reference)
+        if str(transaction.status or "").lower() in {"completed", "failed"}:
+            result = await db.execute(select(Agent).options(selectinload(Agent.user)).where(Agent.id == agent.id))
+            return result.scalars().first()
+        provider_amount = Decimal(str(metadata.get("airtime_amount") or provider_amount))
+        try:
+            receipt = await service.place_airtime_order(
+                network=provider_network,
+                beneficiary=phone,
+                amount=float(provider_amount),
+                client_reference=provider_reference,
+            )
+        except IDataApiError as exc:
+            if exc.outcome_unknown:
+                metadata["provider_check_pending"] = True
+                transaction.metadata_json = json.dumps(metadata)
+                await db.commit()
+            else:
+                await reverse_airtime_charge(db, transaction=transaction, ledger=ledger_service)
+                await db.commit()
+                raise HTTPException(
+                    status_code=exc.status_code if exc.status_code and 400 <= exc.status_code < 500 else 503,
+                    detail="The provider could not accept the airtime order. Please check the number and try again.",
+                ) from exc
+        else:
+            await _apply_provider_airtime_status(db, transaction, receipt)
+            await db.commit()
+
+        result = await db.execute(select(Agent).options(selectinload(Agent.user)).where(Agent.id == agent.id))
+        return result.scalars().first()
+    except HTTPException:
+        await db.rollback()
+        raise
+    except ValueError as exc:
+        await db.rollback()
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:
         await db.rollback()
-        if isinstance(exc, HTTPException):
-            raise
-        if isinstance(exc, ValueError):
-            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="We could not submit the airtime order. Please try again.",
-        ) from exc
-
-    result = await db.execute(select(Agent).options(selectinload(Agent.user)).filter(Agent.id == agent.id))
-    return result.scalars().first()
+        raise HTTPException(status_code=503, detail="We could not confirm the airtime request. Check Recent Activity before retrying.") from exc
+    finally:
+        await db.close()
 
 @router.post("/me/sell-data-bundle", response_model=AgentResponse)
 async def agent_sell_data_bundle(
@@ -853,3 +868,5 @@ async def submit_agent_kyc(
         raise HTTPException(status_code=503, detail="Secure identity storage is not available. Please try again later.") from exc
     finally:
         await db.close()
+
+
