@@ -255,7 +255,11 @@ class HomeController:
         ).strip()
 
         recent_rows = [TransactionAdapter.format(item) for item in transactions[:3]]
-        notification_count = len(notifications)
+        notification_count = sum(
+            1
+            for item in notifications
+            if isinstance(item, dict) and not bool(item.get("is_read", item.get("read", False)))
+        )
 
         return {
             "profile": profile,

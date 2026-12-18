@@ -3,13 +3,14 @@ from threading import Thread
 
 from kivy.clock import Clock
 from kivy.lang import Builder
-from kivy.properties import BooleanProperty
+from kivy.properties import BooleanProperty, StringProperty
 from kivymd.app import MDApp
 from kivymd.uix.screen import MDScreen
 from core.pull_refresh import PullToRefreshMixin
 from core.popup_manager import show_backend_result_popup
 from core.navigation import navigate
 from core.bottom_nav import BottomNavBar  # noqa: F401 - registers the shared KV widget
+from core.dashboard_bell import open_dashboard_bell, update_bell_badge
 
 from features.agent.agent_controller import AgentController
 
@@ -19,14 +20,46 @@ Builder.load_file(str(Path(__file__).with_name("agent_dashboard.kv")))
 
 class AgentDashboard(PullToRefreshMixin, MDScreen):
     loading = BooleanProperty(False)
+    notification_count_text = StringProperty("0")
+    notification_badge_visible = BooleanProperty(False)
 
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
         self.controller = AgentController()
         self._agent = {}
+        self._bell_transactions = []
+        self._notification_events_bound = False
 
     def on_enter(self):
+        self._bind_notification_events()
+        update_bell_badge(self)
         self.load_dashboard()
+
+    def _bind_notification_events(self):
+        if self._notification_events_bound:
+            return
+        app = MDApp.get_running_app()
+        event_bus = getattr(app, "event_bus", None) if app else None
+        subscribe = getattr(event_bus, "subscribe", None)
+        if callable(subscribe):
+            subscribe("NotificationsUpdated", self._on_notifications_updated)
+            self._notification_events_bound = True
+
+    def _unbind_notification_events(self):
+        if not self._notification_events_bound:
+            return
+        app = MDApp.get_running_app()
+        event_bus = getattr(app, "event_bus", None) if app else None
+        unsubscribe = getattr(event_bus, "unsubscribe", None)
+        if callable(unsubscribe):
+            unsubscribe("NotificationsUpdated", self._on_notifications_updated)
+        self._notification_events_bound = False
+
+    def _on_notifications_updated(self, *_args):
+        update_bell_badge(self)
+
+    def open_notifications_bell(self):
+        open_dashboard_bell(self)
 
     def load_dashboard(self):
         if self.loading:
@@ -81,8 +114,9 @@ class AgentDashboard(PullToRefreshMixin, MDScreen):
             self.ids.commission_week.text = commissions.get("week_text", "GH₵ 0.00")
         if "commission_total" in self.ids:
             self.ids.commission_total.text = commissions.get("total_text", "GH₵ 0.00")
+        rows = data.get("transactions", [])
+        self._bell_transactions = [dict(row) for row in rows if isinstance(row, dict)] if isinstance(rows, list) else []
         if "transaction_list" in self.ids:
-            rows = data.get("transactions", [])
             self.ids.transaction_list.data = [row for row in rows if isinstance(row, dict)] if isinstance(rows, list) else []
 
         self.loading = False
@@ -116,6 +150,7 @@ class AgentDashboard(PullToRefreshMixin, MDScreen):
             self.show_message("API access is unavailable right now. Please try again.")
 
     def on_leave(self, *_args):
+        self._unbind_notification_events()
         parent = getattr(super(), "on_leave", None)
         if callable(parent):
             return parent(*_args)

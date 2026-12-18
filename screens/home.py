@@ -32,6 +32,7 @@ from core.home_assets import home_asset_path
 from core.feedback_engine import tap_feedback
 from core.fintech_widgets import GradientMDCard
 from core.dashboard_state import DashboardState
+from core.dashboard_bell import open_dashboard_bell, unread_notification_count
 from core.message_sanitizer import extract_backend_message, sanitize_backend_message
 from core.navigation import navigate
 from core.paystack_checkout import open_paystack_checkout, warmup_paystack_checkout
@@ -466,7 +467,7 @@ KV = """
             md_bg_color: app.ui_background
             specific_text_color: app.gold
             left_action_items: [["menu", lambda x: root.open_more_actions()]]
-            right_action_items: [["bell-outline", lambda x: root.go_to("transactions")], ["cog-outline", lambda x: root.go_to("settings")]]
+            right_action_items: [["cog-outline", lambda x: root.go_to("settings")]]
 
         MDScrollViewRefreshLayout:
             id: refresh_layout
@@ -572,7 +573,7 @@ KV = """
                             elevation: 0
                             padding: 0
                             pos_hint: {"center_x": 0.75, "center_y": 0.5}
-                            on_release: root.go_to("transactions")
+                            on_release: root.open_notifications_bell()
 
                             MDIcon:
                                 icon: "bell-ring-outline"
@@ -1959,6 +1960,7 @@ class HomeScreen(ResponsiveScreen):
         self._market_snapshot: dict | None = None
         self._dashboard_load_seq = 0
         self._dashboard_events_bound = False
+        self._bell_transactions = []
         self._home_entrance_played = False
         self._active = False
         self.dashboard_state = DashboardState()
@@ -2110,28 +2112,36 @@ class HomeScreen(ResponsiveScreen):
         self.refresh_dashboard()
 
     def _on_notifications_updated(self, payload=None) -> None:
-        notification_count = 0
+        rows = []
         if isinstance(payload, list):
-            notification_count = len([item for item in payload if isinstance(item, dict)])
+            rows = [item for item in payload if isinstance(item, dict)]
         elif isinstance(payload, dict):
             for key in ("notifications", "items", "results", "data"):
-                rows = payload.get(key)
-                if isinstance(rows, list):
-                    notification_count = len([item for item in rows if isinstance(item, dict)])
+                candidate = payload.get(key)
+                if isinstance(candidate, list):
+                    rows = [item for item in candidate if isinstance(item, dict)]
                     break
-        if notification_count <= 0:
+        if not rows:
             app = MDApp.get_running_app()
             app_state = getattr(app, "app_state", None) if app else None
-            notifications = getattr(app_state, "notifications", []) if app_state is not None else []
-            if isinstance(notifications, list):
-                notification_count = len([item for item in notifications if isinstance(item, dict)])
+            rows = getattr(app_state, "notifications", []) if app_state is not None else []
+        count = unread_notification_count(rows)
+        self.notification_badge_visible = count > 0
+        self.notification_count_text = str(min(9, count)) if count > 0 else "0"
 
-        self.notification_badge_visible = notification_count > 0
-        self.notification_count_text = str(min(9, notification_count)) if notification_count > 0 else "0"
+    def open_notifications_bell(self) -> None:
+        open_dashboard_bell(self)
 
     def _prepend_recent_transaction(self, transaction: dict) -> None:
         if not isinstance(transaction, dict):
             return
+        key = str(transaction.get("id") or transaction.get("transaction_id") or transaction.get("reference") or "")
+        existing = [
+            item for item in (self._bell_transactions or [])
+            if isinstance(item, dict)
+            and str(item.get("id") or item.get("transaction_id") or item.get("reference") or "") != key
+        ]
+        self._bell_transactions = [dict(transaction), *existing][:10]
         container = self.ids.get("recent_container")
         if container is None:
             pending = list(self._recent_rows_pending or [])
@@ -2162,6 +2172,7 @@ class HomeScreen(ResponsiveScreen):
         wallet = data.get("wallet") if isinstance(data.get("wallet"), dict) else {}
         transactions = list(data.get("transactions") or [])
         notifications = list(data.get("notifications") or [])
+        self._bell_transactions = [item for item in transactions if isinstance(item, dict)]
         greeting_name = str(data.get("greeting_name") or self._extract_first_name(profile or {}) or "").strip()
 
         balance_value = data.get("balance")
@@ -2170,7 +2181,7 @@ class HomeScreen(ResponsiveScreen):
 
         notification_count = data.get("notification_count")
         if notification_count is None:
-            notification_count = len(notifications)
+            notification_count = unread_notification_count(notifications)
 
         self._apply_home_data(
             greeting_name=greeting_name,
@@ -3083,7 +3094,7 @@ class HomeScreen(ResponsiveScreen):
                 notification_count = 0
             if not notification_count:
                 notifications = dashboard_snapshot.get("notifications")
-                notification_count = len([row for row in notifications if isinstance(row, dict)]) if isinstance(notifications, list) else 0
+                notification_count = unread_notification_count(notifications)
 
             if profile:
                 greeting_name = self._extract_first_name(profile) or greeting_name
@@ -3226,9 +3237,9 @@ class HomeScreen(ResponsiveScreen):
         self._set_agent_action_state(is_agent_active)
         self._render_recent_activity(recent_rows or [])
         try:
-            recent_count = int(notification_count if notification_count is not None else len(recent_rows or []) or 0)
+            recent_count = int(notification_count if notification_count is not None else 0)
         except Exception:
-            recent_count = len(recent_rows or [])
+            recent_count = 0
         self.notification_badge_visible = recent_count > 0
         self.notification_count_text = str(min(9, recent_count)) if recent_count > 0 else "0"
         if not online or error_text:

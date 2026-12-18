@@ -50,7 +50,11 @@ class AppState(EventDispatcher):
     def set_notifications(self, items: list | None) -> None:
         notifications = list(items or [])
         self.notifications = notifications
-        self.unread_notifications = sum(1 for item in notifications if not bool((item or {}).get("read", False)))
+        self.unread_notifications = sum(
+            1
+            for item in notifications
+            if isinstance(item, dict) and not bool(item.get("is_read", item.get("read", False)))
+        )
         self._sync_dashboard()
 
     def set_online(self, value: bool) -> None:
@@ -100,7 +104,11 @@ class AppState(EventDispatcher):
         self.wallet = dict(wallet or {})
         self.transactions = list(transactions or [])
         self.notifications = list(notifications or [])
-        self.unread_notifications = sum(1 for item in self.notifications if not bool((item or {}).get("read", False)))
+        self.unread_notifications = sum(
+            1
+            for item in self.notifications
+            if isinstance(item, dict) and not bool(item.get("is_read", item.get("read", False)))
+        )
         if online is not None:
             self.is_online = bool(online)
         if current_screen is not None:

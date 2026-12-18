@@ -10,6 +10,7 @@ from kivy.uix.button import Button
 from kivy.uix.label import Label
 from kivy.uix.popup import Popup
 from kivy.uix.scrollview import ScrollView
+from kivy.graphics import Color, RoundedRectangle
 
 from core.message_sanitizer import extract_backend_message
 
@@ -284,6 +285,130 @@ def show_backend_result_popup(owner, message: object, *, title: str = "Request u
         show_app_snackbar(detail)
         return
     show_message_dialog(owner, title=title, message=detail, close_label="Close")
+
+
+def show_dashboard_bell_dialog(owner, rows, *, unread_count: int, on_mark_read: Callable[[], None]) -> None:
+    """Show a compact, screen-owned activity dialog with explicit read controls."""
+    if not _owner_is_active(owner):
+        return
+    _dismiss_dialog(owner)
+
+    container = BoxLayout(
+        orientation="vertical",
+        spacing=dp(8),
+        padding=[dp(12), dp(10), dp(12), dp(10)],
+    )
+    heading = Label(
+        text="Recent account activity",
+        color=_ACCENT_GOLD,
+        bold=True,
+        halign="left",
+        valign="middle",
+        font_size="15sp",
+        size_hint_y=None,
+        height=dp(24),
+    )
+    container.add_widget(heading)
+
+    scroll = ScrollView(do_scroll_x=False, bar_width=dp(2))
+    list_box = BoxLayout(orientation="vertical", spacing=dp(7), size_hint_y=None)
+    list_box.bind(minimum_height=list_box.setter("height"))
+    safe_rows = [row for row in (rows or []) if isinstance(row, dict)][:3]
+    if not safe_rows:
+        empty = Label(
+            text="You're all caught up. New account activity will appear here.",
+            color=_TEXT_LIGHT,
+            halign="left",
+            valign="middle",
+            font_size="14sp",
+            size_hint_y=None,
+            height=dp(62),
+            text_size=(dp(280), None),
+        )
+        _resize_label_text(empty)
+        list_box.add_widget(empty)
+    else:
+        for item in safe_rows:
+            card = BoxLayout(
+                orientation="vertical",
+                spacing=dp(2),
+                padding=[dp(10), dp(7), dp(10), dp(7)],
+                size_hint_y=None,
+                height=dp(72),
+            )
+            with card.canvas.before:
+                Color(0.14, 0.16, 0.20, 1)
+                background = RoundedRectangle(pos=card.pos, size=card.size, radius=[dp(10)])
+            card.bind(
+                pos=lambda widget, value, shape=background: setattr(shape, "pos", value),
+                size=lambda widget, value, shape=background: setattr(shape, "size", value),
+            )
+            title = Label(
+                text=_normalize_whitespace(item.get("title") or "Transaction")[:54],
+                color=_ACCENT_GOLD,
+                bold=True,
+                halign="left",
+                valign="middle",
+                shorten=True,
+                font_size="13sp",
+                size_hint_y=None,
+                height=dp(20),
+            )
+            title.bind(width=lambda label, width: setattr(label, "text_size", (width, None)))
+            detail = Label(
+                text=_normalize_whitespace(item.get("detail") or "Transaction details unavailable")[:94],
+                color=_TEXT_LIGHT,
+                halign="left",
+                valign="middle",
+                shorten=True,
+                font_size="11sp",
+                size_hint_y=None,
+                height=dp(18),
+            )
+            detail.bind(width=lambda label, width: setattr(label, "text_size", (width, None)))
+            date_ref = Label(
+                text=_normalize_whitespace(item.get("date_ref") or "Date unavailable")[:76],
+                color=(0.72, 0.75, 0.80, 1),
+                halign="left",
+                valign="middle",
+                shorten=True,
+                font_size="10sp",
+                size_hint_y=None,
+                height=dp(16),
+            )
+            date_ref.bind(width=lambda label, width: setattr(label, "text_size", (width, None)))
+            card.add_widget(title)
+            card.add_widget(detail)
+            card.add_widget(date_ref)
+            list_box.add_widget(card)
+    scroll.add_widget(list_box)
+    container.add_widget(scroll)
+
+    actions = BoxLayout(orientation="horizontal", size_hint_y=None, height=dp(44), spacing=dp(8))
+    popup = _make_popup("CYBER CASH", container, auto_dismiss=False, height=330)
+
+    def close_dialog(*_args):
+        _dismiss_dialog(owner)
+
+    def mark_and_close(*_args):
+        _dismiss_dialog(owner)
+        if callable(on_mark_read):
+            on_mark_read()
+
+    actions.add_widget(_make_button("Close", close_dialog))
+    mark_button = _make_button(
+        "Mark as read",
+        mark_and_close,
+        background_color=_ACCENT_GOLD_SOFT if unread_count > 0 else (0.24, 0.26, 0.29, 1),
+        color=_ACCENT_DARK_TEXT if unread_count > 0 else (0.65, 0.66, 0.68, 1),
+    )
+    mark_button.disabled = unread_count <= 0
+    actions.height = dp(44)
+    container.add_widget(actions)
+
+    _bind_popup_lifecycle(owner, popup)
+    owner._active_dialog = popup
+    popup.open()
 
 
 def show_confirm_dialog(
