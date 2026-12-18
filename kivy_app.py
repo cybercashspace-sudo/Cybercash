@@ -281,11 +281,30 @@ class CyberCashApp(MDApp):
         if not self._close_handler_bound:
             try:
                 Window.bind(on_request_close=self._handle_request_close)
+                Window.bind(on_keyboard=self._handle_keyboard_back)
                 self._close_handler_bound = True
             except Exception:
                 logger.exception("Could not bind the app close handler")
         # Kick off startup routing only after the first frame has been scheduled.
         self.request_startup_route()
+
+    def _handle_keyboard_back(self, _window, key, *_args) -> bool:
+        """Use Android/desktop Back for popup or screen history before asking to exit."""
+        try:
+            if int(key) != 27:
+                return False
+        except (TypeError, ValueError):
+            return False
+
+        root = getattr(self, "root", None)
+        current = getattr(root, "current_screen", None) if root is not None else None
+        if current is not None:
+            try:
+                if navigate_back(current):
+                    return True
+            except Exception:
+                logger.exception("Back navigation failed; showing the exit confirmation")
+        return self._handle_request_close(source="keyboard")
 
     def _handle_request_close(self, *_args, **_kwargs) -> bool:
         """Ask before exiting and preserve any screen dialog already in progress."""
