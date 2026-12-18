@@ -75,7 +75,7 @@ KV = """
 
                 MDCard:
                     size_hint_y: None
-                    height: dp(250 * root.layout_scale)
+                    height: dp(276 * root.layout_scale)
                     radius: [dp(28)]
                     elevation: 0
                     md_bg_color: CARD_BLUE
@@ -103,6 +103,36 @@ KV = """
                                 bold: True
                                 halign: "right"
                                 font_size: sp(14 * root.text_scale)
+
+                        MDBoxLayout:
+                            size_hint_y: None
+                            height: dp(38 * root.layout_scale)
+
+                            MDCard:
+                                size_hint: None, None
+                                size: dp(52 * root.layout_scale), dp(34 * root.layout_scale)
+                                radius: [dp(7)]
+                                md_bg_color: GOLD_SOFT
+                                elevation: 0
+
+                                MDIcon:
+                                    icon: "credit-card-chip-outline"
+                                    theme_text_color: "Custom"
+                                    text_color: CARD_BLUE
+                                    halign: "center"
+                                    pos_hint: {"center_x": .5, "center_y": .5}
+                                    font_size: sp(25 * root.text_scale)
+
+                            Widget:
+
+                            MDIcon:
+                                icon: "contactless-payment"
+                                theme_text_color: "Custom"
+                                text_color: GOLD
+                                font_size: sp(24 * root.text_scale)
+                                size_hint_x: None
+                                width: dp(34 * root.layout_scale)
+                                pos_hint: {"center_y": .5}
 
                         MDLabel:
                             text: root.card_number_display
@@ -377,14 +407,6 @@ KV = """
                                 bold: True
                                 font_size: sp(19 * root.text_scale)
 
-                            MDLabel:
-                                text: "The CVV stays hidden unless the card provider exposes it securely."
-                                theme_text_color: "Custom"
-                                text_color: [1, 1, 1, 0.55]
-                                font_size: sp(10 * root.text_scale)
-                                size_hint_y: None
-                                height: self.texture_size[1] if self.text else 0
-
                 MDCard:
                     radius: [dp(24)]
                     md_bg_color: SURFACE_SOFT
@@ -429,7 +451,7 @@ KV = """
                         AppTextField:
                             id: load_amount
                             hint_text: "Amount to load"
-                            helper_text: "This amount is loaded from your wallet into the card."
+                            helper_text: ""
                             helper_text_mode: "on_focus"
                             mode: "rectangle"
                             input_filter: "float"
@@ -454,7 +476,7 @@ KV = """
                             text_color: TEXT_SUB
                             font_size: sp(11 * root.text_scale)
                             size_hint_y: None
-                            height: self.texture_size[1] if self.text else 0
+                            height: dp(18 * root.layout_scale) if root.wallet_status else 0
 
                 MDCard:
                     radius: [dp(24)]
@@ -513,7 +535,7 @@ class VirtualCardScreen(ActionScreen):
     cvv = StringProperty("***")
     card_balance_display = StringProperty("USD 0.00")
     wallet_balance_display = StringProperty("GHS 0.00")
-    wallet_status = StringProperty("Wallet not verified yet")
+    wallet_status = StringProperty("")
     card_status = StringProperty("No card")
     card_currency = StringProperty("USD")
     wallet_currency = StringProperty("GHS")
@@ -809,7 +831,7 @@ class VirtualCardScreen(ActionScreen):
             self.wallet_currency = str(wallet_payload.get("currency") or "GHS")
             self._wallet_balance_val = safe_float(wallet_payload.get("balance"))
             self.wallet_balance_display = f"{self.wallet_currency} {self._wallet_balance_val:,.2f}"
-            self.wallet_status = "Wallet balance loaded"
+            self.wallet_status = ""
         else:
             errors.append("Wallet balance could not be refreshed.")
 
@@ -912,16 +934,20 @@ class VirtualCardScreen(ActionScreen):
         if not records:
             container.add_widget(
                 MDLabel(
-                    text="No recent card transactions found.",
+                    text="No recent card activity.",
                     theme_text_color="Secondary",
                     halign="center",
                     font_size=sp(14 * self.text_scale),
-                    adaptive_height=True,
-                    padding=[0, dp(20)],
+                    size_hint_y=None,
+                    height=dp(48 * self.layout_scale),
                 )
             )
             return
 
+        scale = self.layout_scale
+        title_height = max(dp(20 * scale), sp(13 * self.text_scale) * 1.5)
+        date_height = max(dp(16 * scale), sp(10 * self.text_scale) * 1.5)
+        row_height = title_height + date_height + dp(2 * scale)
         for item in records[:10]:
             metadata = self._parse_metadata(item.get("metadata_json"))
             tx_type = str(item.get("type") or "").strip()
@@ -936,43 +962,74 @@ class VirtualCardScreen(ActionScreen):
             )
 
             card = MDCard(
-                adaptive_height=True,
+                size_hint_y=None,
+                height=row_height + dp(20 * scale),
                 md_bg_color=[1, 1, 1, 0.03],
                 radius=[16],
-                padding=dp(16),
+                padding=dp(10 * scale),
                 elevation=0,
             )
             card.bind(on_release=lambda *_args, record=dict(item): self._show_transaction_details(record))
-            row = MDBoxLayout(orientation="horizontal", spacing=dp(12), adaptive_height=True)
-            left = MDBoxLayout(orientation="vertical", adaptive_height=True, spacing=dp(2))
-            left.add_widget(
-                MDLabel(
-                    text=title,
-                    theme_text_color="Custom",
-                    text_color=[1, 1, 1, 0.92],
-                    bold=True,
-                    font_size=sp(14 * self.text_scale),
-                )
+            row = MDBoxLayout(
+                orientation="horizontal",
+                spacing=dp(8 * scale),
+                size_hint_y=None,
+                height=row_height,
             )
-            left.add_widget(
-                MDLabel(
-                    text=subtitle[:19] if subtitle else "Recent activity",
-                    theme_text_color="Custom",
-                    text_color=[1, 1, 1, 0.56],
-                    font_size=sp(11 * self.text_scale),
-                )
+            left = MDBoxLayout(
+                orientation="vertical",
+                size_hint_x=1,
+                size_hint_y=None,
+                height=row_height,
+                spacing=dp(2 * scale),
             )
+            title_label = MDLabel(
+                text=title,
+                shorten=True,
+                shorten_from="right",
+                max_lines=1,
+                theme_text_color="Custom",
+                text_color=[1, 1, 1, 0.92],
+                bold=True,
+                font_size=sp(13 * self.text_scale),
+                size_hint_y=None,
+                height=title_height,
+            )
+            title_label.bind(width=lambda label, width: setattr(label, "text_size", (width, None)))
+            left.add_widget(title_label)
+
+            date_label = MDLabel(
+                text=subtitle,
+                shorten=True,
+                shorten_from="right",
+                max_lines=1,
+                theme_text_color="Custom",
+                text_color=[1, 1, 1, 0.56],
+                font_size=sp(10 * self.text_scale),
+                size_hint_y=None,
+                height=date_height,
+            )
+            date_label.bind(width=lambda label, width: setattr(label, "text_size", (width, None)))
+            left.add_widget(date_label)
             row.add_widget(left)
-            row.add_widget(
-                MDLabel(
-                    text=amount_text,
-                    halign="right",
-                    bold=True,
-                    theme_text_color="Custom",
-                    text_color=amount_color,
-                    font_size=sp(14 * self.text_scale),
-                )
+
+            amount_label = MDLabel(
+                text=amount_text,
+                halign="right",
+                shorten=True,
+                shorten_from="left",
+                max_lines=1,
+                bold=True,
+                theme_text_color="Custom",
+                text_color=amount_color,
+                font_size=sp(12 * self.text_scale),
+                size_hint_x=None,
+                width=min(dp(118 * scale), self.width * 0.38),
+                size_hint_y=None,
+                height=max(dp(24 * scale), sp(12 * self.text_scale) * 1.5),
             )
+            amount_label.bind(width=lambda label, width: setattr(label, "text_size", (width, None)))
+            row.add_widget(amount_label)
             card.add_widget(row)
             container.add_widget(card)
 
