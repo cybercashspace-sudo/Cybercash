@@ -1,6 +1,7 @@
 import json
 import math
 import threading
+from datetime import datetime
 from concurrent.futures import ThreadPoolExecutor
 
 from kivy.clock import Clock
@@ -829,6 +830,69 @@ class VirtualCardScreen(ActionScreen):
         else:
             self._show_popup("Card Updated", "Your card and wallet details are up to date.")
 
+    @staticmethod
+    def _format_transaction_timestamp(value) -> str:
+        raw = str(value or "").strip()
+        if not raw:
+            return ""
+        try:
+            parsed = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+            return parsed.strftime("%d %b · %H:%M")
+        except (TypeError, ValueError):
+            return raw.replace("T", " ")[:16]
+
+    @staticmethod
+    def _friendly_transaction_title(metadata: dict, tx_type: str) -> str:
+        merchant = str(metadata.get("merchant_name") or metadata.get("merchant") or "").strip()
+        if merchant:
+            return " ".join(merchant.split())[:48]
+        labels = {
+            "CARD_LOAD": "Card top-up",
+            "CARD_SPEND": "Card purchase",
+            "CARD_WITHDRAW": "Card withdrawal",
+            "VIRTUAL_CARD_ISSUANCE_FEE": "Card fee",
+        }
+        normalized = str(tx_type or "").strip().upper()
+        return labels.get(normalized, normalized.replace("_", " ").title()[:48] or "Card activity")
+
+    @staticmethod
+    def _transaction_display_value(value, fallback: str, limit: int = 64) -> str:
+        text = " ".join(str(value or "").split())
+        return text[:limit] if text else fallback
+
+    def _show_transaction_details(self, item: dict) -> None:
+        metadata = self._parse_metadata(item.get("metadata_json"))
+        tx_type = str(item.get("type") or "").strip()
+        title = self._friendly_transaction_title(metadata, tx_type)
+        amount, _color = self._format_transaction_amount(
+            tx_type,
+            safe_float(item.get("amount")),
+            str(item.get("currency") or self.card_currency or "USD"),
+        )
+        timestamp = self._format_transaction_timestamp(
+            item.get("timestamp") or item.get("created_at") or item.get("createdAt")
+        ) or "Date unavailable"
+        status = self._transaction_display_value(
+            item.get("status") or metadata.get("status"), "Status unavailable", 32
+        )
+        reference = self._transaction_display_value(
+            item.get("reference") or item.get("ref") or metadata.get("reference"),
+            "Reference unavailable",
+            64,
+        )
+        show_message_dialog(
+            self,
+            title="Transaction details",
+            message=(
+                f"Type: {title}\n"
+                f"Amount: {amount}\n"
+                f"Date: {timestamp}\n"
+                f"Status: {status}\n"
+                f"Reference: {reference}"
+            ),
+            close_label="Close",
+        )
+
     def _format_transaction_amount(self, tx_type: str, amount: float, currency: str) -> tuple[str, list[float]]:
         normalized = str(tx_type or "").strip().upper()
         amount = abs(float(amount or 0.0))
@@ -844,7 +908,8 @@ class VirtualCardScreen(ActionScreen):
         container = self.ids.transaction_list
         container.clear_widgets()
 
-        if not items:
+        records = [item for item in items if isinstance(item, dict)] if isinstance(items, list) else []
+        if not records:
             container.add_widget(
                 MDLabel(
                     text="No recent card transactions found.",
@@ -857,15 +922,13 @@ class VirtualCardScreen(ActionScreen):
             )
             return
 
-        for item in [item for item in items if isinstance(item, dict)][:10]:
+        for item in records[:10]:
             metadata = self._parse_metadata(item.get("metadata_json"))
             tx_type = str(item.get("type") or "").strip()
-            title = str(
-                metadata.get("merchant_name")
-                or metadata.get("merchant")
-                or tx_type.replace("_", " ").title()
-            )
-            subtitle = str(item.get("timestamp") or "").replace("T", " ")
+            title = self._friendly_transaction_title(metadata, tx_type)
+            subtitle = self._format_transaction_timestamp(
+                item.get("timestamp") or item.get("created_at") or item.get("createdAt")
+            ) or "Date unavailable"
             amount_text, amount_color = self._format_transaction_amount(
                 tx_type,
                 safe_float(item.get("amount")),
@@ -879,6 +942,7 @@ class VirtualCardScreen(ActionScreen):
                 padding=dp(16),
                 elevation=0,
             )
+            card.bind(on_release=lambda *_args, record=dict(item): self._show_transaction_details(record))
             row = MDBoxLayout(orientation="horizontal", spacing=dp(12), adaptive_height=True)
             left = MDBoxLayout(orientation="vertical", adaptive_height=True, spacing=dp(2))
             left.add_widget(
