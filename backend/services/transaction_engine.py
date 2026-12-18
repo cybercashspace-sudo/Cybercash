@@ -822,7 +822,11 @@ class TransactionEngine:
             risk_score += 20
         if tx_type in {TransactionType.BTC_WITHDRAW, TransactionType.CARD_SPEND, TransactionType.AGENT_WITHDRAWAL}:
             risk_score += 15
-        if metadata.get("channel", "").upper() == "USSD" and amount > 1000:
+        # Metadata may be populated by clients that explicitly send null.
+        # Normalize it before string operations so a valid investment does not
+        # fail after OTP/PIN verification with an AttributeError.
+        channel = str(metadata.get("channel") or "").strip().upper()
+        if channel == "USSD" and amount > 1000:
             risk_score += 15
 
         if agent_id and risk_score >= 60:
