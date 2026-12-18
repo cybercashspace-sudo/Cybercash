@@ -19,6 +19,7 @@ os.environ.setdefault("SDL_JOYSTICK_HIDAPI", "0")
 os.environ.setdefault("SDL_HINT_JOYSTICK_HIDAPI", "0")
 
 from kivy.clock import Clock
+from kivy.core.window import Window
 from kivy.properties import BooleanProperty, ColorProperty, StringProperty
 from kivy.uix.screenmanager import FadeTransition, ScreenManager
 from kivymd.app import MDApp
@@ -235,6 +236,12 @@ class CyberCashApp(MDApp):
     _startup_attempts = 0
     _startup_request_event = None
 
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self._close_handler_bound = False
+        self._exit_dialog_open = False
+        self._exit_confirmed = False
+
     def apply_theme_palette(self, palette: dict) -> None:
         self.theme_mode = str(palette.get("mode", "Dark"))
         self.gold = list(palette.get("gold", CyberTheme.GOLD))
@@ -270,8 +277,64 @@ class CyberCashApp(MDApp):
             pass
 
     def on_start(self) -> None:
+        # Bind once for Android hardware-back and desktop window-close requests.
+        if not self._close_handler_bound:
+            try:
+                Window.bind(on_request_close=self._handle_request_close)
+                self._close_handler_bound = True
+            except Exception:
+                logger.exception("Could not bind the app close handler")
         # Kick off startup routing only after the first frame has been scheduled.
         self.request_startup_route()
+
+    def _handle_request_close(self, *_args, **_kwargs) -> bool:
+        """Ask before exiting and preserve any screen dialog already in progress."""
+        if self._exit_confirmed:
+            return False
+
+        root = getattr(self, "root", None)
+        current = getattr(root, "current_screen", None) if root is not None else None
+        if current is None:
+            # During startup/teardown there may be no safe screen to host a dialog.
+            return False
+
+        if self._exit_dialog_open:
+            return True
+
+        # The first back press closes the active modal. A second press asks to exit.
+        active_dialog = getattr(current, "_active_dialog", None)
+        if active_dialog is not None:
+            try:
+                active_dialog.dismiss()
+            except Exception:
+                logger.debug("Could not dismiss the active dialog on back", exc_info=True)
+            return True
+
+        self._exit_dialog_open = True
+
+        def cancel_exit() -> None:
+            self._exit_dialog_open = False
+
+        def confirm_exit() -> None:
+            self._exit_dialog_open = False
+            self._exit_confirmed = True
+            self.stop()
+
+        try:
+            show_confirm_dialog(
+                current,
+                title="Exit CYBER CASH?",
+                message="Are you sure you want to close the app?",
+                on_confirm=confirm_exit,
+                confirm_label="Exit app",
+                cancel_label="Stay",
+                on_cancel=cancel_exit,
+            )
+        except Exception:
+            self._exit_dialog_open = False
+            logger.exception("Could not show the app exit confirmation")
+            return False
+        return True
 
     def request_startup_route(self, delay: float | None = None) -> None:
         if self._startup_complete:
