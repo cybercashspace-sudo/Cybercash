@@ -73,6 +73,68 @@ async def test_idata_service_uses_documented_package_order_and_status_endpoints(
     assert _AsyncClient.calls[0][3]["Authorization"] == "Bearer test-key"
 
 
+@pytest.mark.asyncio
+async def test_idata_service_uses_documented_airtime_afa_and_checker_endpoints(monkeypatch):
+    _AsyncClient.calls = []
+    _AsyncClient.response_body = {
+        "status": "success",
+        "order_status": "delivered",
+        "order_id": 1669250,
+        "reference": "ANT-TEST-REF",
+        "pin": "123456789012",
+        "serial": "BEC2612345678",
+        "amount": 10,
+        "exams": [{"exam": "bece", "price": 10, "in_stock": True}],
+        "networks": [{"network": "mtn", "name": "MTN", "discount": 2.5}],
+    }
+    monkeypatch.setattr(idata_service_module.httpx, "AsyncClient", _AsyncClient)
+
+    service = IDataService()
+    service.api_key = "test-key"
+    service.base_url = "https://idatagh.test/wp-json/custom/v1"
+
+    airtime = await service.place_airtime_order(
+        network="mtn", beneficiary="0241234567", amount=10, client_reference="cc-air-test-001"
+    )
+    info = await service.airtime_info()
+    airtime_status = await service.airtime_status(reference="ANT-TEST-REF")
+    afa = await service.afa_order(fields={
+        "full_name": "Kofi Mensah", "phone_number": "0241234567", "town": "Kumasi",
+        "occupation": "Trader", "id_type": "Ghana Card", "idnumber": "GHA-123456789-0",
+    })
+    checker_info = await service.checker_info()
+    checker = await service.checker_order(exam="bece", phone="0241234567", client_reference="cc-checker-001")
+    retrieved = await service.checker_retrieve(order_id=1669250)
+
+    assert airtime["reference"] == "ANT-TEST-REF"
+    assert info["networks"][0]["network"] == "mtn"
+    assert airtime_status["order_status"] == "delivered"
+    assert afa["order_id"] == 1669250
+    assert checker_info["exams"][0]["exam"] == "bece"
+    assert checker["pin"] == "123456789012"
+    assert retrieved["serial"] == "BEC2612345678"
+
+    assert [(call[0], call[1]) for call in _AsyncClient.calls] == [
+        ("POST", "https://idatagh.test/wp-json/custom/v1/airtime-order"),
+        ("GET", "https://idatagh.test/wp-json/custom/v1/airtime-info"),
+        ("GET", "https://idatagh.test/wp-json/custom/v1/airtime-status/ANT-TEST-REF"),
+        ("POST", "https://idatagh.test/wp-json/custom/v1/afa-order"),
+        ("GET", "https://idatagh.test/wp-json/custom/v1/checker-info"),
+        ("POST", "https://idatagh.test/wp-json/custom/v1/checker-order"),
+        ("GET", "https://idatagh.test/wp-json/custom/v1/checker-order/1669250"),
+    ]
+    assert _AsyncClient.calls[0][4] == {
+        "network": "mtn", "beneficiary": "0241234567", "amount": 10.0,
+        "client_reference": "cc-air-test-001",
+    }
+    assert _AsyncClient.calls[0][3]["Idempotency-Key"] == "cc-air-test-001"
+    assert _AsyncClient.calls[3][4]["idnumber"] == "GHA-123456789-0"
+    assert _AsyncClient.calls[4][2] == {} or _AsyncClient.calls[4][2] is None
+    assert _AsyncClient.calls[5][4] == {
+        "exam": "bece", "client_reference": "cc-checker-001", "phone": "0241234567",
+    }
+
+
 def _auth_headers(user):
     from backend.core.security import create_access_token
 
@@ -136,4 +198,6 @@ def test_live_catalog_shows_every_provider_size_with_clear_name_and_price(
     assert [json.loads(item.metadata_json)["idata_package_id"] for item in persisted] == [
         item["package_id"] for item in packages
     ]
+
+
 
