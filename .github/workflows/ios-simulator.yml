@@ -95,12 +95,12 @@ jobs:
         run: |
           set -euo pipefail
           toolchain create CyberCash "$RUNNER_TEMP/cybercash-ios-source"
-          project="$GITHUB_WORKSPACE/CyberCash-ios/CyberCash.xcodeproj"
+          project="$GITHUB_WORKSPACE/cybercash-ios/cybercash.xcodeproj"
           test -d "$project"
           xcodebuild -quiet -list -project "$project"
           xcodebuild -quiet \
             -project "$project" \
-            -scheme CyberCash \
+            -scheme cybercash \
             -configuration Debug \
             -destination 'generic/platform=iOS Simulator' \
             -derivedDataPath "$RUNNER_TEMP/cybercash-derived-data" \
@@ -108,7 +108,7 @@ jobs:
             PRODUCT_BUNDLE_IDENTIFIER=org.cybercash.cybercash \
             INFOPLIST_KEY_CFBundleDisplayName='CYBER CASH' \
             build
-          test -d "$RUNNER_TEMP/cybercash-derived-data/Build/Products/Debug-iphonesimulator/CyberCash.app"
+          test -d "$RUNNER_TEMP/cybercash-derived-data/Build/Products/Debug-iphonesimulator/cybercash.app"
 
       - name: Upload simulator app
         uses: actions/upload-artifact@v4
