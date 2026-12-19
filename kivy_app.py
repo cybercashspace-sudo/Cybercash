@@ -193,7 +193,7 @@ class AppScreenManager(ScreenManager):
             return
         self._clear_christmas_snow()
         screen = super().get_screen(screen_name)
-        overlay = ChristmasSnowOverlay(duration=2.0)
+        overlay = ChristmasSnowOverlay(duration=5.0)
         self._christmas_snow_overlay = overlay
         screen.add_widget(overlay)
 
