@@ -1,0 +1,203 @@
+name: Build CYBER CASH iOS IPA
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-ios-ipa:
+    # A real iOS device archive needs Apple's macOS-only Xcode toolchain.
+    runs-on: macos-15
+    timeout-minutes: 360
+    env:
+      PIP_DISABLE_PIP_VERSION_CHECK: "1"
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Select Xcode
+        run: |
+          xcode-select -p
+          xcodebuild -version
+          xcodebuild -showsdks | grep -q iphoneos
+
+      - name: Install iOS toolchain system dependencies
+        run: |
+          brew install autoconf automake libtool pkg-config
+          brew link libtool
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: ios/requirements-build.txt
+
+      - name: Install Kivy iOS toolchain
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r ios/requirements-build.txt
+          python - <<'PY'
+          from pathlib import Path
+          import kivy_ios.toolchain as toolchain
+          source = Path(toolchain.__file__)
+          content = source.read_text()
+          marker = "level=logging.DEBUG"
+          if content.count(marker) != 1:
+              raise SystemExit("Unexpected kivy-ios logger setup; refusing to patch")
+          source.write_text(content.replace(marker, "level=logging.INFO", 1))
+          PY
+
+      - name: Cache compiled iOS recipes
+        uses: actions/cache@v4
+        with:
+          path: |
+            build
+            dist
+          key: macos-15-xcode16-kivy-ios-2025.05.17-${{ hashFiles('ios/requirements-build.txt') }}
+          restore-keys: |
+            macos-15-xcode16-kivy-ios-2025.05.17-
+
+      - name: Stage the app without backend or secrets
+        run: python scripts/ios/stage_app.py "$RUNNER_TEMP/cybercash-ios-source"
+
+      - name: Build Kivy iOS recipes and Python app dependencies
+        run: |
+          USE_X11=0 USE_WAYLAND=0 toolchain build python3 kivy
+          toolchain pip3 install -r "$GITHUB_WORKSPACE/ios/requirements-app.txt"
+
+      - name: Create iOS project and apply brand icon
+        run: |
+          set -euo pipefail
+          toolchain create CyberCash "$RUNNER_TEMP/cybercash-ios-source"
+          project="$GITHUB_WORKSPACE/cybercash-ios/cybercash.xcodeproj"
+          test -d "$project"
+          toolchain icon "$project" "$RUNNER_TEMP/cybercash-ios-source/assets/cybercash_icon.png"
+          xcodebuild -quiet -list -project "$project"
+
+      - name: Import Apple signing assets
+        env:
+          IOS_DISTRIBUTION_CERTIFICATE_P12_BASE64: ${{ secrets.IOS_DISTRIBUTION_CERTIFICATE_P12_BASE64 }}
+          IOS_DISTRIBUTION_CERTIFICATE_PASSWORD: ${{ secrets.IOS_DISTRIBUTION_CERTIFICATE_PASSWORD }}
+          IOS_APP_STORE_PROFILE_BASE64: ${{ secrets.IOS_APP_STORE_PROFILE_BASE64 }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          set -euo pipefail
+          : "${IOS_DISTRIBUTION_CERTIFICATE_P12_BASE64:?Add the iOS distribution certificate GitHub secret}"
+          : "${IOS_DISTRIBUTION_CERTIFICATE_PASSWORD:?Add the certificate password GitHub secret}"
+          : "${IOS_APP_STORE_PROFILE_BASE64:?Add the App Store provisioning profile GitHub secret}"
+          : "${APPLE_TEAM_ID:?Add the Apple team ID GitHub secret}"
+
+          cert="$RUNNER_TEMP/cybercash-distribution.p12"
+          profile="$RUNNER_TEMP/cybercash-appstore.mobileprovision"
+          printf '%s' "$IOS_DISTRIBUTION_CERTIFICATE_P12_BASE64" | base64 --decode > "$cert"
+          printf '%s' "$IOS_APP_STORE_PROFILE_BASE64" | base64 --decode > "$profile"
+          openssl pkcs12 -in "$cert" -passin env:IOS_DISTRIBUTION_CERTIFICATE_PASSWORD -noout
+
+          security cms -D -i "$profile" -o "$RUNNER_TEMP/cybercash-profile.plist"
+          profile_values=$(python - "$RUNNER_TEMP/cybercash-profile.plist" "$APPLE_TEAM_ID" <<'PY'
+          import plistlib
+          import sys
+          profile = plistlib.load(open(sys.argv[1], "rb"))
+          team = sys.argv[2]
+          teams = profile.get("TeamIdentifier", [])
+          entitlements = profile.get("Entitlements", {})
+          app_id = entitlements.get("application-identifier", "")
+          if team not in teams or not app_id.endswith(".org.cybercash.cybercash"):
+              raise SystemExit("The provisioning profile must match this team and org.cybercash.cybercash.")
+          if profile.get("ProvisionsAllDevices") or profile.get("ProvisionsDevices"):
+              raise SystemExit("Use an App Store distribution profile for TestFlight/App Store builds.")
+          print(profile["UUID"])
+          print(profile["Name"])
+          PY
+          )
+          profile_uuid=$(printf '%s\n' "$profile_values" | sed -n '1p')
+          profile_name=$(printf '%s\n' "$profile_values" | sed -n '2p')
+          test -n "$profile_uuid"
+          test -n "$profile_name"
+
+          profile_dir="$HOME/Library/MobileDevice/Provisioning Profiles"
+          mkdir -p "$profile_dir"
+          cp "$profile" "$profile_dir/$profile_uuid.mobileprovision"
+
+          keychain="$RUNNER_TEMP/cybercash-signing.keychain-db"
+          keychain_password=$(openssl rand -hex 24)
+          security create-keychain -p "$keychain_password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$keychain_password" "$keychain"
+          security import "$cert" -k "$keychain" -P "$IOS_DISTRIBUTION_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$keychain_password" "$keychain"
+          security list-keychains -d user -s "$keychain" "$HOME/Library/Keychains/login.keychain-db"
+
+          {
+            echo "IOS_PROFILE_NAME=$profile_name"
+            echo "IOS_PROFILE_UUID=$profile_uuid"
+            echo "IOS_TEMP_KEYCHAIN=$keychain"
+          } >> "$GITHUB_ENV"
+
+      - name: Archive and export signed IPA
+        env:
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          set -euo pipefail
+          project="$GITHUB_WORKSPACE/cybercash-ios/cybercash.xcodeproj"
+          archive="$RUNNER_TEMP/CyberCash.xcarchive"
+          export_dir="$RUNNER_TEMP/ios-ipa"
+          xcodebuild -quiet \
+            -project "$project" \
+            -scheme cybercash \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -archivePath "$archive" \
+            ARCHS=arm64 \
+            ONLY_ACTIVE_ARCH=YES \
+            CODE_SIGNING_ALLOWED=YES \
+            CODE_SIGN_STYLE=Manual \
+            CODE_SIGN_IDENTITY="Apple Distribution" \
+            DEVELOPMENT_TEAM="$APPLE_TEAM_ID" \
+            PROVISIONING_PROFILE_SPECIFIER="$IOS_PROFILE_NAME" \
+            PRODUCT_BUNDLE_IDENTIFIER=org.cybercash.cybercash \
+            INFOPLIST_KEY_CFBundleDisplayName='CYBER CASH' \
+            archive
+
+          python - "$RUNNER_TEMP/ExportOptions.plist" "$APPLE_TEAM_ID" "$IOS_PROFILE_NAME" <<'PY'
+          import plistlib
+          import sys
+          options = {
+              "method": "app-store-connect",
+              "destination": "export",
+              "signingStyle": "manual",
+              "teamID": sys.argv[2],
+              "provisioningProfiles": {"org.cybercash.cybercash": sys.argv[3]},
+              "manageAppVersionAndBuildNumber": False,
+              "stripSwiftSymbols": True,
+              "uploadSymbols": False,
+          }
+          with open(sys.argv[1], "wb") as output:
+              plistlib.dump(options, output)
+          PY
+          xcodebuild -quiet -exportArchive \
+            -archivePath "$archive" \
+            -exportPath "$export_dir" \
+            -exportOptionsPlist "$RUNNER_TEMP/ExportOptions.plist"
+          test -n "$(find "$export_dir" -maxdepth 1 -name '*.ipa' -print -quit)"
+
+      - name: Upload signed iOS IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: cyber-cash-ios-ipa
+          path: ${{ runner.temp }}/ios-ipa/*.ipa
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Remove signing material
+        if: always()
+        run: |
+          if [ -n "${IOS_TEMP_KEYCHAIN:-}" ] && security list-keychains -d user | grep -Fq "$IOS_TEMP_KEYCHAIN"; then
+            security delete-keychain "$IOS_TEMP_KEYCHAIN" || true
+          fi
+          rm -f "$RUNNER_TEMP/cybercash-distribution.p12" \
+                "$RUNNER_TEMP/cybercash-appstore.mobileprovision" \
+                "$RUNNER_TEMP/cybercash-profile.plist"
