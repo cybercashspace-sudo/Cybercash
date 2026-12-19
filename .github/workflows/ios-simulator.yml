@@ -74,9 +74,8 @@ jobs:
       - name: Generate and build the iOS Simulator project
         run: |
           set -euo pipefail
-          cd "$RUNNER_TEMP"
           toolchain create CyberCash "$RUNNER_TEMP/cybercash-ios-source"
-          project="$RUNNER_TEMP/CyberCash-ios/CyberCash.xcodeproj"
+          project="$GITHUB_WORKSPACE/CyberCash-ios/CyberCash.xcodeproj"
           test -d "$project"
           xcodebuild -list -project "$project"
           xcodebuild \
