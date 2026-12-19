@@ -60,6 +60,26 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           python -m pip install -r ios/requirements-build.txt
+          python - <<'PY'
+          from pathlib import Path
+          import kivy_ios.toolchain as toolchain
+          source = Path(toolchain.__file__)
+          content = source.read_text()
+          marker = "level=logging.DEBUG"
+          if content.count(marker) != 1:
+              raise SystemExit("Unexpected kivy-ios logger setup; refusing to patch")
+          source.write_text(content.replace(marker, "level=logging.INFO", 1))
+          PY
+
+      - name: Cache compiled iOS recipes
+        uses: actions/cache@v4
+        with:
+          path: |
+            build
+            dist
+          key: macos-15-xcode16-kivy-ios-2025.05.17-${{ hashFiles('ios/requirements-build.txt') }}
+          restore-keys: |
+            macos-15-xcode16-kivy-ios-2025.05.17-
 
       - name: Stage the app without backend or secrets
         run: python scripts/ios/stage_app.py "$RUNNER_TEMP/cybercash-ios-source"
@@ -77,8 +97,8 @@ jobs:
           toolchain create CyberCash "$RUNNER_TEMP/cybercash-ios-source"
           project="$GITHUB_WORKSPACE/CyberCash-ios/CyberCash.xcodeproj"
           test -d "$project"
-          xcodebuild -list -project "$project"
-          xcodebuild \
+          xcodebuild -quiet -list -project "$project"
+          xcodebuild -quiet \
             -project "$project" \
             -scheme CyberCash \
             -configuration Debug \
