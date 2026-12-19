@@ -58,7 +58,7 @@ class ChristmasSnowOverlay(Widget):
         self._tick_event = Clock.schedule_interval(self._tick, 1 / 24.0)
         self._end_event = Clock.schedule_once(self._finish, self._duration)
 
-    def _position_particles(self) -> None:
+    def _position_particles(self, *_args) -> None:
         width = max(1.0, float(self.width))
         height = max(1.0, float(self.height))
         left, bottom = float(self.x), float(self.y)
