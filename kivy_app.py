@@ -4,6 +4,7 @@ import logging
 import time
 from importlib import import_module
 from pathlib import Path
+from datetime import datetime, timezone
 
 from core.bootstrap import ensure_runtime_bootstrap
 
@@ -36,6 +37,7 @@ from core.popup_manager import show_confirm_dialog, show_message_dialog
 import storage as app_storage
 from core.session_lifecycle import background_idle_expired, login_required_after_restart
 from core.app_updates import installed_app_version, open_external_url
+from components.christmas_snow import ChristmasSnowOverlay
 
 install_silent_touch()
 
@@ -168,8 +170,42 @@ class AppScreenManager(ScreenManager):
     _last_screen = ""
 
     def __init__(self, **kwargs):
+        # Ghana is UTC year-round. Keep the seasonal effect local and time-gated.
+        now_utc = datetime.now(timezone.utc)
+        season_start = datetime(2026, 12, 19, 0, 0, tzinfo=timezone.utc)
+        season_end = datetime(2027, 1, 1, 0, 0, tzinfo=timezone.utc)
+        self._christmas_startup_active = season_start <= now_utc < season_end
+        self._christmas_snow_overlay = None
         kwargs.setdefault("transition", FadeTransition(duration=0.12))
         super().__init__(**kwargs)
+
+    def _clear_christmas_snow(self) -> None:
+        overlay = self._christmas_snow_overlay
+        self._christmas_snow_overlay = None
+        if overlay is not None and overlay.parent is not None:
+            overlay.parent.remove_widget(overlay)
+
+    def _show_christmas_snow(self, screen_name: str) -> None:
+        if not self._christmas_startup_active:
+            return
+        screen_name = str(screen_name or "").strip()
+        if not screen_name or not super().has_screen(screen_name):
+            return
+        self._clear_christmas_snow()
+        screen = super().get_screen(screen_name)
+        overlay = ChristmasSnowOverlay(duration=2.0)
+        self._christmas_snow_overlay = overlay
+        screen.add_widget(overlay)
+
+    def _handle_christmas_screen(self, screen_name: str) -> None:
+        if not self._christmas_startup_active:
+            return
+        if screen_name in {"home", "agent_dashboard"}:
+            # Give the destination dashboard its own two-second celebration.
+            self._show_christmas_snow(screen_name)
+            self._christmas_startup_active = False
+            return
+        self._show_christmas_snow(screen_name)
 
     def has_screen(self, name):
         name = canonical_screen_name(name)
@@ -195,6 +231,7 @@ class AppScreenManager(ScreenManager):
         app_state = getattr(app, "app_state", None) if app else None
         if isinstance(app_state, AppState):
             app_state.set_screen(current, previous)
+        self._handle_christmas_screen(current)
         self._last_screen = current
 
 
