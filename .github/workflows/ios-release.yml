@@ -159,6 +159,7 @@ jobs:
             DEVELOPMENT_TEAM="$APPLE_TEAM_ID" \
             PROVISIONING_PROFILE_SPECIFIER="$IOS_PROFILE_NAME" \
             PRODUCT_BUNDLE_IDENTIFIER=org.cybercash.cybercash \
+            IPHONEOS_DEPLOYMENT_TARGET=13.0 \
             INFOPLIST_KEY_CFBundleDisplayName='CYBER CASH' \
             archive
 
