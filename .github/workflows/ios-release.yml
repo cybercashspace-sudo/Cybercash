@@ -107,7 +107,7 @@ jobs:
           app_id = entitlements.get("application-identifier", "")
           if team not in teams or not app_id.endswith(".org.cybercash.cybercash"):
               raise SystemExit("The provisioning profile must match this team and org.cybercash.cybercash.")
-          if profile.get("ProvisionsAllDevices") or profile.get("ProvisionsDevices"):
+          if profile.get("ProvisionsAllDevices") or profile.get("ProvisionedDevices"):
               raise SystemExit("Use an App Store distribution profile for TestFlight/App Store builds.")
           print(profile["UUID"])
           print(profile["Name"])
