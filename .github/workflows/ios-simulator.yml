@@ -109,6 +109,7 @@ jobs:
             -derivedDataPath "$RUNNER_TEMP/cybercash-derived-data" \
             CODE_SIGNING_ALLOWED=NO \
             PRODUCT_BUNDLE_IDENTIFIER=org.cybercash.cybercash \
+            IPHONEOS_DEPLOYMENT_TARGET=13.0 \
             INFOPLIST_KEY_CFBundleDisplayName='CYBER CASH' \
             build
           test -d "$RUNNER_TEMP/cybercash-derived-data/Build/Products/Debug-iphonesimulator/cybercash.app"
