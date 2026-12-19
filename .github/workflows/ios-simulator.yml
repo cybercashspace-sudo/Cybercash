@@ -98,6 +98,7 @@ jobs:
           project="$GITHUB_WORKSPACE/cybercash-ios/cybercash.xcodeproj"
           test -d "$project"
           xcodebuild -quiet -list -project "$project"
+          toolchain icon "$project" "$RUNNER_TEMP/cybercash-ios-source/assets/cybercash_icon.png"
           xcodebuild -quiet \
             -project "$project" \
             -scheme cybercash \
