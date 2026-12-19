@@ -50,6 +50,10 @@ def _copy_runtime_tree(source: Path, target: Path) -> None:
 
 
 def stage(destination: Path) -> None:
+    icon_path = ROOT / "assets" / "cybercash_icon.png"
+    if not icon_path.is_file():
+        raise SystemExit("iOS build stopped: assets/cybercash_icon.png is required for app branding.")
+
     config_path = ROOT / "app_config.json"
     config = json.loads(config_path.read_text(encoding="utf-8"))
     api_url = str(config.get("api_url", "")).strip().rstrip("/")
@@ -80,6 +84,8 @@ def stage(destination: Path) -> None:
     staged_config = json.loads((destination / "app_config.json").read_text(encoding="utf-8"))
     if staged_config.get("api_url", "").rstrip("/") != EXPECTED_API_URL:
         raise SystemExit("Staged app does not point to the canonical Cyber Cash API.")
+    if not (destination / "assets" / "cybercash_icon.png").is_file():
+        raise SystemExit("The branded Cyber Cash icon was not staged.")
     if any(destination.rglob(".env*")):
         raise SystemExit("Refusing to package an environment file in the iOS app.")
 
