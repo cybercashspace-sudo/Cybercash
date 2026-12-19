@@ -66,7 +66,9 @@ jobs:
 
       - name: Build Kivy iOS recipes and Python app dependencies
         run: |
-          toolchain build python3 kivy
+          # iOS does not provide desktop X11/Wayland. Explicitly prevent
+          # Kivy setup.py from Cythonizing those desktop-only backends.
+          USE_X11=0 USE_WAYLAND=0 toolchain build python3 kivy
           toolchain pip3 install -r "$GITHUB_WORKSPACE/ios/requirements-app.txt"
 
       - name: Generate and build the iOS Simulator project
