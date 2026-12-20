@@ -4,13 +4,11 @@ import threading
 
 from kivy.clock import Clock
 from kivy.core.window import Window
-from kivy.graphics import Color, Rectangle
 from kivy.metrics import dp
 from kivy.properties import BooleanProperty, NumericProperty
-from kivy.uix.floatlayout import FloatLayout
 from kivy.uix.scrollview import ScrollView
+from kivy.uix.popup import Popup
 from kivymd.uix.boxlayout import MDBoxLayout
-from kivymd.uix.card import MDCard
 from kivymd.uix.label import MDLabel
 from kivymd.uix.screen import MDScreen
 
@@ -20,97 +18,68 @@ from core.pull_refresh import PullToRefreshMixin
 from core.navigation import navigate_back
 
 
-class BrandedLoadingOverlay(FloatLayout):
-    """Full-screen CYBER CASH progress overlay that blocks duplicate taps."""
+class BrandedLoadingPopup:
+    """Delayed CYBER CASH modal shown only while a visible screen is waiting."""
 
-    active = BooleanProperty(False)
-
-    def __init__(self, **kwargs):
-        super().__init__(**kwargs)
-        self.size_hint = (1, 1)
-        self.opacity = 0
-        self.disabled = True
-        with self.canvas.before:
-            self._shade_color = Color(0.015, 0.025, 0.04, 0.68)
-            self._shade = Rectangle(pos=self.pos, size=self.size)
-        self.bind(pos=self._sync_shade, size=self._sync_shade, active=self._sync_active)
-
-        panel = MDCard(
+    def __init__(self):
+        content = MDBoxLayout(
             orientation="vertical",
-            size_hint=(None, None),
-            size=(dp(272), dp(132)),
-            pos_hint={"center_x": 0.5, "center_y": 0.5},
             padding=dp(18),
             spacing=dp(12),
-            radius=[dp(22)],
-            md_bg_color=(0.07, 0.09, 0.12, 1),
-            line_color=(0.82, 0.68, 0.22, 0.42),
-            elevation=6,
-        )
-        brand = MDLabel(
-            text="CYBER CASH",
-            halign="center",
-            bold=True,
-            theme_text_color="Custom",
-            text_color=(0.94, 0.80, 0.44, 1),
-            font_size="16sp",
-            size_hint_y=None,
-            height=dp(24),
-        )
-        status_row = MDBoxLayout(
-            orientation="horizontal",
-            size_hint=(None, None),
-            size=(dp(190), dp(28)),
-            spacing=dp(10),
-            pos_hint={"center_x": 0.5},
         )
         self._indicator = RefreshIndicator(
             state="loading",
-            active=True,
-            show_text=False,
-            size_hint=(None, None),
-            size=(dp(22), dp(24)),
-        )
-        status = MDLabel(
+            active=False,
             text="Please wait...",
-            halign="left",
-            theme_text_color="Custom",
-            text_color=(0.86, 0.88, 0.91, 1),
-            font_size="14sp",
+            loading_text="Please wait...",
+            show_text=True,
         )
-        status_row.add_widget(self._indicator)
-        status_row.add_widget(status)
-        panel.add_widget(brand)
-        panel.add_widget(status_row)
-        self.add_widget(panel)
-        self.bind(size=self._fit_panel)
-        Clock.schedule_once(self._fit_panel, 0)
-        self._sync_active()
+        detail = MDLabel(
+            text="Processing your request securely.",
+            halign="center",
+            theme_text_color="Custom",
+            text_color=(0.70, 0.74, 0.80, 1),
+            font_size="12sp",
+            size_hint_y=None,
+            height=dp(22),
+        )
+        content.add_widget(self._indicator)
+        content.add_widget(detail)
+        self._popup = Popup(
+            title="CYBER CASH",
+            content=content,
+            size_hint=(0.84, None),
+            height=dp(154),
+            auto_dismiss=False,
+            separator_color=(0.94, 0.79, 0.46, 1),
+            title_color=(0.94, 0.79, 0.46, 1),
+            title_size="17sp",
+            background_color=(0.08, 0.10, 0.14, 0.98),
+        )
+        self._active = False
+        self._open_event = None
 
-    def _sync_shade(self, *_args):
-        self._shade.pos = self.pos
-        self._shade.size = self.size
+    def set_active(self, active: bool) -> None:
+        self._active = bool(active)
+        if self._active:
+            if self._open_event is None and not self._popup._is_open:
+                self._open_event = Clock.schedule_once(self._open, 0.18)
+            return
 
-    def _fit_panel(self, *_args):
-        panel = self.children[0] if self.children else None
-        if panel is not None:
-            panel.width = max(dp(220), min(dp(272), self.width - dp(32)))
+        event = self._open_event
+        self._open_event = None
+        if event is not None:
+            event.cancel()
+        self._indicator.active = False
+        if self._popup._is_open:
+            self._popup.dismiss()
 
-    def _sync_active(self, *_args):
-        active = bool(self.active)
-        self.opacity = 1 if active else 0
-        self.disabled = not active
-        self._indicator.active = active
-
-    def on_touch_down(self, touch):
-        if self.active and self.collide_point(*touch.pos):
-            return True
-        return super().on_touch_down(touch)
-
-    def on_touch_up(self, touch):
-        if self.active and self.collide_point(*touch.pos):
-            return True
-        return super().on_touch_up(touch)
+    def _open(self, *_args) -> None:
+        self._open_event = None
+        if not self._active or self._popup._is_open:
+            return
+        self._indicator.active = True
+        self._popup.open()
 
 
 class ResponsiveScreen(PullToRefreshMixin, MDScreen):
@@ -144,19 +113,24 @@ class ResponsiveScreen(PullToRefreshMixin, MDScreen):
         super().__init__(**kwargs)
         # ScreenManager retains visited screens for fast navigation. Keep the
         # global Window binding active only while this screen is on-screen.
-        self.bind(on_pre_enter=self._on_screen_pre_enter, on_leave=self._on_screen_leave)
+        self.bind(
+            on_pre_enter=self._on_screen_pre_enter,
+            on_enter=self._on_screen_enter,
+            on_leave=self._on_screen_leave,
+        )
         self._refresh_responsive_metrics()
-        if getattr(self, "_branded_loading_overlay", None) is None:
-            self._branded_loading_overlay = BrandedLoadingOverlay()
-            self._branded_loading_overlay.active = bool(self.screen_loading)
-            self.add_widget(self._branded_loading_overlay)
+        self._branded_loading_popup = BrandedLoadingPopup()
         self._schedule_layout_refresh()
 
     def _on_screen_pre_enter(self, *_args) -> None:
         self._bind_window_resize()
         self._schedule_layout_refresh()
 
+    def _on_screen_enter(self, *_args) -> None:
+        self._sync_request_activity()
+
     def _on_screen_leave(self, *_args) -> None:
+        self._branded_loading_popup.set_active(False)
         self._cancel_layout_refresh()
         self._unbind_window_resize()
 
@@ -205,9 +179,9 @@ class ResponsiveScreen(PullToRefreshMixin, MDScreen):
         local_active = any(bool(getattr(self, name, False)) for name in self._REQUEST_BUSY_PROPERTIES)
         active = bool(request_active or local_active)
         self.screen_loading = active
-        overlay = getattr(self, "_branded_loading_overlay", None)
-        if overlay is not None:
-            overlay.active = active
+        popup = getattr(self, "_branded_loading_popup", None)
+        if popup is not None:
+            popup.set_active(active and self._is_screen_active())
 
     def _begin_request_activity(self):
         with self._request_activity_lock:
@@ -345,6 +319,7 @@ class ResponsiveScreen(PullToRefreshMixin, MDScreen):
                 continue
 
     def on_leave(self, *_args):
+        self._branded_loading_popup.set_active(False)
         self._cancel_layout_refresh()
         self._unbind_window_resize()
         parent_on_leave = getattr(super(), "on_leave", None)
