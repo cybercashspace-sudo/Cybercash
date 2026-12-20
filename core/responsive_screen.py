@@ -4,18 +4,117 @@ import threading
 
 from kivy.clock import Clock
 from kivy.core.window import Window
+from kivy.graphics import Color, Rectangle
 from kivy.metrics import dp
 from kivy.properties import BooleanProperty, NumericProperty
+from kivy.uix.floatlayout import FloatLayout
 from kivy.uix.scrollview import ScrollView
+from kivymd.uix.boxlayout import MDBoxLayout
+from kivymd.uix.card import MDCard
+from kivymd.uix.label import MDLabel
 from kivymd.uix.screen import MDScreen
 
+from components.refresh_indicator import RefreshIndicator
 from core.bottom_nav import BottomNavBar  # noqa: F401
 from core.pull_refresh import PullToRefreshMixin
 from core.navigation import navigate_back
 
 
+class BrandedLoadingOverlay(FloatLayout):
+    """Full-screen CYBER CASH progress overlay that blocks duplicate taps."""
+
+    active = BooleanProperty(False)
+
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self.size_hint = (1, 1)
+        self.opacity = 0
+        self.disabled = True
+        with self.canvas.before:
+            self._shade_color = Color(0.015, 0.025, 0.04, 0.68)
+            self._shade = Rectangle(pos=self.pos, size=self.size)
+        self.bind(pos=self._sync_shade, size=self._sync_shade, active=self._sync_active)
+
+        panel = MDCard(
+            orientation="vertical",
+            size_hint=(None, None),
+            size=(dp(272), dp(132)),
+            pos_hint={"center_x": 0.5, "center_y": 0.5},
+            padding=dp(18),
+            spacing=dp(12),
+            radius=[dp(22)],
+            md_bg_color=(0.07, 0.09, 0.12, 1),
+            line_color=(0.82, 0.68, 0.22, 0.42),
+            elevation=6,
+        )
+        brand = MDLabel(
+            text="CYBER CASH",
+            halign="center",
+            bold=True,
+            theme_text_color="Custom",
+            text_color=(0.94, 0.80, 0.44, 1),
+            font_size="16sp",
+            size_hint_y=None,
+            height=dp(24),
+        )
+        status_row = MDBoxLayout(
+            orientation="horizontal",
+            size_hint=(None, None),
+            size=(dp(190), dp(28)),
+            spacing=dp(10),
+            pos_hint={"center_x": 0.5},
+        )
+        self._indicator = RefreshIndicator(
+            state="loading",
+            active=True,
+            show_text=False,
+            size_hint=(None, None),
+            size=(dp(22), dp(24)),
+        )
+        status = MDLabel(
+            text="Please wait...",
+            halign="left",
+            theme_text_color="Custom",
+            text_color=(0.86, 0.88, 0.91, 1),
+            font_size="14sp",
+        )
+        status_row.add_widget(self._indicator)
+        status_row.add_widget(status)
+        panel.add_widget(brand)
+        panel.add_widget(status_row)
+        self.add_widget(panel)
+        self.bind(size=self._fit_panel)
+        Clock.schedule_once(self._fit_panel, 0)
+        self._sync_active()
+
+    def _sync_shade(self, *_args):
+        self._shade.pos = self.pos
+        self._shade.size = self.size
+
+    def _fit_panel(self, *_args):
+        panel = self.children[0] if self.children else None
+        if panel is not None:
+            panel.width = max(dp(220), min(dp(272), self.width - dp(32)))
+
+    def _sync_active(self, *_args):
+        active = bool(self.active)
+        self.opacity = 1 if active else 0
+        self.disabled = not active
+        self._indicator.active = active
+
+    def on_touch_down(self, touch):
+        if self.active and self.collide_point(*touch.pos):
+            return True
+        return super().on_touch_down(touch)
+
+    def on_touch_up(self, touch):
+        if self.active and self.collide_point(*touch.pos):
+            return True
+        return super().on_touch_up(touch)
+
+
 class ResponsiveScreen(PullToRefreshMixin, MDScreen):
-    """Adds a responsive max-width content container for ScrollView screens."""
+    """Adds responsive layout and a shared CYBER CASH loading overlay."""
 
     _SWIPE_BACK_KEY = "_cybercash_screen_swipe_start"
 
@@ -30,7 +129,9 @@ class ResponsiveScreen(PullToRefreshMixin, MDScreen):
     quick_action_cols = NumericProperty(4)
     screen_loading = BooleanProperty(False)
     _REQUEST_BUSY_PROPERTIES = (
-        "loading", "processing", "deposit_busy", "transfer_busy", "escrow_busy",
+        "loading", "processing", "submitting", "is_submitting", "request_busy",
+        "request_in_flight", "is_loading", "loading_data", "refreshing", "is_refreshing",
+        "saving", "uploading", "deposit_busy", "transfer_busy", "escrow_busy",
         "loan_refresh_busy", "loan_submit_busy", "repayment_busy", "card_refresh_busy",
         "card_request_busy", "card_action_busy", "email_change_loading", "dashboard_syncing",
     )
@@ -45,6 +146,10 @@ class ResponsiveScreen(PullToRefreshMixin, MDScreen):
         # global Window binding active only while this screen is on-screen.
         self.bind(on_pre_enter=self._on_screen_pre_enter, on_leave=self._on_screen_leave)
         self._refresh_responsive_metrics()
+        if getattr(self, "_branded_loading_overlay", None) is None:
+            self._branded_loading_overlay = BrandedLoadingOverlay()
+            self._branded_loading_overlay.active = bool(self.screen_loading)
+            self.add_widget(self._branded_loading_overlay)
         self._schedule_layout_refresh()
 
     def _on_screen_pre_enter(self, *_args) -> None:
@@ -100,6 +205,9 @@ class ResponsiveScreen(PullToRefreshMixin, MDScreen):
         local_active = any(bool(getattr(self, name, False)) for name in self._REQUEST_BUSY_PROPERTIES)
         active = bool(request_active or local_active)
         self.screen_loading = active
+        overlay = getattr(self, "_branded_loading_overlay", None)
+        if overlay is not None:
+            overlay.active = active
 
     def _begin_request_activity(self):
         with self._request_activity_lock:
