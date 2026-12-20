@@ -30,7 +30,7 @@ from core.pull_refresh import PullToRefreshMixin
 from core.session import session
 from core.screen_actions import submit_background
 from core.popup_manager import show_confirm_dialog, show_custom_dialog, show_message_dialog
-from core.app_updates import installed_app_version, open_external_url
+from core.app_updates import installed_app_version, open_external_url, release_is_newer
 from components.app_snackbar import show_app_snackbar
 from storage import get_last_app_update_notice, save_last_app_update_notice
 from utils.formatter import safe_float
@@ -767,7 +767,6 @@ class DashboardScreen(PullToRefreshMixin, MDScreen):
         self.is_admin_user = self._has_admin_access()
         self._refresh_notification_badge()
         self.load_dashboard_data()
-        self._check_for_app_update()
 
     def on_enter(self):
         app = MDApp.get_running_app()
@@ -782,8 +781,6 @@ class DashboardScreen(PullToRefreshMixin, MDScreen):
         if not self._refresh_event:
             # Wallet/transaction events refresh immediately; this is only a fallback poll.
             self._refresh_event = Clock.schedule_interval(lambda _dt: self.load_dashboard_data(), 60)
-        if self._update_poll_event is None:
-            self._update_poll_event = Clock.schedule_interval(lambda _dt: self._check_for_app_update(), 300)
 
     def on_leave(self):
         if self._event_bus is not None:
@@ -845,6 +842,9 @@ class DashboardScreen(PullToRefreshMixin, MDScreen):
         except (TypeError, ValueError):
             return
         apk_url = str(payload.get("apk_url") or "").strip()
+        installed_version, installed_build = installed_app_version()
+        if not release_is_newer(version, build_number, installed_version, installed_build):
+            return
         try:
             parsed_url = urlsplit(apk_url)
             _ = parsed_url.port
