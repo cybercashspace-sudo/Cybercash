@@ -82,10 +82,10 @@ async def publish_release(
         existing_version = _version_key(release.version)
         requested_version = _version_key(payload.version)
         existing_build = int(release.build_number or 1)
-        if requested_version < existing_version or payload.build_number < existing_build:
+        if requested_version < existing_version:
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
-                detail="Publish a version and build number newer than the current release.",
+                detail="Publish a version that is not older than the current release.",
             )
         if payload.build_number == existing_build:
             same_release = (
@@ -95,10 +95,6 @@ async def publish_release(
             )
             if same_release:
                 return {"message": "This app update is already published.", "release": _release_payload(release)}
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail="Use a higher Android build number for a different APK or release.",
-            )
 
     release.version = payload.version
     release.build_number = payload.build_number
