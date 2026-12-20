@@ -1012,7 +1012,7 @@ class CyberCashApp(MDApp):
         except Exception:
             logger.debug("Could not save app update notice", exc_info=True)
         notes = str(release.get("release_notes") or "").strip()
-        message = f"Version {version} is ready to download.\\n\\n{notes}" if notes else f"Version {version} is ready to download."
+        message = f"Version {version} is ready to download.\n\n{notes}" if notes else f"Version {version} is ready to download."
         show_message_dialog(
             screen,
             title="CYBER CASH update available",
