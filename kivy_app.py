@@ -36,7 +36,7 @@ from core.navigation import navigate, navigate_back
 from core.popup_manager import show_confirm_dialog, show_message_dialog
 import storage as app_storage
 from core.session_lifecycle import background_idle_expired, login_required_after_restart
-from core.app_updates import installed_app_version, open_external_url
+from core.app_updates import installed_app_version, open_external_url, release_is_newer
 from components.christmas_snow import ChristmasSnowOverlay
 
 install_silent_touch()
@@ -978,16 +978,41 @@ class CyberCashApp(MDApp):
     def _show_app_update(self, release: dict) -> None:
         version = str(release.get("version") or "").strip()
         apk_url = str(release.get("apk_url") or "").strip()
-        if not version or not apk_url or getattr(self, "_update_prompted_version", "") == version:
+        try:
+            build_number = int(release.get("build_number") or 0)
+        except (TypeError, ValueError):
             return
+        installed_version, installed_build = installed_app_version()
+        if (
+            not version
+            or not apk_url
+            or not release_is_newer(version, build_number, installed_version, installed_build)
+        ):
+            return
+
+        notice_key = f"{version}:{build_number}"
+        if getattr(self, "_update_prompted_release", "") == notice_key:
+            return
+        try:
+            if app_storage.get_last_app_update_notice() == notice_key:
+                self._update_prompted_release = notice_key
+                return
+        except Exception:
+            logger.debug("Could not read saved app update notice", exc_info=True)
+
         screen_manager = getattr(self, "root", None)
         screen = getattr(screen_manager, "current_screen", None) if screen_manager is not None else None
         if screen is None or str(getattr(screen, "name", "")) == "splash":
             Clock.schedule_once(lambda _dt, data=dict(release): self._show_app_update(data), 2.0)
             return
-        self._update_prompted_version = version
+
+        self._update_prompted_release = notice_key
+        try:
+            app_storage.save_last_app_update_notice(notice_key)
+        except Exception:
+            logger.debug("Could not save app update notice", exc_info=True)
         notes = str(release.get("release_notes") or "").strip()
-        message = f"Version {version} is ready to download.\n\n{notes}" if notes else f"Version {version} is ready to download."
+        message = f"Version {version} is ready to download.\\n\\n{notes}" if notes else f"Version {version} is ready to download."
         show_message_dialog(
             screen,
             title="CYBER CASH update available",
