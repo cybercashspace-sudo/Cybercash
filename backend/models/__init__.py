@@ -31,7 +31,6 @@ from .transaction_email_outbox import TransactionEmailOutbox
 from .crypto_transaction_email_outbox import CryptoTransactionEmailOutbox
 from .app_release import AppRelease
 from .agent_kyc_email_outbox import AgentKycEmailOutbox
-from .app_download import AppDownloadRelease
 from .bill_order_email_outbox import BillOrderEmailOutbox
 from .checker_order import AgentCheckerOrder
 from .device_push_token import DevicePushToken
