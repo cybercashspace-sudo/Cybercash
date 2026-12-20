@@ -11,6 +11,40 @@ FALLBACK_VERSION_NAME = "1.0.2"
 FALLBACK_BUILD_NUMBER = 2
 
 
+def _version_key(value: str) -> tuple[int, ...]:
+    """Normalize numeric release versions for reliable client-side comparison."""
+    parts = []
+    for item in str(value or "").strip().split("."):
+        try:
+            parts.append(int(item))
+        except (TypeError, ValueError):
+            return ()
+    if not parts or len(parts) > 4:
+        return ()
+    return tuple((parts + [0, 0, 0, 0])[:4])
+
+
+def release_is_newer(
+    release_version: str,
+    release_build_number: int,
+    installed_version: str,
+    installed_build_number: int,
+) -> bool:
+    """Defensively reject stale/equal server releases after a successful update."""
+    release_key = _version_key(release_version)
+    installed_key = _version_key(installed_version)
+    if not release_key or not installed_key:
+        return False
+    try:
+        release_build = max(0, int(release_build_number))
+        installed_build = max(0, int(installed_build_number))
+    except (TypeError, ValueError):
+        return False
+    return release_key > installed_key or (
+        release_key == installed_key and release_build > installed_build
+    )
+
+
 def installed_app_version() -> tuple[str, int]:
     version_name = FALLBACK_VERSION_NAME
     build_number = FALLBACK_BUILD_NUMBER
