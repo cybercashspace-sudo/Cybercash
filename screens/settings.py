@@ -262,10 +262,22 @@ class SettingsScreen(ActionScreen):
             self._go_to_screen("profile")
         elif section_name == "Notifications":
             self.open_notification_preferences()
+        elif section_name == "Support":
+            self.open_support_group()
         elif section_name == "About":
             self.open_about_page()
         else:
             self._show_popup(section_name, f"Manage your {section_name.lower()} settings. This section is coming soon.")
+
+    def open_support_group(self) -> None:
+        """Open the official CYBER CASH WhatsApp support group."""
+        if not open_external_url(
+            "https://chat.whatsapp.com/LNkUaZ0k8i9DS72a3QXtXM?s=cl&p=a&iam=2"
+        ):
+            self._show_popup(
+                "Help & Support",
+                "The WhatsApp support group could not be opened. Please check your connection and try again.",
+            )
 
     def open_about_page(self) -> None:
         """Open the official CYBER CASH app download page."""
