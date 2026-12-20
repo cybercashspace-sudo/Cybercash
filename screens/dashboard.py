@@ -5,7 +5,6 @@ import threading
 import time
 import webbrowser
 from datetime import datetime, timezone
-from urllib.parse import urlsplit
 
 from kivy.clock import Clock
 from kivy.core.window import Window
@@ -30,9 +29,7 @@ from core.pull_refresh import PullToRefreshMixin
 from core.session import session
 from core.screen_actions import submit_background
 from core.popup_manager import show_confirm_dialog, show_custom_dialog, show_message_dialog
-from core.app_updates import installed_app_version, open_external_url, release_is_newer
 from components.app_snackbar import show_app_snackbar
-from storage import get_last_app_update_notice, save_last_app_update_notice
 from utils.formatter import safe_float
 from utils.transaction_details import transaction_detail_message
 
@@ -727,7 +724,6 @@ class DashboardScreen(PullToRefreshMixin, MDScreen):
         self._last_agent_reference = ""
         self._event_bus = None
         self._notification_event_bus = None
-        self._update_poll_event = None
         self._update_check_in_flight = False
         self._realtime_refresh_trigger = Clock.create_trigger(self._on_realtime_refresh, 0.35)
         super().__init__(**kwargs)
@@ -794,91 +790,11 @@ class DashboardScreen(PullToRefreshMixin, MDScreen):
         if self._refresh_event:
             self._refresh_event.cancel()
             self._refresh_event = None
-        if self._update_poll_event is not None:
-            self._update_poll_event.cancel()
-            self._update_poll_event = None
         if self._realtime_refresh_trigger is not None:
             self._realtime_refresh_trigger.cancel()
         self._agent_verify_sequence += 1
         self._load_sequence += 1
         self._close_more_actions_dialog()
-
-    def _check_for_app_update(self, *_args) -> None:
-        if self._update_check_in_flight:
-            return
-        self._update_check_in_flight = True
-        version, build_number = installed_app_version()
-
-        def worker():
-            try:
-                result = api_client.request(
-                    "GET",
-                    "/app-updates/latest",
-                    params={"version": version, "build_number": build_number},
-                    timeout=(3, 6),
-                    failover=True,
-                )
-                ok = bool(result.get("ok"))
-                payload = result.get("data", {})
-            except Exception:
-                ok, payload = False, {}
-            Clock.schedule_once(lambda _dt: self._apply_app_update_check(ok, payload), 0)
-
-        try:
-            threading.Thread(target=worker, daemon=True).start()
-        except Exception:
-            self._update_check_in_flight = False
-
-    def _apply_app_update_check(self, ok: bool, payload: object) -> None:
-        self._update_check_in_flight = False
-        if not ok or not isinstance(payload, dict) or not payload.get("available"):
-            return
-        if not self.manager or self.manager.current != self.name:
-            return
-
-        version = str(payload.get("version") or "").strip()[:32]
-        try:
-            build_number = int(payload.get("build_number") or 0)
-        except (TypeError, ValueError):
-            return
-        apk_url = str(payload.get("apk_url") or "").strip()
-        installed_version, installed_build = installed_app_version()
-        if not release_is_newer(version, build_number, installed_version, installed_build):
-            return
-        try:
-            parsed_url = urlsplit(apk_url)
-            _ = parsed_url.port
-        except ValueError:
-            return
-        if not version or parsed_url.scheme.lower() != "https" or not parsed_url.hostname:
-            return
-
-        notice_key = f"{version}:{build_number}"
-        if get_last_app_update_notice() == notice_key:
-            return
-        # Persist before showing so navigation/re-entry cannot stack duplicate prompts.
-        save_last_app_update_notice(notice_key)
-        notes = str(payload.get("release_notes") or "").strip()[:1200]
-        message = f"Cyber Cash version {version} is available. Update now for the latest improvements."
-        if notes:
-            message += f"\n\n{notes}"
-
-        def open_update_link() -> None:
-            if not open_external_url(apk_url):
-                show_message_dialog(
-                    self,
-                    title="Update link",
-                    message="The download link could not be opened. Please try again later.",
-                )
-
-        show_confirm_dialog(
-            self,
-            title="Cyber Cash update",
-            message=message,
-            on_confirm=open_update_link,
-            confirm_label="Update now",
-            cancel_label="Later",
-        )
 
     def _schedule_realtime_refresh(self, _payload=None):
         trigger = getattr(self, "_realtime_refresh_trigger", None)
