@@ -624,6 +624,12 @@ class CyberCashApp(MDApp):
         app_storage.save_app_backgrounded_at(None)
         if str(getattr(self, "access_token", "") or "").strip() and background_idle_expired(paused_at):
             self._expire_background_session()
+        # Check the public release record when the app returns to foreground so
+        # newly published updates reach active users without waiting for the timer.
+        try:
+            Thread(target=self._check_app_update_worker, daemon=True).start()
+        except Exception:
+            logger.debug("Could not start foreground app update check", exc_info=True)
 
     def _expire_background_session(self) -> None:
         self.reset_session_state(clear_wallet_state=False)
@@ -879,7 +885,7 @@ class CyberCashApp(MDApp):
         self._schedule_background_service("connectivity", self._probe_connectivity_worker, interval=45.0, initial_delay=5.0)
         self._schedule_background_service("notifications", self._sync_notifications_worker, interval=60.0, initial_delay=10.0)
         self._schedule_background_service("session", self._refresh_session_worker, interval=300.0, initial_delay=20.0)
-        self._schedule_background_service("app_updates", self._check_app_update_worker, interval=21600.0, initial_delay=15.0)
+        self._schedule_background_service("app_updates", self._check_app_update_worker, interval=1800.0, initial_delay=15.0)
 
     def _apply_connectivity_state(self, online: bool, error: str = "") -> None:
         self._ensure_background_runtime()
