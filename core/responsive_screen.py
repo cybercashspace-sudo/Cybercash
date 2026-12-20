@@ -62,7 +62,7 @@ class BrandedLoadingPopup:
     def set_active(self, active: bool) -> None:
         self._active = bool(active)
         if self._active:
-            if self._open_event is None and not self._popup._is_open:
+            if self._open_event is None and not self._popup.is_open:
                 self._open_event = Clock.schedule_once(self._open, 0.18)
             return
 
@@ -71,12 +71,12 @@ class BrandedLoadingPopup:
         if event is not None:
             event.cancel()
         self._indicator.active = False
-        if self._popup._is_open:
+        if self._popup.is_open:
             self._popup.dismiss()
 
     def _open(self, *_args) -> None:
         self._open_event = None
-        if not self._active or self._popup._is_open:
+        if not self._active or self._popup.is_open:
             return
         self._indicator.active = True
         self._popup.open()
