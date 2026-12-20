@@ -266,7 +266,7 @@ KV = """
                                 pos_hint: {"center_y": .5}
 
                             MDLabel:
-                                text: "Copy Number"
+                                text: "Copy Card Number"
                                 theme_text_color: "Custom"
                                 text_color: TEXT_MAIN
                                 font_size: sp(13 * root.text_scale)
@@ -556,6 +556,7 @@ class VirtualCardScreen(ActionScreen):
         super().__init__(**kwargs)
         self._card_refresh_generation = 0
         self._clipboard_clear_event = None
+        self._copied_card_value = ""
         self._copied_card_number = False
         self._pending_one_time_cvv = ""
 
@@ -1061,20 +1062,27 @@ class VirtualCardScreen(ActionScreen):
             return parent_on_leave(*_args)
 
     def copy_card_number(self):
-        if self._raw_number:
-            try:
-                Clipboard.copy(self._raw_number)
-            except Exception:
-                self._show_popup("Copy unavailable", "Your device couldn't copy the card number. Reveal the details and copy it manually.")
-                return
-            self._copied_card_number = True
-            event = self._clipboard_clear_event
-            if event is not None:
-                event.cancel()
-            self._clipboard_clear_event = Clock.schedule_once(self._clear_copied_card_number, 30)
-            self._show_popup("Card Number Copied", "Your card number was copied. It will be cleared from your clipboard after 30 seconds if you haven't copied something else.")
-        else:
+        digits = "".join(character for character in str(self._raw_number or "") if character.isdigit())
+        if not digits:
             self._show_popup("Card Unavailable", "Load your card details before copying the card number.")
+            return
+
+        try:
+            Clipboard.copy(digits)
+        except Exception:
+            self._show_popup("Copy unavailable", "Your device couldn't copy the card number. Please try again.")
+            return
+
+        self._copied_card_value = digits
+        self._copied_card_number = True
+        event = self._clipboard_clear_event
+        if event is not None:
+            event.cancel()
+        self._clipboard_clear_event = Clock.schedule_once(self._clear_copied_card_number, 30)
+        self._show_popup(
+            "Card Number Copied",
+            "Your card number was copied. It will be cleared from your clipboard after 30 seconds if you haven't copied something else.",
+        )
 
     def _clear_copied_card_number(self, *_args):
         event = self._clipboard_clear_event
@@ -1084,12 +1092,13 @@ class VirtualCardScreen(ActionScreen):
                 event.cancel()
             except Exception:
                 pass
-        copied = bool(self._copied_card_number)
+        copied_value = self._copied_card_value
+        self._copied_card_value = ""
         self._copied_card_number = False
-        if not copied:
+        if not copied_value:
             return
         try:
-            if str(Clipboard.paste() or "") == str(self._raw_number or "") and self._raw_number:
+            if str(Clipboard.paste() or "") == copied_value:
                 Clipboard.copy("")
         except Exception:
             pass
@@ -1155,7 +1164,16 @@ class VirtualCardScreen(ActionScreen):
         new_state = not self.is_frozen
         status_value = "blocked" if new_state else "active"
         def finish_status(payload):
-            returned_status = self._normalize_status((payload or {}).get("status") if isinstance(payload, dict) else status_value)
+            returned_status = self._normalize_status(
+                payload.get("status") if isinstance(payload, dict) else ""
+            )
+            if returned_status not in {"active", "blocked"}:
+                self._show_popup(
+                    "Card Status Unconfirmed",
+                    "We couldn't confirm the card's new status. Refresh your card before using it.",
+                )
+                self.refresh_data()
+                return
             self.is_frozen = returned_status == "blocked"
             self.card_status = "Frozen" if self.is_frozen else "Active"
             self._show_popup("Card Updated", f"Your card is now {self.card_status.lower()}.")
