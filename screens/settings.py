@@ -18,6 +18,7 @@ from core.bottom_nav import BottomNavBar
 from core.navigation import navigate
 from core.popup_manager import show_confirm_dialog, show_custom_dialog, show_message_dialog
 from core.screen_actions import ActionScreen
+from core.app_updates import open_external_url
 
 from widgets import GlassCard
 KV = """
@@ -197,7 +198,7 @@ KV = """
                         text_size: self.width, None
 
                     MDLabel:
-                        text: "Version 1.0.0"
+                        text: "Version 1.0.2"
                         halign: "center"
                         theme_text_color: "Hint"
                         font_size: sp(11 * root.text_scale)
@@ -261,8 +262,18 @@ class SettingsScreen(ActionScreen):
             self._go_to_screen("profile")
         elif section_name == "Notifications":
             self.open_notification_preferences()
+        elif section_name == "About":
+            self.open_about_page()
         else:
             self._show_popup(section_name, f"Manage your {section_name.lower()} settings. This section is coming soon.")
+
+    def open_about_page(self) -> None:
+        """Open the official CYBER CASH app download page."""
+        if not open_external_url("https://www.cybercash.space/"):
+            self._show_popup(
+                "About App",
+                "The CYBER CASH download page could not be opened. Please try again.",
+            )
 
     def _go_to_screen(self, screen_name: str) -> None:
         app = MDApp.get_running_app()
