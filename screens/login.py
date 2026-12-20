@@ -233,9 +233,11 @@ class LoginScreen(ResponsiveScreen):
 
     def _finish_login_failure(self, message: str, generation: int | None = None) -> None:
         self._login_inflight = False
+        # A stale callback must also release the spinner. The screen may have
+        # been left and re-entered while the worker was still in flight.
+        self._set_loading(False)
         if not self._active or generation != self._login_generation:
             return
-        self._set_loading(False)
         self._show_login_error(message)
 
     def _show_login_error(self, payload, fallback: str = "Unable to sign in right now.") -> None:
@@ -245,6 +247,9 @@ class LoginScreen(ResponsiveScreen):
 
     def _apply_login_response(self, momo_number: str, result: dict, generation: int | None = None) -> None:
         self._login_inflight = False
+        # Clear the loading popup even when this response belongs to an older
+        # screen visit and should no longer update the UI.
+        self._set_loading(False)
         if not self._active or generation != self._login_generation:
             return
         try:
