@@ -16,6 +16,7 @@ from kivymd.app import MDApp
 from kivymd.uix.boxlayout import MDBoxLayout
 from kivymd.uix.label import MDLabel
 from api.client import api_client
+from core.app_updates import installed_app_version
 
 from core.screen_actions import ActionScreen
 from core.navigation import navigate
@@ -941,7 +942,7 @@ class AdminDashboardScreen(ActionScreen):
             height=dp(520),
         )
         guidance = MDLabel(
-            text="Use the same package and signing key. Increase the APK's version and build number.",
+            text="Version and build are read from this installed APK. Publish its signed APK link using the same signing key.",
             theme_text_color="Custom",
             text_color=(0.80, 0.82, 0.86, 1),
             halign="left",
@@ -952,9 +953,14 @@ class AdminDashboardScreen(ActionScreen):
         )
         guidance.bind(width=lambda widget, width: setattr(widget, "text_size", (width, None)))
         form.add_widget(guidance)
-        version = self._release_text_field("Version name (example: 1.0.1)")
-        build = self._release_text_field("Android build number (higher than the current APK)")
-        apk_url = self._release_text_field("HTTPS link to the signed APK")
+        detected_version, detected_build = installed_app_version()
+        version = self._release_text_field("Version detected from this APK")
+        version.text = detected_version
+        version.readonly = True
+        build = self._release_text_field("Android build detected from this APK")
+        build.text = str(detected_build)
+        build.readonly = True
+        apk_url = self._release_text_field("HTTPS link to this signed APK")
         notes = self._release_text_field("What's new? (optional)", multiline=True)
         for field in (version, build, apk_url, notes):
             form.add_widget(field)
