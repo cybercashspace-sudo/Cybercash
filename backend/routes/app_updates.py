@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import re
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -33,10 +33,14 @@ def _release_payload(release: AppRelease) -> dict:
 
 @router.get("/latest")
 async def latest_release(
+    response: Response,
     version: str = Query(default="0.0.0", max_length=32),
     build_number: int = Query(default=0, ge=0, le=2_147_483_647),
     db: AsyncSession = Depends(get_db),
 ):
+    response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
+    response.headers["Pragma"] = "no-cache"
+    response.headers["Expires"] = "0"
     result = await db.execute(
         select(AppRelease).where(AppRelease.id == 1, AppRelease.is_active.is_(True))
     )
