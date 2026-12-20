@@ -6,7 +6,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.database import get_db
-from backend.models.app_download import AppDownloadRelease
+from backend.models import AppRelease
 
 
 router = APIRouter(tags=["App download"])
@@ -116,7 +116,7 @@ _DOWNLOAD_PAGE = """<!doctype html>
       const version = document.getElementById("version");
       const note = document.getElementById("note");
       try {
-        const response = await fetch("/app-download/latest", { cache: "no-store", headers: { "Accept": "application/json" } });
+        const response = await fetch("/app-download/latest?refresh=" + Date.now(), { cache: "no-store", headers: { "Accept": "application/json" } });
         if (!response.ok) throw new Error("unavailable");
         const release = await response.json();
         const url = new URL(String(release.download_url || ""), window.location.origin);
@@ -152,7 +152,7 @@ async def app_download_logo():
 async def app_download_page():
     return HTMLResponse(
         _DOWNLOAD_PAGE,
-        headers={"Cache-Control": "public, max-age=300"},
+        headers={"Cache-Control": "no-store, no-cache, must-revalidate, max-age=0"},
     )
 
 
@@ -188,13 +188,18 @@ async def sitemap_xml():
 
 
 @router.get("/app-download/latest")
-async def latest_app_download(db: AsyncSession = Depends(get_db)):
+async def latest_app_download(response: Response, db: AsyncSession = Depends(get_db)):
+    response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
+    response.headers["Pragma"] = "no-cache"
+    response.headers["Expires"] = "0"
     try:
-        result = await db.execute(select(AppDownloadRelease).filter(AppDownloadRelease.id == 1))
-        release = result.scalars().first()
+        result = await db.execute(
+            select(AppRelease).where(AppRelease.id == 1, AppRelease.is_active.is_(True))
+        )
+        release = result.scalar_one_or_none()
         return {
-            "available": bool(release and release.download_url),
-            "download_url": release.download_url if release else "",
+            "available": bool(release and release.apk_url),
+            "download_url": release.apk_url if release else "",
             "version": release.version if release else "",
             "updated_at": release.updated_at.isoformat() if release and release.updated_at else None,
         }
