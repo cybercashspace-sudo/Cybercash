@@ -35,6 +35,9 @@ AUTH_FAILOVER_STATUS_CODES = (401, 403)
 DEFAULT_API_URL = "https://www.cybercash.space"
 
 
+APPROVED_API_HOSTS = {"www.cybercash.space", "cybercash.space", "api.cybercash.space"}
+
+
 def _normalize_api_url(value: str | None) -> str:
     cleaned = str(value or "").strip().rstrip("/")
     if not cleaned:
@@ -45,15 +48,31 @@ def _normalize_api_url(value: str | None) -> str:
     if "://" not in cleaned:
         cleaned = f"https://{cleaned}"
     try:
-        host = (urlsplit(cleaned).hostname or "").lower()
+        parts = urlsplit(cleaned)
+        host = (parts.hostname or "").lower()
+        port = parts.port
     except ValueError:
         return ""
-    if host in {"localhost", "127.0.0.1", "::1"} and (
-        _is_mobile_platform() or resolve_environment() != Environment.DEVELOPMENT
-    ):
+
+    if not host or parts.username or parts.password or parts.query or parts.fragment:
+        return ""
+
+    local_desktop_development = (
+        host in {"localhost", "127.0.0.1", "::1"}
+        and not _is_mobile_platform()
+        and resolve_environment() == Environment.DEVELOPMENT
+    )
+    if local_desktop_development:
+        if parts.scheme.lower() not in {"http", "https"}:
+            return ""
+        return cleaned
+
+    # Mobile and deployed builds only send bearer credentials to the official
+    # Cyber Cash HTTPS endpoints. This prevents a repackaged client or injected
+    # runtime URL setting from forwarding user tokens to a lookalike server.
+    if parts.scheme.lower() != "https" or host not in APPROVED_API_HOSTS or port not in {None, 443}:
         return ""
     return cleaned
-
 
 def _load_app_config() -> dict:
     try:
@@ -116,10 +135,15 @@ API_URL = resolve_api_url()
 
 class APIClient:
     def __init__(self, base_url: str | None = None):
-        self.base_url = str(base_url or API_URL).rstrip("/")
+        normalized_base_url = _normalize_api_url(base_url or API_URL)
+        if not normalized_base_url:
+            raise ValueError("Unsupported Cyber Cash API URL.")
+        self.base_url = normalized_base_url
         self.base_urls = [self.base_url]
         if base_url is None:
             self.base_urls = resolve_api_urls()
+            if not self.base_urls:
+                raise ValueError("No trusted Cyber Cash API endpoint is configured.")
             self.base_url = self.base_urls[0]
         self.session = requests.Session()
         self._default_session = self.session
