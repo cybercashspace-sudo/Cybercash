@@ -22,86 +22,170 @@ def _session_store_path() -> str:
     return os.path.join(os.path.dirname(os.path.abspath(__file__)), "session.json")
 
 
-def _get_encryption_key() -> bytes:
-    if Fernet is None:
-        return b""
-
-    path = _session_store_path()
-    key_path = os.path.join(os.path.dirname(path), KEY_FILE)
-    
-    if os.path.exists(key_path):
-        with open(key_path, "rb") as f:
-            return f.read()
-    
-    # Generate a new key if none exists
-    new_key = Fernet.generate_key()
-    os.makedirs(os.path.dirname(key_path), exist_ok=True)
-    with open(key_path, "wb") as f:
-        f.write(new_key)
-    return new_key
-
-
-def _read_plain_data() -> dict:
-    path = _session_store_path()
-    if not os.path.exists(path):
-        return {}
-
+def _is_android() -> bool:
     try:
-        with open(path, "r", encoding="utf-8") as f:
-            payload = json.load(f)
-        return payload if isinstance(payload, dict) else {}
+        from kivy.utils import platform
+        return platform == "android"
     except Exception:
-        return {}
+        return False
 
 
-def _write_plain_data(data: dict):
-    path = _session_store_path()
+def _java_bytes(value: bytes):
+    from jnius import jarray
+    return jarray("b", [byte if byte < 128 else byte - 256 for byte in value])
+
+
+def _python_bytes(value) -> bytes:
+    return bytes(int(byte) & 0xFF for byte in value)
+
+
+def _android_keystore_key():
+    """Load or create a non-exportable AES key in Android Keystore."""
+    from jnius import autoclass, jarray
+
+    KeyStore = autoclass("java.security.KeyStore")
+    KeyGenerator = autoclass("javax.crypto.KeyGenerator")
+    KeyProperties = autoclass("android.security.keystore.KeyProperties")
+    Builder = autoclass("android.security.keystore.KeyGenParameterSpec$Builder")
+
+    alias = "org.cybercash.session.aesgcm.v1"
+    keystore = KeyStore.getInstance("AndroidKeyStore")
+    keystore.load(None, None)
+    key = keystore.getKey(alias, None)
+    if key is not None:
+        return key
+
+    purposes = KeyProperties.PURPOSE_ENCRYPT | KeyProperties.PURPOSE_DECRYPT
+    builder = Builder(alias, purposes)
+    builder.setBlockModes(jarray("java.lang.String", [KeyProperties.BLOCK_MODE_GCM]))
+    builder.setEncryptionPaddings(jarray("java.lang.String", [KeyProperties.ENCRYPTION_PADDING_NONE]))
+    builder.setRandomizedEncryptionRequired(True)
+    generator = KeyGenerator.getInstance("AES", "AndroidKeyStore")
+    generator.init(builder.build())
+    return generator.generateKey()
+
+
+def _android_encrypt(raw: bytes) -> bytes:
+    from jnius import autoclass
+
+    Cipher = autoclass("javax.crypto.Cipher")
+    JavaBase64 = autoclass("android.util.Base64")
+    cipher = Cipher.getInstance("AES/GCM/NoPadding")
+    cipher.init(Cipher.ENCRYPT_MODE, _android_keystore_key())
+    iv = _python_bytes(cipher.getIV())
+    encrypted = _python_bytes(cipher.doFinal(_java_bytes(raw)))
+    encoded_iv = str(JavaBase64.encodeToString(_java_bytes(iv), JavaBase64.NO_WRAP)).strip()
+    encoded_data = str(JavaBase64.encodeToString(_java_bytes(encrypted), JavaBase64.NO_WRAP)).strip()
+    return ("CCKS1:" + encoded_iv + ":" + encoded_data).encode("ascii")
+
+
+def _android_decrypt(payload: bytes) -> bytes:
+    from jnius import autoclass
+
+    Cipher = autoclass("javax.crypto.Cipher")
+    GCMParameterSpec = autoclass("javax.crypto.spec.GCMParameterSpec")
+    JavaBase64 = autoclass("android.util.Base64")
+    fields = payload.decode("ascii").split(":", 2)
+    if len(fields) != 3 or fields[0] != "CCKS1":
+        raise ValueError("Unsupported encrypted session format")
+    iv = _python_bytes(JavaBase64.decode(fields[1], JavaBase64.NO_WRAP))
+    encrypted = _python_bytes(JavaBase64.decode(fields[2], JavaBase64.NO_WRAP))
+    cipher = Cipher.getInstance("AES/GCM/NoPadding")
+    cipher.init(Cipher.DECRYPT_MODE, _android_keystore_key(), GCMParameterSpec(128, _java_bytes(iv)))
+    return _python_bytes(cipher.doFinal(_java_bytes(encrypted)))
+
+
+def _atomic_write(path: str, payload: bytes) -> None:
     os.makedirs(os.path.dirname(path), exist_ok=True)
-
+    temporary_path = path + ".tmp"
     try:
-        with open(path, "w", encoding="utf-8") as f:
-            json.dump(data, f)
-    except Exception:
-        pass
+        with open(temporary_path, "wb") as handle:
+            handle.write(payload)
+            handle.flush()
+            os.fsync(handle.fileno())
+        try:
+            os.chmod(temporary_path, 0o600)
+        except OSError:
+            pass
+        os.replace(temporary_path, path)
+    finally:
+        try:
+            if os.path.exists(temporary_path):
+                os.remove(temporary_path)
+        except OSError:
+            pass
 
 
 def _read_secure_data() -> dict:
-    if Fernet is None:
-        return _read_plain_data()
-
     path = _session_store_path()
     if not os.path.exists(path):
         return {}
-    
+
     try:
-        fernet = Fernet(_get_encryption_key())
-        with open(path, "rb") as f:
-            encrypted_data = f.read()
-        decrypted_data = fernet.decrypt(encrypted_data)
-        payload = json.loads(decrypted_data.decode("utf-8"))
+        with open(path, "rb") as handle:
+            encrypted_data = handle.read()
+        if _is_android():
+            if encrypted_data.startswith(b"CCKS1:"):
+                plaintext = _android_decrypt(encrypted_data)
+            else:
+                # Migrate the previous app's local JSON session once into
+                # Android Keystore encryption, then remove its adjacent key.
+                try:
+                    legacy_key_path = os.path.join(os.path.dirname(path), KEY_FILE)
+                    if Fernet is not None and os.path.exists(legacy_key_path):
+                        with open(legacy_key_path, "rb") as key_handle:
+                            legacy_key = key_handle.read()
+                        plaintext = Fernet(legacy_key).decrypt(encrypted_data)
+                    else:
+                        plaintext = encrypted_data
+                    payload = json.loads(plaintext.decode("utf-8"))
+                    if not isinstance(payload, dict):
+                        raise ValueError("Invalid legacy session")
+                    _atomic_write(path, _android_encrypt(json.dumps(payload).encode("utf-8")))
+                    try:
+                        os.remove(legacy_key_path)
+                    except OSError:
+                        pass
+                    return payload
+                except Exception:
+                    # Never fall back to returning or writing plaintext session data.
+                    return {}
+        else:
+            if Fernet is None:
+                return {}
+            key_path = os.path.join(os.path.dirname(path), KEY_FILE)
+            if not os.path.exists(key_path):
+                return {}
+            with open(key_path, "rb") as key_handle:
+                plaintext = Fernet(key_handle.read()).decrypt(encrypted_data)
+
+        payload = json.loads(plaintext.decode("utf-8"))
         return payload if isinstance(payload, dict) else {}
     except Exception:
-        return _read_plain_data()
+        return {}
 
 
 def _write_secure_data(data: dict):
-    if Fernet is None:
-        _write_plain_data(data)
-        return
-
-    path = _session_store_path()
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    
     try:
-        fernet = Fernet(_get_encryption_key())
-        json_str = json.dumps(data)
-        encrypted_data = fernet.encrypt(json_str.encode("utf-8"))
-        with open(path, "wb") as f:
-            f.write(encrypted_data)
+        plaintext = json.dumps(data, separators=(",", ":")).encode("utf-8")
+        path = _session_store_path()
+        if _is_android():
+            _atomic_write(path, _android_encrypt(plaintext))
+            return
+        if Fernet is None:
+            return
+        key_path = os.path.join(os.path.dirname(path), KEY_FILE)
+        if os.path.exists(key_path):
+            with open(key_path, "rb") as key_handle:
+                key = key_handle.read()
+        else:
+            key = Fernet.generate_key()
+            os.makedirs(os.path.dirname(key_path), exist_ok=True)
+            _atomic_write(key_path, key)
+        _atomic_write(path, Fernet(key).encrypt(plaintext))
     except Exception:
-        pass
-
-
+        # Fail closed: do not write tokens or profile data unencrypted.
+        return
 def save_token(token: str):
     try:
         data = _read_secure_data()
