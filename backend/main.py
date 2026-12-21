@@ -64,8 +64,6 @@ async def healthcheck():
         "service": "cybercash-backend",
         "database_status": database_status,
     }
-    if _database_startup_error:
-        payload["database_error"] = _database_startup_error
     return payload
 
 def _mask_secret(value: str, prefix: int = 3, suffix: int = 2) -> str:
@@ -403,12 +401,46 @@ async def shutdown_idata_http_client():
 # CORS CONFIG
 # ==========================================
 
+def _cors_origins() -> list[str]:
+    """Return an explicit browser origin allowlist; never enable wildcard CORS."""
+    configured = str(os.getenv("CORS_ORIGINS", "") or "")
+    if configured.strip():
+        candidates = configured.split(",")
+    else:
+        candidates = ["https://cybercash.space", "https://www.cybercash.space"]
+        if str(os.getenv("ENV", "development")).strip().lower() not in {"prod", "production", "live"}:
+            candidates.extend(
+                [
+                    "http://localhost:3000",
+                    "http://localhost:5173",
+                    "http://127.0.0.1:3000",
+                    "http://127.0.0.1:5173",
+                ]
+            )
+
+    # Treat a wildcard entry as configuration error by ignoring it. Returning
+    # an empty allowlist fails closed for browser requests instead of exposing
+    # authenticated responses to arbitrary sites.
+    return list(dict.fromkeys(
+        origin.strip().rstrip("/")
+        for origin in candidates
+        if origin and origin.strip() and origin.strip() != "*"
+    ))
+
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],  # restrict in production
+    allow_origins=_cors_origins(),
     allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    allow_headers=[
+        "Accept",
+        "Authorization",
+        "Content-Type",
+        "Idempotency-Key",
+        "X-Card-Processor-Key",
+        "X-Requested-With",
+    ],
 )
 
 # ==========================================
