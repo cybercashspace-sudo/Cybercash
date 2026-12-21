@@ -1047,6 +1047,7 @@ class AdminDashboardScreen(ActionScreen):
             "release_notes": str(notes.text or "").strip()[:1200],
         }
         self._app_update_publishing = True
+        self._begin_request_activity()
         button.disabled = True
         button.text = "Publishing..."
 
@@ -1067,12 +1068,14 @@ class AdminDashboardScreen(ActionScreen):
         try:
             Thread(target=worker, daemon=True).start()
         except Exception:
+            self._end_request_activity()
             self._app_update_publishing = False
             button.disabled = False
             button.text = "Publish update"
             status.text = "The update could not be published. Please try again."
 
     def _complete_app_update_publish(self, popup, button, status, ok: bool, payload: object) -> None:
+        self._end_request_activity()
         self._app_update_publishing = False
         if self._app_update_popup is not popup:
             return
