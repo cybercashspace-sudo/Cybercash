@@ -148,7 +148,17 @@ def _read_secure_data() -> dict:
                         pass
                     return payload
                 except Exception:
-                    # Never fall back to returning or writing plaintext session data.
+                    # If migration cannot encrypt an old session, discard it
+                    # so legacy plaintext credentials are not left on disk.
+                    if not encrypted_data.startswith(b"CCKS1:"):
+                        try:
+                            os.remove(path)
+                        except OSError:
+                            pass
+                        try:
+                            os.remove(os.path.join(os.path.dirname(path), KEY_FILE))
+                        except OSError:
+                            pass
                     return {}
         else:
             if Fernet is None:
