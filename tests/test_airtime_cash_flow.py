@@ -56,6 +56,7 @@ def test_airtime_cash_shows_backend_generated_number_in_one_popup():
         payout_rate = 0.8
         ids = {"amount_input": SimpleNamespace(text="20")}
         _parse_amount = AirtimeCashScreen._parse_amount
+        _current_quote_details = lambda self: ("0241234567", "MTN", 20.0)
         _is_current_request = lambda self, _request_id: True
         _set_sale_status = lambda self, status: setattr(self, "sale_status_display", str(status).replace("_", " ").title())
         _update_estimate = AirtimeCashScreen._update_estimate
@@ -79,6 +80,73 @@ def test_airtime_cash_shows_backend_generated_number_in_one_popup():
     assert len(popups) == 1
     assert "0551234567" in popups[0][2]
     assert "GHS 16.00" in popups[0][2]
+
+
+def test_airtime_cash_discards_quote_if_form_changes_during_generation():
+    from screens.airtime_cash import AirtimeCashScreen
+
+    feedback = []
+
+    class _Harness:
+        sale_id = ""
+        merchant_number = "Generate a number to begin."
+        payout_rate = 0.8
+        ids = {
+            "phone_input": SimpleNamespace(text="0501234567"),
+            "amount_input": SimpleNamespace(text="20"),
+        }
+        selected_network = "TELECEL"
+        _parse_amount = AirtimeCashScreen._parse_amount
+        _is_current_request = lambda self, _request_id: True
+        _current_quote_details = AirtimeCashScreen._current_quote_details
+        _set_loading = lambda self, value: setattr(self, "loading", value)
+        _set_feedback = lambda self, message, level: feedback.append((message, level))
+
+    screen = _Harness()
+    AirtimeCashScreen._apply_merchant_number_result(
+        screen,
+        1,
+        True,
+        {"sale_id": "sale-12345678", "merchant_number": "0500560074", "status": "pending"},
+        20.0,
+        "0241234567",
+        "MTN",
+    )
+
+    assert screen.sale_id == ""
+    assert screen.merchant_number == "Generate a number to begin."
+    assert screen.loading is False
+    assert feedback[-1][1] == "warning"
+
+
+def test_airtime_cash_clears_quote_when_phone_changes(monkeypatch):
+    from screens import airtime_cash
+
+    class _Harness:
+        ids = {"phone_input": SimpleNamespace(text="0501234567")}
+        selected_network = "TELECEL"
+        _active_quote_details = ("0501234567", "TELECEL", 20.0)
+        sale_id = "sale-12345678"
+        merchant_number = "0500560074"
+        _parse_amount = airtime_cash.AirtimeCashScreen._parse_amount
+        _set_selected_network = airtime_cash.AirtimeCashScreen._set_selected_network
+        _current_quote_details = airtime_cash.AirtimeCashScreen._current_quote_details
+        _invalidate_quote_if_form_changed = airtime_cash.AirtimeCashScreen._invalidate_quote_if_form_changed
+        _set_sale_status = airtime_cash.AirtimeCashScreen._set_sale_status
+
+        def _set_feedback(self, message, level):
+            self.feedback = (message, level)
+
+    monkeypatch.setattr(airtime_cash, "normalize_ghana_number", lambda value: value)
+    monkeypatch.setattr(airtime_cash, "detect_network", lambda _value: "MTN")
+    screen = _Harness()
+    screen.ids["phone_input"].text = "0241234567"
+    airtime_cash.AirtimeCashScreen.on_phone_change(screen, "0241234567")
+
+    assert screen.sale_id == ""
+    assert screen.merchant_number == "Generate a number to begin."
+    assert screen.sale_status_display == "Not submitted"
+    assert "Generate a new merchant number" in screen.feedback[0]
 
 
 def test_airtime_cash_has_a_safe_loading_state_setter():

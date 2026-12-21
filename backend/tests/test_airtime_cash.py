@@ -4,7 +4,7 @@ from backend.core.security import create_access_token
 from backend.models import AirtimeCashReviewOutbox, AirtimeCashSale, User
 
 
-def test_authenticated_user_can_generate_a_persisted_airtime_cash_number(client, db_session):
+def test_authenticated_user_can_generate_a_persisted_airtime_cash_number(client, db_session, monkeypatch):
     user = User(
         email="airtime-cash-user@example.com",
         password_hash="test-hash",
@@ -19,6 +19,14 @@ def test_authenticated_user_can_generate_a_persisted_airtime_cash_number(client,
     }
 
     from unittest.mock import patch
+
+    from backend.routes import airtime as airtime_routes
+
+    monkeypatch.setattr(
+        airtime_routes,
+        "AIRTIME_CASH_MERCHANT_NUMBERS",
+        {"MTN": "0247689184", "TELECEL": "0500560074", "AIRTELTIGO": "0279000000"},
+    )
 
     with patch("backend.services.airtime_cash_review_outbox.schedule_airtime_cash_review_email") as schedule:
         response = client.post(
@@ -126,13 +134,20 @@ def test_airtime_cash_operations_email_retries_from_outbox_once(db_session, monk
     assert kwargs["idempotency_key"] == job.idempotency_key
 
 
-def test_telecel_quote_uses_the_configured_manual_number(client, db_session):
+def test_telecel_quote_uses_the_configured_manual_number(client, db_session, monkeypatch):
     user = User(email="airtime-cash-telecel@example.com", password_hash="test-hash", is_active=True, is_verified=True)
     db_session.add(user)
     db_session.commit()
     headers = {"Authorization": f"Bearer {create_access_token(data={'sub': user.email})}"}
 
     from unittest.mock import patch
+    from backend.routes import airtime as airtime_routes
+
+    monkeypatch.setattr(
+        airtime_routes,
+        "AIRTIME_CASH_MERCHANT_NUMBERS",
+        {"MTN": "0247689184", "TELECEL": "0500560074", "AIRTELTIGO": "0279000000"},
+    )
 
     with patch("backend.services.airtime_cash_review_outbox.schedule_airtime_cash_review_email"):
         response = client.post(

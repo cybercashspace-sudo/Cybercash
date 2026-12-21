@@ -86,6 +86,7 @@ KV = """
                             id: phone_input
                             hint_text: "Phone number, e.g. 0241234567"
                             mode: "rectangle"
+                            disabled: root.loading
                             on_text: root.on_phone_change(self.text)
 
                         MDLabel:
@@ -111,6 +112,7 @@ KV = """
                             MDCard:
                                 radius: [dp(14 * root.layout_scale)]
                                 md_bg_color: GOLD_SOFT if root.is_network_selected("MTN") else SURFACE_SOFT
+                                disabled: root.loading
                                 line_color: [0.56, 0.78, 0.68, 0.45] if root.is_network_selected("MTN") else [0.24, 0.28, 0.32, 0.5]
                                 elevation: 0
                                 padding: [dp(10 * root.layout_scale), 0, dp(10 * root.layout_scale), 0]
@@ -128,6 +130,7 @@ KV = """
                             MDCard:
                                 radius: [dp(14 * root.layout_scale)]
                                 md_bg_color: GOLD_SOFT if root.is_network_selected("TELECEL") else SURFACE_SOFT
+                                disabled: root.loading
                                 line_color: [0.62, 0.52, 0.30, 0.45] if root.is_network_selected("TELECEL") else [0.24, 0.28, 0.32, 0.5]
                                 elevation: 0
                                 padding: [dp(10 * root.layout_scale), 0, dp(10 * root.layout_scale), 0]
@@ -168,6 +171,7 @@ KV = """
                             hint_text: "Amount in GHS"
                             mode: "rectangle"
                             input_filter: "float"
+                            disabled: root.loading
                             on_text: root.on_amount_change(self.text)
 
                         MDCard:
@@ -377,6 +381,29 @@ class AirtimeCashScreen(RequestGuardMixin, ActionScreen):
         self.payout_estimate = f"GHS {payout:,.2f}"
         self.fee_estimate = f"GHS {fee:,.2f}"
 
+    def _current_quote_details(self):
+        phone_field = self.ids.get("phone_input")
+        phone = normalize_ghana_number(phone_field.text if phone_field is not None else "")
+        amount = self._parse_amount()
+        network = str(self.selected_network or detect_network(phone) or "").strip().upper()
+        if (
+            len(phone) != 10
+            or not phone.isdigit()
+            or amount <= 0
+            or network not in {"MTN", "TELECEL"}
+        ):
+            return None
+        return phone, network, round(amount, 2)
+
+    def _invalidate_quote_if_form_changed(self) -> None:
+        active_details = getattr(self, "_active_quote_details", None)
+        if active_details and active_details != self._current_quote_details():
+            self.sale_id = ""
+            self._active_quote_details = None
+            self.merchant_number = "Generate a number to begin."
+            self._set_sale_status(None)
+            self._set_feedback("Your details changed. Generate a new merchant number.", "info")
+
     def _set_sale_status(self, status: str | None) -> None:
         self.sale_status = str(status or "").strip()
         allowed = {
@@ -393,17 +420,20 @@ class AirtimeCashScreen(RequestGuardMixin, ActionScreen):
 
     def on_amount_change(self, value: str) -> None:
         self._update_estimate(value)
+        self._invalidate_quote_if_form_changed()
 
     def on_phone_change(self, value: str) -> None:
         normalized = normalize_ghana_number(value)
         detected = detect_network(normalized)
         if detected == "AIRTELTIGO":
             self._set_selected_network("", "AirtelTigo is temporarily paused. Choose MTN or Telecel.")
+            self._invalidate_quote_if_form_changed()
             return
         if detected and detected != "UNKNOWN":
             self._set_selected_network(detected, f"Detected {detected} from {normalized}.")
         else:
             self._set_selected_network("", "Enter a valid Ghana number to auto-detect the network.")
+        self._invalidate_quote_if_form_changed()
 
     def is_network_selected(self, network: str) -> bool:
         return self.selected_network == network
@@ -413,6 +443,7 @@ class AirtimeCashScreen(RequestGuardMixin, ActionScreen):
             self._set_feedback("AirtelTigo is temporarily paused. Please choose MTN or Telecel.", "warning")
             return
         self._set_selected_network(network)
+        self._invalidate_quote_if_form_changed()
 
     def generate_merchant_number(self) -> None:
         if self.loading:
@@ -542,6 +573,13 @@ class AirtimeCashScreen(RequestGuardMixin, ActionScreen):
             return
         try:
             if ok and isinstance(payload, dict):
+                requested_details = (str(phone), str(network).strip().upper(), round(float(amount), 2))
+                if requested_details != self._current_quote_details():
+                    self._set_feedback(
+                        "Your details changed while the number was being generated. Please generate a new number.",
+                        "warning",
+                    )
+                    return
                 sale_id = str(payload.get("sale_id") or "").strip()
                 merchant_number = str(payload.get("merchant_number") or "").strip()
                 if not sale_id or not merchant_number:
