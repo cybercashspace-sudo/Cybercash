@@ -888,8 +888,9 @@ class DataBundleScreen(ActionScreen):
             "/api/bundles/catalog",
             params=params,
             timeout=(4, 18),
-            callback_args=(generation, network, catalog_key),
-            on_complete=self._on_catalog_request_complete,
+            callback=lambda ok, payload: self._on_catalog_request_complete(
+                ok, payload, generation, network, catalog_key
+            ),
         )
         if not started:
             self._set_feedback("Couldn't start the package lookup. Please try again.", "error")
