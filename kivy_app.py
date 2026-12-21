@@ -55,7 +55,7 @@ from api.client import FAST_TIMEOUT, api_client
 install_kivymd_font_style_compat()
 
 logger = get_logger("cybercash.app")
-LOAN_TERMS_VERSION = "2026-11-v2"
+LOAN_TERMS_VERSION = "2026-12-v3"
 
 
 def _install_snackbar_compat() -> None:
@@ -507,7 +507,7 @@ class CyberCashApp(MDApp):
                 owner,
                 title="Cyber Cash Loan Terms",
                 message=(
-                    "Cyber Cash Technologies Ltd. Loan Terms & Conditions (version 2026-11-v2).\n"
+                    "Cyber Cash Technologies Ltd. Loan Terms & Conditions (version 2026-12-v3).\n"
                     "Please review and accept before continuing.\n\n"
                     "1. Each loan has a one-time 15% service fee, shown in your repayment preview.\n"
                     "2. Repay the full balance by the due date shown on your loan. If it remains unpaid for 24 hours after that date, a one-time 20% late fee may be added to the original principal.\n"
