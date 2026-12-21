@@ -460,6 +460,19 @@ app.add_middleware(
     ],
 )
 
+# Add browser-facing security headers to API, download, and error responses.
+# HSTS is enabled only for the deployed production service.
+@app.middleware("http")
+async def security_response_headers(request, call_next):
+    response = await call_next(request)
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+    response.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+    if str(os.getenv("ENV", "")).strip().lower() in {"prod", "production", "live"}:
+        response.headers.setdefault("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+    return response
+
 # ==========================================
 # ROUTERS
 # ==========================================
