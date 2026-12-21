@@ -10,7 +10,7 @@ from backend.database import get_db
 from backend.models import User, Agent, Wallet, Transaction, Payment, AgentProfile, DataBundleEmailOutbox # Import Payment model
 from backend.schemas.agent import AgentCreate, AgentUpdate, AgentResponse, AgentAirtimeSaleRequest, AgentDataBundleSaleRequest, AgentRegistrationRequest, AgentRegistrationResponse # Corrected import
 from backend.schemas.transaction import TransactionCreate # Corrected import
-from backend.dependencies.auth import get_current_user
+from backend.dependencies.auth import get_current_user, require_admin
 from backend.core.transaction_types import TransactionType
 from backend.core.config import settings # Import settings
 from backend.services.ledger_service import LedgerService, get_ledger_service # Import LedgerService
@@ -381,7 +381,11 @@ async def get_current_user_agent_profile(
         await db.close()
 
 @router.get("/{agent_id}", response_model=AgentResponse)
-async def get_agent(agent_id: int, db: AsyncSession = Depends(get_db)):
+async def get_agent(
+    agent_id: int,
+    db: AsyncSession = Depends(get_db),
+    _admin: User = Depends(require_admin),
+):
     try:
         result = await db.execute(select(Agent).filter(Agent.id == agent_id))
         db_agent = result.scalars().first()
@@ -392,7 +396,10 @@ async def get_agent(agent_id: int, db: AsyncSession = Depends(get_db)):
         await db.close()
 
 @router.get("/", response_model=List[AgentResponse])
-async def get_all_agents(db: AsyncSession = Depends(get_db)):
+async def get_all_agents(
+    db: AsyncSession = Depends(get_db),
+    _admin: User = Depends(require_admin),
+):
     try:
         result = await db.execute(select(Agent))
         return result.scalars().all()
