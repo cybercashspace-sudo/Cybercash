@@ -5,8 +5,7 @@ from kivy.clock import Clock
 from kivy.lang import Builder
 from kivy.properties import BooleanProperty, StringProperty
 from kivymd.app import MDApp
-from kivymd.uix.screen import MDScreen
-from core.pull_refresh import PullToRefreshMixin
+from core.responsive_screen import ResponsiveScreen
 from core.popup_manager import show_backend_result_popup
 from core.navigation import navigate
 from core.bottom_nav import BottomNavBar  # noqa: F401 - registers the shared KV widget
@@ -18,7 +17,7 @@ from features.agent.agent_controller import AgentController
 Builder.load_file(str(Path(__file__).with_name("agent_dashboard.kv")))
 
 
-class AgentDashboard(PullToRefreshMixin, MDScreen):
+class AgentDashboard(ResponsiveScreen):
     loading = BooleanProperty(False)
     notification_count_text = StringProperty("0")
     notification_badge_visible = BooleanProperty(False)
