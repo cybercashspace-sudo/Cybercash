@@ -909,6 +909,7 @@ class AgentScreen(ResponsiveScreen):
             return
 
         self.status_text = "Submitting agent action..."
+        self._begin_request_activity()
 
         def _worker():
             try:
@@ -937,6 +938,7 @@ class AgentScreen(ResponsiveScreen):
                     message = sanitize_backend_message(exc, fallback="Request failed. Please try again.")
 
             def _finish(_dt):
+                self._end_request_activity()
                 self._handle_action_result(ok, message, action_tag=action_tag)
                 if callable(on_complete):
                     try:
@@ -946,7 +948,17 @@ class AgentScreen(ResponsiveScreen):
 
             Clock.schedule_once(_finish)
 
-        threading.Thread(target=_worker, daemon=True).start()
+        try:
+            threading.Thread(target=_worker, daemon=True).start()
+        except Exception:
+            self._end_request_activity()
+            message = "This request could not start. Please try again."
+            self._handle_action_result(False, message, action_tag=action_tag)
+            if callable(on_complete):
+                try:
+                    on_complete(False, message)
+                except Exception:
+                    pass
 
     def _handle_action_result(self, ok: bool, message: str, *, action_tag: str | None = None) -> None:
         if action_tag == "afa":
@@ -1515,11 +1527,17 @@ class AgentScreen(ResponsiveScreen):
         self._agent_load_generation += 1
         generation = self._agent_load_generation
         self.status_text = "Loading agent activity..."
-        threading.Thread(
-            target=self._load_transactions_worker,
-            args=(token, generation),
-            daemon=True,
-        ).start()
+        self._begin_request_activity()
+        try:
+            threading.Thread(
+                target=self._load_transactions_worker,
+                args=(token, generation),
+                daemon=True,
+            ).start()
+        except Exception:
+            self._end_request_activity()
+            self.status_text = "Agent activity could not load. Please try again."
+            self._render_transactions([])
 
     def _load_transactions_worker(self, token: str, generation: int):
         headers = {"Authorization": f"Bearer {token}"}
@@ -1611,6 +1629,7 @@ class AgentScreen(ResponsiveScreen):
         token: str = "",
         generation: int = 0,
     ):
+        self._end_request_activity()
         app = MDApp.get_running_app()
         if generation != self._agent_load_generation or app is None:
             return
