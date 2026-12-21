@@ -405,6 +405,44 @@ async def get_p2p_fee_status(
         await db.close()
 
 
+@router.get("/transfer/recipient-preview")
+async def get_transfer_recipient_preview(
+    recipient_wallet_id: str = Query(..., min_length=10, max_length=20),
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Return only the registered recipient identity needed for P2P confirmation."""
+    try:
+        normalized_number = normalize_ghana_number(recipient_wallet_id or "").strip()
+        if not normalized_number or len(normalized_number) != 10:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Enter a valid registered Ghana MoMo number.")
+
+        result = await db.execute(
+            select(User).filter(
+                (User.momo_number == normalized_number) | (User.phone_number == normalized_number)
+            )
+        )
+        recipient_user = result.scalars().first()
+        if not recipient_user or recipient_user.id == current_user.id:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Recipient not found. Check the registered number.")
+
+        wallet_result = await db.execute(select(Wallet).filter(Wallet.user_id == recipient_user.id))
+        recipient_wallet = wallet_result.scalars().first()
+        if not recipient_wallet or bool(getattr(recipient_wallet, "is_frozen", False)):
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Recipient is not available for transfers.")
+
+        registered_number = str(
+            getattr(recipient_user, "momo_number", "") or getattr(recipient_user, "phone_number", "") or normalized_number
+        ).strip()
+        registered_name = " ".join(str(getattr(recipient_user, "full_name", "") or "").split())
+        return {
+            "recipient_name": registered_name or "Registered CYBER CASH user",
+            "recipient_number": registered_number,
+            "recipient_registered": True,
+        }
+    finally:
+        await db.close()
+
 @router.post("/transfer", response_model=TransferFundsResponse)
 async def transfer_funds(
     request: TransferFundsRequest,
