@@ -28,7 +28,10 @@ class CommissionScreen(ResponsiveScreen):
         if self.loading:
             return
         self.loading = True
-        Thread(target=self._load_worker, daemon=True).start()
+        try:
+            Thread(target=self._load_worker, daemon=True).start()
+        except Exception:
+            self._finish_load_error("Unable to start the commission refresh. Please try again.")
 
     def _load_worker(self):
         try:
