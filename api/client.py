@@ -200,11 +200,11 @@ class APIClient:
 
     def _ordered_base_urls(self) -> list[str]:
         urls = []
-        active = str(self.base_url or "").rstrip("/")
+        active = _normalize_api_url(self.base_url)
         if active:
             urls.append(active)
         for base_url in self.base_urls:
-            normalized = str(base_url or "").rstrip("/")
+            normalized = _normalize_api_url(base_url)
             if normalized and normalized not in urls:
                 urls.append(normalized)
         return urls
@@ -254,14 +254,15 @@ class APIClient:
                     params=params,
                     headers=request_headers,
                     timeout=_coerce_timeout(timeout),
+                    allow_redirects=False,
                 )
                 data = self._safe_json(response)
                 result = {
-                    "ok": response.status_code < 400,
+                    "ok": 200 <= response.status_code < 300,
                     "status_code": response.status_code,
                     "data": data,
                 }
-                if response.status_code < 400:
+                if 200 <= response.status_code < 300:
                     self.base_url = base_url
                     return result
                 last_result = result
@@ -331,13 +332,14 @@ class APIClient:
                     files=files,
                     headers=request_headers,
                     timeout=_coerce_timeout(timeout),
+                    allow_redirects=False,
                 )
                 result = {
-                    "ok": response.status_code < 400,
+                    "ok": 200 <= response.status_code < 300,
                     "status_code": response.status_code,
                     "data": self._safe_json(response),
                 }
-                if response.status_code < 400:
+                if 200 <= response.status_code < 300:
                     self.base_url = base_url
                     return result
                 last_result = result
