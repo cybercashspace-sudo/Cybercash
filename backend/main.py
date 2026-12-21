@@ -292,9 +292,26 @@ def _log_database_startup_result(task: asyncio.Task) -> None:
         logger.exception("Database initialization failed")
 
 
+def _validate_production_auth_secret() -> None:
+    """Fail closed when production is configured with a guessable JWT signing key."""
+    environment = str(os.getenv("ENV", "development") or "development").strip().lower()
+    if environment not in {"prod", "production", "live"}:
+        return
+
+    secret = str(os.getenv("SECRET_KEY", "") or "").strip()
+    weak_values = {"secret", "changeme", "change-me", "password", "your-secret-key"}
+    if len(secret.encode("utf-8")) < 32 or secret.lower() in weak_values or "change-me" in secret.lower():
+        raise RuntimeError(
+            "Production requires a SECRET_KEY with at least 32 characters. "
+            "Generate a unique random value and store it only in the server environment."
+        )
+
+
 @app.on_event("startup")
 async def startup_db_events():
     global _database_startup_task, _database_startup_error
+
+    _validate_production_auth_secret()
 
     from backend.services.otp_service import get_otp_service
     otp_provider = get_otp_service().provider
