@@ -127,6 +127,10 @@ def _read_secure_data() -> dict:
         if _is_android():
             if encrypted_data.startswith(b"CCKS1:"):
                 plaintext = _android_decrypt(encrypted_data)
+                try:
+                    os.remove(os.path.join(os.path.dirname(path), KEY_FILE))
+                except OSError:
+                    pass
             else:
                 # Migrate the previous app's local JSON session once into
                 # Android Keystore encryption, then remove its adjacent key.
