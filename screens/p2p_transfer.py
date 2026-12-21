@@ -272,11 +272,15 @@ class P2PTransferScreen(ActionScreen):
         if self._fee_loading:
             return
         self._fee_loading = True
-        threading.Thread(
-            target=self._load_fee_status_worker,
-            args=(bool(notify),),
-            daemon=True,
-        ).start()
+        try:
+            threading.Thread(
+                target=self._load_fee_status_worker,
+                args=(bool(notify),),
+                daemon=True,
+            ).start()
+        except Exception:
+            self._fee_loading = False
+            self._apply_fee_status(False, {"detail": "Fee status could not be loaded. Please try again."}, notify)
 
     def _load_fee_status_worker(self, notify: bool) -> None:
         try:
@@ -333,11 +337,14 @@ class P2PTransferScreen(ActionScreen):
         if self._wallet_loading:
             return
         self._wallet_loading = True
-        threading.Thread(
-            target=self._load_wallet_worker,
-            args=(bool(notify),),
-            daemon=True,
-        ).start()
+        try:
+            threading.Thread(
+                target=self._load_wallet_worker,
+                args=(bool(notify),),
+                daemon=True,
+            ).start()
+        except Exception:
+            self._apply_wallet_result(False, {"detail": "Wallet balance could not be loaded. Please try again."}, notify)
 
     def _load_wallet_worker(self, notify: bool) -> None:
         try:
@@ -427,11 +434,15 @@ class P2PTransferScreen(ActionScreen):
             self._pending_transfer = (recipient, amount, generation)
             return
 
-        threading.Thread(
-            target=self._prepare_transfer_worker,
-            args=(recipient, amount, generation),
-            daemon=True,
-        ).start()
+        try:
+            threading.Thread(
+                target=self._prepare_transfer_worker,
+                args=(recipient, amount, generation),
+                daemon=True,
+            ).start()
+        except Exception:
+            self._release_transfer()
+            self._show_popup("Transfer unavailable", "Recipient details could not be prepared. Please try again. No funds have been sent.")
 
     def _prepare_transfer_worker(self, recipient: str, amount: float, generation: int) -> None:
         try:
@@ -550,11 +561,15 @@ class P2PTransferScreen(ActionScreen):
         self.transfer_busy = True
         self.transfer_button_text = "Sending..."
         self._set_feedback("Sending securely?", "info")
-        threading.Thread(
-            target=self._transfer_worker,
-            args=(recipient, amount, estimated_fee, estimated_total, generation),
-            daemon=True,
-        ).start()
+        try:
+            threading.Thread(
+                target=self._transfer_worker,
+                args=(recipient, amount, estimated_fee, estimated_total, generation),
+                daemon=True,
+            ).start()
+        except Exception:
+            self._release_transfer()
+            self._show_popup("Transfer unavailable", "The transfer could not start. No funds have been sent. Please try again.")
 
     def _transfer_worker(self, recipient: str, amount: float, estimated_fee: float, estimated_total: float, generation: int) -> None:
         try:
@@ -588,8 +603,6 @@ class P2PTransferScreen(ActionScreen):
                 self.update_transfer_preview("")
                 self._transfer_idempotency_key = ""
                 self._transfer_idempotency_fingerprint = None
-                self.load_wallet()
-                self.load_fee_status()
             return
         if ok and isinstance(payload, dict):
             charged_fee = self._number(payload.get("transfer_fee"), estimated_fee)
@@ -604,14 +617,17 @@ class P2PTransferScreen(ActionScreen):
             if reference:
                 message = f"{message}\nRef: {reference}"
             self._set_feedback("", "success")
-            self._show_popup("Transfer successful", message)
             self.ids.recipient_input.text = ""
             self.ids.amount_input.text = ""
             self.update_transfer_preview("")
             self._transfer_idempotency_key = ""
             self._transfer_idempotency_fingerprint = None
-            self.load_wallet()
-            self.load_fee_status()
+
+            def _refresh_after_success(*_args):
+                self.load_wallet()
+                self.load_fee_status()
+
+            self._show_popup("Transfer successful", message, on_close=_refresh_after_success)
             return
 
         detail = self._extract_detail(payload)
