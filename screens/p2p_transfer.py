@@ -155,7 +155,7 @@ KV = """
                             size_hint_y: None
                             height: dp(52 * root.layout_scale)
                             on_release: root.send_funds()
-                            disabled: root.transfer_busy
+                            disabled: root.review_busy
 
                 MDGridLayout:
                     cols: 1 if root.compact_mode else 2
@@ -207,6 +207,7 @@ class P2PTransferScreen(ActionScreen):
     transfer_preview = StringProperty("Min GHS 1.00. GHS 100/day free; 0.5% above.")
     fee_status_text = StringProperty("Loading daily fee allowance...")
     transfer_busy = BooleanProperty(False)
+    review_busy = BooleanProperty(False)
     transfer_button_text = StringProperty("Review and send")
 
     def __init__(self, **kwargs):
@@ -230,7 +231,7 @@ class P2PTransferScreen(ActionScreen):
         self.update_transfer_preview(amount_field.text if amount_field is not None else "")
 
     def on_leave(self, *_args):
-        if self.transfer_busy and not self._transfer_submitting:
+        if self.review_busy and not self._transfer_submitting:
             self._transfer_generation += 1
             self._pending_transfer = None
             self._release_transfer()
@@ -304,7 +305,7 @@ class P2PTransferScreen(ActionScreen):
             if pending is not None:
                 recipient, amount, generation = pending
                 if generation == self._transfer_generation and self._is_screen_active():
-                    self._show_transfer_confirmation(recipient, amount, self._p2p_free_remaining, generation)
+                    self._prepare_recipient_preview(recipient, amount, self._p2p_free_remaining, generation)
             elif notify:
                 self._set_feedback("Fee allowance updated.", "success")
             return
@@ -393,7 +394,7 @@ class P2PTransferScreen(ActionScreen):
         return "Transfer could not be completed. Check the details and try again."
 
     def send_funds(self):
-        if self.transfer_busy:
+        if self.review_busy:
             return
         if not self.wallet_is_live:
             self._show_popup("Balance unavailable", "Refresh your live balance before sending. No funds have been sent.")
@@ -413,14 +414,14 @@ class P2PTransferScreen(ActionScreen):
             self._transfer_idempotency_key = uuid.uuid4().hex
             self._transfer_idempotency_fingerprint = fingerprint
 
-        self.transfer_busy = True
-        self.transfer_button_text = "Checking fees..."
+        self.review_busy = True
+        self.transfer_button_text = "Checking recipient..."
         self._set_feedback("Checking today's fee allowance...", "info")
         self._transfer_generation += 1
         generation = self._transfer_generation
 
         if self._fee_loaded_at and time.monotonic() - self._fee_loaded_at <= 15:
-            self._show_transfer_confirmation(recipient, amount, self._p2p_free_remaining, generation)
+            self._prepare_recipient_preview(recipient, amount, self._p2p_free_remaining, generation)
             return
         if self._fee_loading:
             self._pending_transfer = (recipient, amount, generation)
@@ -467,14 +468,65 @@ class P2PTransferScreen(ActionScreen):
         self._p2p_free_remaining = min(free_limit, free_remaining)
         self._fee_loaded_at = time.monotonic()
         self.fee_status_text = f"Free today: GHS {self._p2p_free_remaining:,.2f}"
-        self._show_transfer_confirmation(recipient, amount, self._p2p_free_remaining, generation)
+        self._prepare_recipient_preview(recipient, amount, self._p2p_free_remaining, generation)
 
-    def _show_transfer_confirmation(self, recipient: str, amount: float, free_remaining: float, generation: int) -> None:
+    def _prepare_recipient_preview(self, recipient: str, amount: float, free_remaining: float, generation: int) -> None:
+        self.transfer_button_text = "Checking recipient..."
+
+        def worker():
+            try:
+                ok, payload = self._request(
+                    "GET",
+                    "/wallet/transfer/recipient-preview",
+                    params={"recipient_wallet_id": recipient},
+                    timeout=(1.5, 6),
+                )
+            except Exception:
+                ok, payload = False, {"detail": "Recipient details are unavailable. Check your connection and try again."}
+            Clock.schedule_once(
+                lambda _dt: self._apply_recipient_preview(ok, payload, recipient, amount, free_remaining, generation)
+            )
+
+        try:
+            threading.Thread(target=worker, daemon=True).start()
+        except Exception:
+            self._release_transfer()
+            self._show_popup("Recipient details unavailable", "Please try again. No funds have been sent.")
+
+    def _apply_recipient_preview(self, ok: bool, payload: object, recipient: str, amount: float, free_remaining: float, generation: int) -> None:
+        if generation != self._transfer_generation:
+            return
+        if not self._is_screen_active():
+            self._release_transfer()
+            return
+        if not ok or not isinstance(payload, dict):
+            self._release_transfer()
+            detail = self._extract_detail(payload)
+            if isinstance(payload, dict) and payload.get("_auth_required"):
+                self._show_auth_required(detail or "Please sign in again to continue.")
+                return
+            message = self._friendly_transfer_error(detail) if detail else "We couldn't verify this registered recipient. Check the number and try again."
+            self._show_popup("Recipient not verified", f"{message}\nNo funds have been sent.")
+            return
+
+        registered_number = normalize_ghana_number(str(payload.get("recipient_number") or recipient).strip())
+        if not registered_number:
+            registered_number = recipient
+        registered_name = " ".join(str(payload.get("recipient_name") or "Registered CYBER CASH user").split())[:72]
+        self._show_transfer_confirmation(
+            recipient, amount, free_remaining, generation,
+            recipient_name=registered_name,
+            recipient_number=registered_number,
+        )
+
+    def _show_transfer_confirmation(self, recipient: str, amount: float, free_remaining: float, generation: int, *, recipient_name: str, recipient_number: str) -> None:
         feeable_amount = max(0.0, round(amount - free_remaining, 2))
         estimated_fee = round(feeable_amount * P2P_TRANSFER_FEE_RATE, 2)
         estimated_total = round(amount + estimated_fee, 2)
         message = (
-            f"To: {recipient}\n"
+            f"Receiver: {recipient_name}\n"
+            f"MoMo number: {recipient_number}\n"
+            "Registered CYBER CASH wallet\n\n"
             f"Amount: GHS {amount:,.2f}\n"
             f"Fee: GHS {estimated_fee:,.2f}\n"
             f"Total debit: GHS {estimated_total:,.2f}"
@@ -483,7 +535,7 @@ class P2PTransferScreen(ActionScreen):
         self._set_feedback("Review the amount, fee, and total.", "info")
         show_confirm_dialog(
             self,
-            title="Confirm send",
+            title="Review and send",
             message=message,
             on_confirm=lambda: self._start_transfer(recipient, amount, estimated_fee, estimated_total, generation),
             on_cancel=self._release_transfer,
@@ -495,6 +547,7 @@ class P2PTransferScreen(ActionScreen):
         if generation != self._transfer_generation or self._transfer_submitting:
             return
         self._transfer_submitting = True
+        self.transfer_busy = True
         self.transfer_button_text = "Sending..."
         self._set_feedback("Sending securely?", "info")
         threading.Thread(
@@ -575,6 +628,7 @@ class P2PTransferScreen(ActionScreen):
         return manager is None or current is None or current is self
 
     def _release_transfer(self, *_args) -> None:
+        self.review_busy = False
         self.transfer_busy = False
         self.transfer_button_text = "Review and send"
         self._transfer_submitting = False
