@@ -57,13 +57,18 @@ def _normalize_api_url(value: str | None) -> str:
     if not host or parts.username or parts.password or parts.query or parts.fragment:
         return ""
 
-    local_desktop_development = (
-        host in {"localhost", "127.0.0.1", "::1"}
-        and not _is_mobile_platform()
+    desktop_development = (
+        not _is_mobile_platform()
         and resolve_environment() == Environment.DEVELOPMENT
     )
-    if local_desktop_development:
+    local_desktop_development = host in {"localhost", "127.0.0.1", "::1"}
+    # Reserved .test domains support isolated desktop/unit-test endpoints only.
+    # They are never accepted by packaged mobile builds or production config.
+    isolated_test_endpoint = host.endswith(".test")
+    if desktop_development and (local_desktop_development or isolated_test_endpoint):
         if parts.scheme.lower() not in {"http", "https"}:
+            return ""
+        if port not in {None, 80, 443, 8000, 8080}:
             return ""
         return cleaned
 
