@@ -149,13 +149,29 @@ class LoginScreen(ResponsiveScreen):
         raw = str(text or "").strip()
         normalized = normalize_ghana_number(raw)
         field = self.ids.get("momo_input")
-        if field is None or not normalized or normalized == raw:
+        if field is not None and normalized and normalized != raw:
+            try:
+                self._syncing_momo_input = True
+                field.text = normalized
+            finally:
+                self._syncing_momo_input = False
+
+        # Remember the phone as the user enters it, not only after a
+        # successful sign-in. This keeps the number available after a failed
+        # attempt or app restart while never persisting the PIN field.
+        self._persist_remembered_phone(raw)
+
+    def _persist_remembered_phone(self, momo_number: str) -> None:
+        if not self.remember_me:
             return
         try:
-            self._syncing_momo_input = True
-            field.text = normalized
-        finally:
-            self._syncing_momo_input = False
+            remembered = session.get_remember_me() or {}
+            session.set_remember_me(
+                str(momo_number or "").strip(),
+                first_name=str(remembered.get("first_name") or "").strip(),
+            )
+        except Exception:
+            pass
 
     def submit(self):
         self.login()
