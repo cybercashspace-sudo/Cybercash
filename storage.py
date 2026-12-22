@@ -287,6 +287,7 @@ def save_remember_me(momo: str, first_name: str = ""):
             "momo": str(momo or "").strip(),
             "first_name": str(first_name or "").strip(),
         }
+        data["remember_me_enabled"] = True
         # Remove credentials left by older versions.
         data.pop("pin", None)
         data["remember_me"].pop("biometric_enabled", None)
@@ -327,6 +328,31 @@ def clear_remember_me():
         data.pop("momo", None)
         data.pop("first_name", None)
         data.pop("pin", None)
+        data["remember_me_enabled"] = False
+        _write_secure_data(data)
+    except Exception:
+        pass
+
+
+def get_remember_me_enabled() -> bool:
+    try:
+        data = _read_secure_data()
+        # Existing installs had no preference flag. Preserve their current
+        # checked-by-default behavior until the user changes the setting.
+        return bool(data.get("remember_me_enabled", True))
+    except Exception:
+        return True
+
+
+def save_remember_me_enabled(enabled: bool) -> None:
+    try:
+        data = _read_secure_data()
+        data["remember_me_enabled"] = bool(enabled)
+        if not enabled:
+            data.pop("remember_me", None)
+            data.pop("momo", None)
+            data.pop("first_name", None)
+            data.pop("pin", None)
         _write_secure_data(data)
     except Exception:
         pass

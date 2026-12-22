@@ -16,12 +16,14 @@ from storage import (
     clear_token,
     get_privacy_mode,
     get_remember_me,
+    get_remember_me_enabled,
     get_refresh_token,
     get_session_expiry,
     get_user,
     get_token,
     save_privacy_mode,
     save_remember_me,
+    save_remember_me_enabled,
     save_refresh_token,
     save_session_expiry,
     save_user,
@@ -75,6 +77,12 @@ class SecureStorage:
 
     def clear_remember_me(self) -> None:
         clear_remember_me()
+
+    def get_remember_me_enabled(self) -> bool:
+        return bool(get_remember_me_enabled())
+
+    def save_remember_me_enabled(self, enabled: bool) -> None:
+        save_remember_me_enabled(bool(enabled))
 
     def save_privacy_mode(self, enabled: bool) -> None:
         save_privacy_mode(bool(enabled))

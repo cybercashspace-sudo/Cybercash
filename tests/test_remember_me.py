@@ -1,0 +1,43 @@
+from screens import login
+import storage
+
+
+def test_remember_me_opt_out_persists_and_removes_saved_number(monkeypatch):
+    data = {}
+
+    monkeypatch.setattr(storage, "_read_secure_data", lambda: dict(data))
+    def _write(updated):
+        data.clear()
+        data.update(updated)
+
+    monkeypatch.setattr(storage, "_write_secure_data", _write)
+
+    storage.save_remember_me("0241234567", first_name="Ama")
+    assert storage.get_remember_me_enabled() is True
+    assert storage.get_remember_me()["momo"] == "0241234567"
+
+    storage.save_remember_me_enabled(False)
+    assert storage.get_remember_me_enabled() is False
+    assert storage.get_remember_me()["momo"] == ""
+
+    storage.save_remember_me_enabled(True)
+    assert storage.get_remember_me_enabled() is True
+
+
+def test_login_restore_obeys_persisted_remember_me_choice(monkeypatch):
+    class _Field:
+        text = "0241234567"
+
+    class _Harness:
+        remember_me = True
+        ids = {"momo_input": _Field()}
+        _set_text = login.LoginScreen._set_text
+
+    monkeypatch.setattr(login.session, "get_remember_me_enabled", lambda: False)
+    monkeypatch.setattr(login.session, "get_remember_me", lambda: {"momo": "0241234567"})
+    screen = _Harness()
+
+    login.LoginScreen._restore_remembered_identity(screen)
+
+    assert screen.remember_me is False
+    assert screen.ids["momo_input"].text == ""

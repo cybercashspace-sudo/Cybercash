@@ -498,6 +498,10 @@ class AirtimeCashScreen(RequestGuardMixin, ActionScreen):
         if not self.sale_id:
             self._set_feedback("Generate a merchant number first.", "warning")
             return
+        if getattr(self, "_active_quote_details", None) != self._current_quote_details():
+            self._invalidate_quote_if_form_changed()
+            self._set_feedback("Your details changed. Generate a new merchant number before confirming.", "warning")
+            return
 
         self._start_request(
             "Submitting transfer confirmation...",

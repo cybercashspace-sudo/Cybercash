@@ -149,6 +149,36 @@ def test_airtime_cash_clears_quote_when_phone_changes(monkeypatch):
     assert "Generate a new merchant number" in screen.feedback[0]
 
 
+def test_airtime_cash_refuses_confirmation_for_a_stale_quote():
+    from screens.airtime_cash import AirtimeCashScreen
+
+    feedback = []
+
+    class _Harness:
+        loading = False
+        sale_id = "sale-12345678"
+        merchant_number = "0500560074"
+        _active_quote_details = ("0501234567", "TELECEL", 20.0)
+        ids = {
+            "phone_input": SimpleNamespace(text="0501234567"),
+            "amount_input": SimpleNamespace(text="25"),
+        }
+        selected_network = "TELECEL"
+        _parse_amount = AirtimeCashScreen._parse_amount
+        _current_quote_details = AirtimeCashScreen._current_quote_details
+        _invalidate_quote_if_form_changed = AirtimeCashScreen._invalidate_quote_if_form_changed
+        _set_sale_status = AirtimeCashScreen._set_sale_status
+        _set_feedback = lambda self, message, level: feedback.append((message, level))
+        _start_request = lambda self, *_args: (_ for _ in ()).throw(AssertionError("stale quote submitted"))
+
+    screen = _Harness()
+    AirtimeCashScreen.confirm_transfer(screen)
+
+    assert screen.sale_id == ""
+    assert screen.merchant_number == "Generate a number to begin."
+    assert feedback[-1][1] == "warning"
+
+
 def test_airtime_cash_has_a_safe_loading_state_setter():
     from screens.airtime_cash import AirtimeCashScreen
 

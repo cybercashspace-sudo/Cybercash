@@ -92,9 +92,15 @@ class LoginScreen(ResponsiveScreen):
 
     def _restore_remembered_identity(self) -> None:
         try:
+            self.remember_me = session.get_remember_me_enabled()
             remembered = session.get_remember_me() or {}
         except Exception:
+            self.remember_me = True
             remembered = {}
+
+        if not self.remember_me:
+            self._set_text("", "momo_input")
+            return
 
         momo_number = str(remembered.get("momo") or "").strip()
         if not momo_number:
@@ -164,11 +170,10 @@ class LoginScreen(ResponsiveScreen):
                 active = bool(getattr(value, "active"))
                 break
         self.remember_me = bool(active)
-        if not self.remember_me:
-            try:
-                session.clear_remember_me()
-            except Exception:
-                pass
+        try:
+            session.set_remember_me_enabled(self.remember_me)
+        except Exception:
+            pass
         self._sync_auth_controls()
 
     def login(self):

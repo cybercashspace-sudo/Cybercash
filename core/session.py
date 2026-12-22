@@ -17,6 +17,7 @@ class SessionSnapshot:
     refresh_token: str = ""
     expires_at: float | None = None
     remember_me: dict | None = None
+    remember_me_enabled: bool = True
     privacy_mode: bool = True
     user: dict | None = None
 
@@ -39,6 +40,7 @@ class SessionManager:
         self.expires_at: float | None = None
         self.user: dict | None = None
         self.remember_me: dict | None = None
+        self.remember_me_enabled = True
         self.privacy_mode: bool = True
 
     @staticmethod
@@ -53,12 +55,14 @@ class SessionManager:
         self.expires_at = _storage.get_session_expiry()
         self.user = self._normalize_user(_storage.get_user())
         self.remember_me = _storage.get_remember_me()
+        self.remember_me_enabled = bool(_storage.get_remember_me_enabled())
         self.privacy_mode = bool(_storage.get_privacy_mode())
         return SessionSnapshot(
             access_token=self.token,
             refresh_token=self.refresh_token,
             expires_at=self.expires_at,
             remember_me=self.remember_me,
+            remember_me_enabled=self.remember_me_enabled,
             privacy_mode=self.privacy_mode,
             user=self.user,
         )
@@ -152,6 +156,7 @@ class SessionManager:
         _storage.clear()
 
     def set_remember_me(self, momo: str, first_name: str = "") -> None:
+        self.remember_me_enabled = True
         self.remember_me = {
             "momo": str(momo or "").strip(),
             "first_name": str(first_name or "").strip(),
@@ -159,8 +164,19 @@ class SessionManager:
         _storage.save_remember_me(momo, first_name=first_name)
 
     def clear_remember_me(self) -> None:
+        self.remember_me_enabled = False
         self.remember_me = None
         _storage.clear_remember_me()
+
+    def get_remember_me_enabled(self) -> bool:
+        self.remember_me_enabled = bool(_storage.get_remember_me_enabled())
+        return bool(self.remember_me_enabled)
+
+    def set_remember_me_enabled(self, enabled: bool) -> None:
+        self.remember_me_enabled = bool(enabled)
+        _storage.save_remember_me_enabled(self.remember_me_enabled)
+        if not self.remember_me_enabled:
+            self.remember_me = None
 
     def set_privacy_mode(self, enabled: bool) -> None:
         self.privacy_mode = bool(enabled)
