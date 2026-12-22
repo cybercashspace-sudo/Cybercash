@@ -50,13 +50,17 @@ def test_remember_me_persists_phone_as_entered_without_pin(monkeypatch):
         "set_remember_me",
         lambda momo, first_name="": saved.append((momo, first_name)),
     )
+    monkeypatch.setattr(login.Clock, "schedule_once", lambda callback, _delay: callback(0))
 
     class _Harness:
         remember_me = True
         _syncing_momo_input = False
+        _remember_save_event = None
+        _remember_pending_phone = ""
         ids = {}
         on_momo_input = login.LoginScreen.on_momo_input
         _persist_remembered_phone = login.LoginScreen._persist_remembered_phone
+        _save_remembered_phone = login.LoginScreen._save_remembered_phone
 
     screen = _Harness()
     login.LoginScreen.on_momo_input(screen, "0241234567")
