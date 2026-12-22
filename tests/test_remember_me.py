@@ -86,3 +86,41 @@ def test_login_restore_obeys_persisted_remember_me_choice(monkeypatch):
     assert screen.remember_me is False
     assert screen.ids["momo_input"].text == ""
 
+
+
+def test_login_persists_number_before_async_request_without_persisting_pin(monkeypatch):
+    saved = []
+    started = []
+
+    class _Worker:
+        def __init__(self, *, target, args, daemon):
+            self.target = target
+            self.args = args
+            self.daemon = daemon
+
+        def start(self):
+            started.append(self.args)
+
+    class _Harness:
+        remember_me = True
+        _login_inflight = False
+        _login_generation = 7
+
+        def _get_text(self, name):
+            return {"momo_input": "0241234567", "pin_input": "1234"}[name]
+
+        def _save_remember_me(self, momo, result):
+            saved.append((momo, result))
+
+        def _set_loading(self, value):
+            pass
+
+        def _login_worker(self, *_args):
+            raise AssertionError("the fake worker must not run synchronously")
+
+    monkeypatch.setattr(login, "Thread", _Worker)
+
+    login.LoginScreen.login(_Harness())
+
+    assert saved == [("0241234567", {})]
+    assert started == [("0241234567", "1234", 7)]

@@ -229,6 +229,13 @@ class LoginScreen(ResponsiveScreen):
             self.show_message("Please enter your PIN.")
             return
 
+        # Persist the account identifier before starting the asynchronous
+        # request. If Android force-closes the app or the network request times
+        # out, the next launch can still restore the number. The PIN is never
+        # passed to the remember-me storage path.
+        if bool(getattr(self, "remember_me", True)):
+            self._save_remember_me(momo_number, {})
+
         self._set_loading(True)
         self._login_inflight = True
         generation = self._login_generation

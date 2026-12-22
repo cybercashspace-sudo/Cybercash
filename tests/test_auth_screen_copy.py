@@ -118,6 +118,9 @@ def test_login_momo_input_normalizes_without_network_lookup(monkeypatch):
         ids = {"momo_input": _Field()}
         on_momo_input = login.LoginScreen.on_momo_input
 
+        def _persist_remembered_phone(self, _number):
+            return None
+
     monkeypatch.setattr(login, "normalize_ghana_number", lambda _value: "0241234567")
     screen = _Harness()
     screen.on_momo_input(screen.ids["momo_input"].text)
@@ -145,6 +148,9 @@ def test_login_recovers_if_worker_thread_cannot_start(monkeypatch):
 
         def _set_loading(self, value):
             self.loading = value
+
+        def _save_remember_me(self, *_args):
+            return None
 
         def _login_worker(self, *_args):
             raise AssertionError("worker must not run when thread creation fails")
