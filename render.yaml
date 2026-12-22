@@ -12,9 +12,7 @@ services:
       - key: PYTHON_VERSION
         value: 3.11.11
       - key: DATABASE_URL
-        value: sqlite+aiosqlite:///./cybercash.db
-      - key: SYNC_DATABASE_URL
-        value: sqlite:///./cybercash.db
+        sync: false
       - key: SECRET_KEY
         generateValue: true
       - key: KYC_ENCRYPTION_KEY

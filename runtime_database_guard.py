@@ -22,7 +22,7 @@ _ENV_FILE = Path(__file__).resolve().parent / ".env"
 
 
 def install() -> None:
-    """Normalize local database environment variables before app config loads."""
+    """Use DATABASE_URL as the sole source for all database connections."""
 
     if os.getenv("CYBERCASH_DATABASE_GUARD", "1").strip().lower() in _FALSE_VALUES:
         return
@@ -31,20 +31,18 @@ def install() -> None:
     database_url = os.environ.get("DATABASE_URL") or env_values.get("DATABASE_URL")
 
     if _is_old_or_duplicate_database_url(database_url):
+        if os.getenv("ENV", "").strip().lower() == "production":
+            raise RuntimeError(
+                "Production requires one PostgreSQL DATABASE_URL; refusing a local or SQLite fallback."
+            )
         database_url = DEFAULT_DATABASE_URL
     else:
         database_url = _ensure_async_postgres_driver(database_url)
 
-    sync_database_url = (
-        os.environ.get("SYNC_DATABASE_URL") or env_values.get("SYNC_DATABASE_URL")
-    )
-    derived_sync_url = _derive_sync_url(database_url)
-
-    if (
-        _is_old_or_duplicate_database_url(sync_database_url)
-        or not _same_database_target(database_url, sync_database_url)
-    ):
-        sync_database_url = derived_sync_url
+    # Keep SQLAlchemy's sync adapter on the exact same host, database,
+    # credentials, and TLS options as the async runtime. A second independently
+    # configured URL can silently split money and account records.
+    sync_database_url = _derive_sync_url(database_url)
 
     os.environ["DATABASE_URL"] = database_url
     os.environ["SYNC_DATABASE_URL"] = sync_database_url
