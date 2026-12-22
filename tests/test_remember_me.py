@@ -42,6 +42,28 @@ def test_remember_me_saves_phone_only_and_cleans_legacy_pin(monkeypatch):
     assert "pin" not in data["remember_me"]
 
 
+def test_remember_me_persists_phone_as_entered_without_pin(monkeypatch):
+    saved = []
+    monkeypatch.setattr(login.session, "get_remember_me", lambda: {"first_name": "Ama"})
+    monkeypatch.setattr(
+        login.session,
+        "set_remember_me",
+        lambda momo, first_name="": saved.append((momo, first_name)),
+    )
+
+    class _Harness:
+        remember_me = True
+        _syncing_momo_input = False
+        ids = {}
+        on_momo_input = login.LoginScreen.on_momo_input
+        _persist_remembered_phone = login.LoginScreen._persist_remembered_phone
+
+    screen = _Harness()
+    login.LoginScreen.on_momo_input(screen, "0241234567")
+
+    assert saved == [("0241234567", "Ama")]
+
+
 def test_login_restore_obeys_persisted_remember_me_choice(monkeypatch):
     class _Field:
         text = "0241234567"
