@@ -206,6 +206,26 @@ def _apply_schema_patches(sync_conn) -> None:
                 )
             )
 
+    # -------- AIRTIME2CASH IDEMPOTENCY PATCH --------
+    # Existing databases are not upgraded by metadata.create_all(). The quote
+    # route reads this model column for every request, so add it before serving
+    # traffic when an older Airtime2Cash table is present.
+    if "airtime_cash_sales" in inspector.get_table_names():
+        airtime_cash_cols = {
+            column["name"] for column in inspector.get_columns("airtime_cash_sales")
+        }
+        if "idempotency_key" not in airtime_cash_cols:
+            sync_conn.execute(
+                text("ALTER TABLE airtime_cash_sales ADD COLUMN idempotency_key VARCHAR(200)")
+            )
+        sync_conn.execute(
+            text(
+                "CREATE UNIQUE INDEX IF NOT EXISTS "
+                "ix_airtime_cash_sales_idempotency_key "
+                "ON airtime_cash_sales (idempotency_key)"
+            )
+        )
+
     # -------- LOAN APPLICATIONS PATCH --------
     if "loan_applications" in inspector.get_table_names():
         application_cols = {c["name"] for c in inspector.get_columns("loan_applications")}
