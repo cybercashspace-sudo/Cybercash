@@ -1,8 +1,8 @@
-# Hourly encrypted database backups
+# Monthly encrypted database backups
 
-The scheduled workflow makes one encrypted PostgreSQL database backup each hour (UTC). It streams a custom-format `pg_dump` directly through AES-256-GCM; plaintext database contents are not written to disk. The encrypted upload is staged, downloaded and checksum-verified, then replaces the stable latest object. A failed export or unverified staging upload leaves the previous latest object untouched.
+The scheduled workflow makes one encrypted PostgreSQL database backup each month at 03:17 UTC on the first day of the month. It streams a custom-format `pg_dump` directly through AES-256-GCM; plaintext database contents are not written to disk. The encrypted upload is staged, downloaded and checksum-verified, then replaces the stable latest object. A failed export or unverified staging upload leaves the previous latest object untouched.
 
-The schedule remains disabled until its private settings are configured. In GitHub, open **Settings → Secrets and variables → Actions**.
+The schedule remains disabled until its private settings are configured. In GitHub, open **Settings â†’ Secrets and variables â†’ Actions**.
 
 ## Required repository secrets
 
@@ -18,7 +18,7 @@ Optionally add repository variable `BACKUP_OBJECT_KEY`; the default is `cybercas
 
 ## Enable schedule
 
-After adding the secrets, create repository variable `HOURLY_DB_BACKUP_ENABLED` with value `true`. The workflow runs at minute 17 of each UTC hour. Until enabled, scheduled runs are skipped. After setup, run it once from **Actions → Hourly encrypted database backup → Run workflow** to confirm access and storage.
+After adding the secrets, create repository variable `HOURLY_DB_BACKUP_ENABLED` with value `true`. The variable name is retained for compatibility with the existing repository configuration. The workflow runs at 03:17 UTC on the first day of each month. Until enabled, scheduled runs are skipped. After setup, run it once from **Actions â†’ Monthly encrypted database backup â†’ Run workflow** to confirm access and storage.
 
 GitHub-hosted runner time and object storage may incur provider charges. Keep the encryption key in a separate password manager; the backup cannot be restored without it. Add a one-day object lifecycle rule for the `.staging/` prefix to remove orphaned encrypted staging objects if a runner is interrupted. Disable bucket versioning for this backup key if only one stored copy should be retained.
 
