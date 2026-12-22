@@ -38,6 +38,8 @@ class LoginScreen(ResponsiveScreen):
         self._navigation_retry_event = None
         self._navigation_retry_target = ""
         self._navigation_retry_attempts = 0
+        self._remember_save_event = None
+        self._remember_pending_phone = ""
 
     def on_leave(self, *_args):
         self._active = False
@@ -164,10 +166,21 @@ class LoginScreen(ResponsiveScreen):
     def _persist_remembered_phone(self, momo_number: str) -> None:
         if not self.remember_me:
             return
+        self._remember_pending_phone = str(momo_number or "").strip()
+        if self._remember_save_event is not None:
+            self._remember_save_event.cancel()
+        # Encrypt once after typing pauses instead of writing to disk on every
+        # keypress, keeping the login screen responsive on slower phones.
+        self._remember_save_event = Clock.schedule_once(self._save_remembered_phone, 0.4)
+
+    def _save_remembered_phone(self, _dt=0) -> None:
+        self._remember_save_event = None
+        if not self.remember_me:
+            return
         try:
             remembered = session.get_remember_me() or {}
             session.set_remember_me(
-                str(momo_number or "").strip(),
+                self._remember_pending_phone,
                 first_name=str(remembered.get("first_name") or "").strip(),
             )
         except Exception:
@@ -186,10 +199,15 @@ class LoginScreen(ResponsiveScreen):
                 active = bool(getattr(value, "active"))
                 break
         self.remember_me = bool(active)
+        if not self.remember_me and self._remember_save_event is not None:
+            self._remember_save_event.cancel()
+            self._remember_save_event = None
         try:
             session.set_remember_me_enabled(self.remember_me)
         except Exception:
             pass
+        if self.remember_me:
+            self._persist_remembered_phone(self._get_text("momo_input"))
         self._sync_auth_controls()
 
     def login(self):
