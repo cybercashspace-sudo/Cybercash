@@ -163,7 +163,7 @@ class LoginScreen(ResponsiveScreen):
         # Remember the phone as the user enters it, not only after a
         # successful sign-in. This keeps the number available after a failed
         # attempt or app restart while never persisting the PIN field.
-        self._persist_remembered_phone(raw)
+        self._persist_remembered_phone(normalized or raw)
 
     def _persist_remembered_phone(self, momo_number: str) -> None:
         if not self.remember_me:
@@ -172,8 +172,18 @@ class LoginScreen(ResponsiveScreen):
         remember_event = getattr(self, "_remember_save_event", None)
         if remember_event is not None:
             remember_event.cancel()
+            self._remember_save_event = None
+
+        digits = "".join(character for character in self._remember_pending_phone if character.isdigit())
+        if len(digits) == 10:
+            # Persist a complete number synchronously. Android may kill the
+            # process without giving a pending debounce callback time to run.
+            self._save_remembered_phone(0)
+            return
+
         # Encrypt once after typing pauses instead of writing to disk on every
-        # keypress, keeping the login screen responsive on slower phones.
+        # keypress, keeping the login screen responsive while the number is
+        # incomplete.
         self._remember_save_event = Clock.schedule_once(self._save_remembered_phone, 0.4)
 
     def _save_remembered_phone(self, _dt=0) -> None:

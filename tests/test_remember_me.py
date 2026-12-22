@@ -124,3 +124,29 @@ def test_login_persists_number_before_async_request_without_persisting_pin(monke
 
     assert saved == [("0241234567", {})]
     assert started == [("0241234567", "1234", 7)]
+
+def test_complete_phone_is_saved_immediately_for_force_close(monkeypatch):
+    saved = []
+    monkeypatch.setattr(login.session, "get_remember_me", lambda: {"first_name": "Ama"})
+    monkeypatch.setattr(
+        login.session,
+        "set_remember_me",
+        lambda momo, first_name="": saved.append((momo, first_name)),
+    )
+
+    def unexpected_debounce(*_args):
+        raise AssertionError("a complete phone must be persisted immediately")
+
+    monkeypatch.setattr(login.Clock, "schedule_once", unexpected_debounce)
+
+    class _Harness:
+        remember_me = True
+        _remember_save_event = None
+        _remember_pending_phone = ""
+        _save_remembered_phone = login.LoginScreen._save_remembered_phone
+
+    screen = _Harness()
+    login.LoginScreen._persist_remembered_phone(screen, "0241234567")
+
+    assert saved == [("0241234567", "Ama")]
+    assert screen._remember_save_event is None
