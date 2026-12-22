@@ -29,6 +29,10 @@ class LoginScreen(ResponsiveScreen):
     feedback_color = ColorProperty((0.74, 0.76, 0.80, 1))
 
     def __init__(self, **kwargs):
+        # Initialize these before Kivy builds the KV rules, because checkbox
+        # and input bindings may fire during widget construction.
+        self._remember_save_event = None
+        self._remember_pending_phone = ""
         super().__init__(**kwargs)
         self.controller = AuthController()
         self._login_generation = 0
@@ -38,8 +42,6 @@ class LoginScreen(ResponsiveScreen):
         self._navigation_retry_event = None
         self._navigation_retry_target = ""
         self._navigation_retry_attempts = 0
-        self._remember_save_event = None
-        self._remember_pending_phone = ""
 
     def on_leave(self, *_args):
         self._active = False
@@ -167,8 +169,9 @@ class LoginScreen(ResponsiveScreen):
         if not self.remember_me:
             return
         self._remember_pending_phone = str(momo_number or "").strip()
-        if self._remember_save_event is not None:
-            self._remember_save_event.cancel()
+        remember_event = getattr(self, "_remember_save_event", None)
+        if remember_event is not None:
+            remember_event.cancel()
         # Encrypt once after typing pauses instead of writing to disk on every
         # keypress, keeping the login screen responsive on slower phones.
         self._remember_save_event = Clock.schedule_once(self._save_remembered_phone, 0.4)
@@ -199,8 +202,9 @@ class LoginScreen(ResponsiveScreen):
                 active = bool(getattr(value, "active"))
                 break
         self.remember_me = bool(active)
-        if not self.remember_me and self._remember_save_event is not None:
-            self._remember_save_event.cancel()
+        remember_event = getattr(self, "_remember_save_event", None)
+        if not self.remember_me and remember_event is not None:
+            remember_event.cancel()
             self._remember_save_event = None
         try:
             session.set_remember_me_enabled(self.remember_me)
