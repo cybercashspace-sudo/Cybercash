@@ -58,6 +58,29 @@ async def process_airtime_cash_review_outbox(*, outbox_ids: list[int] | None = N
     return len(claimed)
 
 
+async def ensure_airtime_cash_review_email_job(db, sale: AirtimeCashSale) -> tuple[int, bool]:
+    """Create one operations email job after a transfer is actually reported.
+
+    A quote alone is not evidence that airtime was sent. The unique sale_id
+    constraint plus the lookup makes repeated confirms and SMS callbacks safe.
+    Returns (outbox_id, created).
+    """
+    result = await db.execute(
+        select(AirtimeCashReviewOutbox).where(AirtimeCashReviewOutbox.sale_id == sale.id)
+    )
+    existing = result.scalars().first()
+    if existing is not None:
+        return int(existing.id), False
+
+    row = AirtimeCashReviewOutbox(
+        sale_id=sale.id,
+        idempotency_key=f"airtime-cash:{sale.id}:operations-review",
+    )
+    db.add(row)
+    await db.flush()
+    return int(row.id), True
+
+
 async def _deliver_one(outbox_id: int) -> None:
     async with async_session() as db:
         row = await db.get(AirtimeCashReviewOutbox, outbox_id)
@@ -136,3 +159,4 @@ async def run_airtime_cash_review_email_worker() -> None:
         except Exception as exc:
             logger.warning("Airtime2Cash review email worker poll failed (error_type=%s)", type(exc).__name__)
         await asyncio.sleep(_POLL_SECONDS)
+

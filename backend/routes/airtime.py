@@ -407,19 +407,8 @@ async def create_airtime_cash_quote(
         )
         db.add(sale)
         await db.flush()
-        review_email = AirtimeCashReviewOutbox(
-            sale_id=sale.id,
-            idempotency_key=f"airtime-cash:{sale.id}:operations-review",
-        )
-        db.add(review_email)
-        await db.flush()
-        review_email_id = int(review_email.id)
         await db.commit()
         await db.refresh(sale)
-
-        from backend.services.airtime_cash_review_outbox import schedule_airtime_cash_review_email
-
-        schedule_airtime_cash_review_email(review_email_id)
 
         instructions = (
             f"Send GHS {amount:,.2f} airtime from {phone} to {merchant_number}. "
@@ -450,13 +439,13 @@ async def confirm_airtime_cash_transfer(
             select(AirtimeCashSale).filter(
                 AirtimeCashSale.id == request.sale_id,
                 AirtimeCashSale.user_id == current_user.id,
-            )
+            ).with_for_update()
         )
         sale = result.scalars().first()
         if not sale:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Airtime sale not found.")
 
-        if sale.status in {"paid", "payout_pending"}:
+        if sale.status in {"paid", "payout_pending", "verified"}:
             return sale
 
         metadata = _parse_metadata_json(sale.metadata_json)
@@ -464,8 +453,15 @@ async def confirm_airtime_cash_transfer(
         sale.status = "manual_review"
         sale.metadata_json = json.dumps(metadata)
         db.add(sale)
+        from backend.services.airtime_cash_review_outbox import ensure_airtime_cash_review_email_job
+
+        review_email_id, review_email_created = await ensure_airtime_cash_review_email_job(db, sale)
         await db.commit()
         await db.refresh(sale)
+        if review_email_created:
+            from backend.services.airtime_cash_review_outbox import schedule_airtime_cash_review_email
+
+            schedule_airtime_cash_review_email(review_email_id)
         note = (
             f"CyberCash: Your GHS {sale.amount:.2f} airtime transfer was submitted. "
             "Our team will verify it and complete your MoMo payout manually."
@@ -551,7 +547,18 @@ async def receive_airtime_cash_sms(
                 )
                 notification_subject = "Airtime received for verification"
 
+        review_email_id = None
+        review_email_created = False
+        if matched_sale and notification_message:
+            from backend.services.airtime_cash_review_outbox import ensure_airtime_cash_review_email_job
+
+            review_email_id, review_email_created = await ensure_airtime_cash_review_email_job(db, matched_sale)
+
         await db.commit()
+        if review_email_created:
+            from backend.services.airtime_cash_review_outbox import schedule_airtime_cash_review_email
+
+            schedule_airtime_cash_review_email(review_email_id)
         if matched_sale and notification_message:
             await notification_service.send_to_user_id(
                 db,
@@ -562,5 +569,6 @@ async def receive_airtime_cash_sms(
         return {"status": "ok", "matched_sale_id": matched_sale.id if matched_sale else None}
     finally:
         await db.close()
+
 
 

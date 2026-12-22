@@ -24,6 +24,24 @@ def test_remember_me_opt_out_persists_and_removes_saved_number(monkeypatch):
     assert storage.get_remember_me_enabled() is True
 
 
+def test_remember_me_saves_phone_only_and_cleans_legacy_pin(monkeypatch):
+    data = {"remember_me": {"momo": "0241234567", "pin": "1234"}, "pin": "1234"}
+
+    monkeypatch.setattr(storage, "_read_secure_data", lambda: dict(data))
+
+    def _write(updated):
+        data.clear()
+        data.update(updated)
+
+    monkeypatch.setattr(storage, "_write_secure_data", _write)
+
+    storage.save_remember_me("0241234567", first_name="Ama")
+
+    assert storage.get_remember_me() == {"momo": "0241234567", "first_name": "Ama"}
+    assert "pin" not in data
+    assert "pin" not in data["remember_me"]
+
+
 def test_login_restore_obeys_persisted_remember_me_choice(monkeypatch):
     class _Field:
         text = "0241234567"
@@ -41,3 +59,4 @@ def test_login_restore_obeys_persisted_remember_me_choice(monkeypatch):
 
     assert screen.remember_me is False
     assert screen.ids["momo_input"].text == ""
+
