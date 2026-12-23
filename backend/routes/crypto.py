@@ -25,6 +25,10 @@ router = APIRouter(
     tags=["Crypto"]
 )
 
+# Keep the read-only BTC paths used by older installed Android builds working
+# while those clients update to the current /crypto API paths.
+legacy_btc_router = APIRouter(prefix="/btc", tags=["BTC compatibility"])
+
 crypto_service = CryptoService()
 logger = logging.getLogger(__name__)
 _fx_cache_lock = threading.Lock()
@@ -168,6 +172,77 @@ def get_btc_market_snapshot():
     with _btc_market_cache_lock:
         _btc_market_cache.update(payload=snapshot, updated_at=time.monotonic())
     return snapshot
+
+
+@legacy_btc_router.get("/price")
+def get_legacy_btc_price():
+    """Compatibility response for installed clients using GET /btc/price."""
+    snapshot = get_btc_market_snapshot()
+    return {
+        "price": snapshot["last_price_usdt"],
+        "btc_price": snapshot["last_price_usdt"],
+        "usd_price": snapshot["last_price_usdt"],
+        "currency": "USD",
+        "source": snapshot["source"],
+        "updated_at": snapshot["updated_at"],
+    }
+
+
+@legacy_btc_router.get("/wallet")
+async def get_legacy_btc_wallet(
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Return the signed-in user's BTC wallet in the legacy screen shape."""
+    try:
+        result = await db.execute(
+            select(CryptoWallet).filter(
+                CryptoWallet.user_id == current_user.id,
+                CryptoWallet.coin_type == "BTC",
+            )
+        )
+        wallet = result.scalars().first()
+        if wallet is None:
+            return {
+                "balance": 0.0,
+                "usd_value": 0.0,
+                "address": "",
+                "status": "not_created",
+            }
+        return {
+            "balance": float(wallet.balance or 0.0),
+            "usd_value": 0.0,
+            "address": str(wallet.address or ""),
+            "status": "active" if wallet.is_active else "inactive",
+        }
+    finally:
+        await db.close()
+
+
+@legacy_btc_router.get("/transactions")
+async def get_legacy_btc_transactions(
+    page: int = 1,
+    limit: int = 20,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Return BTC-only history for the legacy dashboard with bounded paging."""
+    safe_page = max(1, int(page or 1))
+    safe_limit = min(100, max(1, int(limit or 20)))
+    try:
+        result = await db.execute(
+            select(CryptoTransaction)
+            .filter(
+                CryptoTransaction.user_id == current_user.id,
+                CryptoTransaction.coin_type == "BTC",
+            )
+            .order_by(CryptoTransaction.created_at.desc(), CryptoTransaction.id.desc())
+            .offset((safe_page - 1) * safe_limit)
+            .limit(safe_limit)
+        )
+        return result.scalars().all()
+    finally:
+        await db.close()
 
 @router.post("/wallets", response_model=CryptoWalletResponse, status_code=status.HTTP_201_CREATED)
 async def create_crypto_wallet(
