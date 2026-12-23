@@ -525,7 +525,15 @@ class P2PTransferScreen(ActionScreen):
         registered_number = normalize_ghana_number(str(payload.get("recipient_number") or recipient).strip())
         if not registered_number:
             registered_number = recipient
-        registered_name = " ".join(str(payload.get("recipient_name") or "Registered CYBER CASH user").split())[:72]
+        registered_name = " ".join(
+            str(
+                payload.get("recipient_name")
+                or payload.get("receiver_name")
+                or payload.get("full_name")
+                or payload.get("name")
+                or "Registered CYBER CASH user"
+            ).split()
+        )[:72]
         self._show_transfer_confirmation(
             recipient, amount, free_remaining, generation,
             recipient_name=registered_name,

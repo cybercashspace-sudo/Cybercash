@@ -35,6 +35,49 @@ def test_send_preview_is_concise_and_preserves_fee_total():
     assert screen.transfer_preview == "Recipient gets GHS 150.00 | fee GHS 0.25 | total GHS 150.25"
 
 
+def test_review_and_send_popup_shows_verified_receiver_name(monkeypatch):
+    from screens import p2p_transfer
+    from screens.p2p_transfer import P2PTransferScreen
+
+    shown = []
+    monkeypatch.setattr(
+        p2p_transfer,
+        "show_confirm_dialog",
+        lambda owner, **kwargs: shown.append(kwargs),
+    )
+
+    class _Harness:
+        _transfer_generation = 4
+        transfer_button_text = ""
+        _is_screen_active = lambda self: True
+        _set_feedback = lambda self, *_args: None
+        _release_transfer = lambda self, *_args: None
+
+        def _show_transfer_confirmation(self, *args, **kwargs):
+            return P2PTransferScreen._show_transfer_confirmation(self, *args, **kwargs)
+
+    screen = _Harness()
+    P2PTransferScreen._apply_recipient_preview(
+        screen,
+        True,
+        {
+            "recipient_name": " Ama   Mensah ",
+            "recipient_number": "0241234567",
+            "recipient_registered": True,
+        },
+        "0241234567",
+        25.0,
+        100.0,
+        4,
+    )
+
+    assert len(shown) == 1
+    assert shown[0]["title"] == "Review and send"
+    assert "Receiver: Ama Mensah" in shown[0]["message"]
+    assert "MoMo number: 0241234567" in shown[0]["message"]
+    assert "Amount: GHS 25.00" in shown[0]["message"]
+
+
 def test_send_wallet_load_is_dispatched_off_the_ui_thread(monkeypatch):
     from screens import p2p_transfer
 
@@ -246,3 +289,4 @@ def test_dashboard_deposit_and_withdraw_icons_are_centered_in_icon_cards():
         assert 'anchor_x: "center"' in block
         assert 'anchor_y: "center"' in block
         assert "pos: self.parent.center_x" not in block
+

@@ -118,6 +118,26 @@ def test_agent_history_service_uses_initialized_agent_service(monkeypatch):
     assert rows == [{"id": 7, "type": "agent_deposit"}]
 
 
+def test_transaction_history_scroll_requests_next_page():
+    from features.transactions.transaction_screen import TransactionScreen
+
+    class _Harness:
+        has_more = True
+        loading = False
+
+        def __init__(self):
+            self.page_requests = 0
+
+        def load_more(self):
+            self.page_requests += 1
+
+    screen = _Harness()
+    TransactionScreen.on_scroll_y(screen, None, 0.10)
+    TransactionScreen.on_scroll_y(screen, None, 0.50)
+
+    assert screen.page_requests == 1
+
+
 def test_transaction_history_does_not_read_shared_unscoped_cache():
     service = TransactionService()
 
