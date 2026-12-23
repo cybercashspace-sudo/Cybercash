@@ -75,7 +75,6 @@ class TransactionController:
             "counterparty_name": str(payload.get("counterparty_name") or "").strip(),
             "counterparty_role": str(payload.get("counterparty_role") or "").strip(),
             "fee": payload.get("fee"),
-            "metadata_json": metadata,
             "is_read": bool(payload.get("is_read", True)),
         }
 
@@ -94,3 +93,4 @@ class TransactionController:
                 seen.add(transaction_id)
             merged.append(dict(item))
         return merged
+

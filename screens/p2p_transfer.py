@@ -372,7 +372,7 @@ class P2PTransferScreen(ActionScreen):
             return
 
         self.wallet_is_live = False
-        self.wallet_status = "Balance unavailable · Tap Refresh"
+        self.wallet_status = "Balance unavailable Â· Tap Refresh"
         if isinstance(payload, dict) and payload.get("_auth_required"):
             self.wallet_status = "Sign in to view balance"
             self._show_auth_required("Your session may have expired. Sign in again to continue.")
@@ -401,7 +401,9 @@ class P2PTransferScreen(ActionScreen):
         return "Transfer could not be completed. Check the details and try again."
 
     def send_funds(self):
-        if self.review_busy:
+        # Keep the entry point safe for lightweight harnesses and partially
+        # initialized screens while preserving the normal Kivy property guard.
+        if bool(getattr(self, "review_busy", False)):
             return
         if not self.wallet_is_live:
             self._show_popup("Balance unavailable", "Refresh your live balance before sending. No funds have been sent.")
@@ -659,3 +661,4 @@ class P2PTransferScreen(ActionScreen):
 
 
 Builder.load_string(KV)
+
