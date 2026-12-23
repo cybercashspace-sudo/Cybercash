@@ -1,6 +1,7 @@
 import json
 import math
 import threading
+import webbrowser
 from datetime import datetime, timezone
 
 from kivy.clock import Clock
@@ -254,6 +255,13 @@ KV = """
                                 text_color: TEXT_SUB
                                 font_size: sp(10.5 * root.text_scale)
                                 adaptive_height: True
+
+                            MDTextButton:
+                                text: root.fx_attribution_text
+                                size_hint_y: None
+                                height: dp(22 * root.layout_scale) if root.fx_attribution_text else 0
+                                font_size: sp(10.5 * root.text_scale)
+                                on_release: root.open_fx_attribution()
 
                 MDCard:
                     radius: [dp(22 * root.layout_scale)]
@@ -557,6 +565,7 @@ class BTCScreen(ActionScreen):
     btc_change_display = StringProperty("+0.00% 24h")
     market_high_low_display = StringProperty("24h: $0.00 / $0.00")
     market_last_updated_text = StringProperty("Updating...")
+    fx_attribution_text = StringProperty("")
     network_fee_display = StringProperty("Fee ~0.00005 BTC | Min 0.0001 BTC")
     btc_address = StringProperty("No BTC address yet.")
     wallet_state_text = StringProperty("Preparing wallet...")
@@ -950,6 +959,10 @@ class BTCScreen(ActionScreen):
         for tx in transactions[:5]:
             container.add_widget(self._build_transaction_card(tx))
 
+    def open_fx_attribution(self) -> None:
+        if self.fx_attribution_text:
+            webbrowser.open("https://www.exchangerate-api.com")
+
     def _fetch_market_snapshot(self) -> dict:
         return MarketService().get_btc_snapshot()
 
@@ -996,6 +1009,11 @@ class BTCScreen(ActionScreen):
         self.btc_change_color = [0.54, 0.82, 0.67, 1] if change_percent >= 0 else [0.96, 0.47, 0.42, 1]
         self.market_high_low_display = f"24h: {self._format_usd(high_price)} / {self._format_usd(low_price)}"
         self.market_last_updated_text = f"Updated {self._friendly_time(str(payload.get('updated_at') or ''))}"
+        self.fx_attribution_text = (
+            "USD/GHS rates by ExchangeRate-API"
+            if payload.get("fx_source") == "ExchangeRate-API"
+            else ""
+        )
         self.market_status_text = "MARKET LIVE"
         self.market_status_color = [0.54, 0.82, 0.67, 1]
         self._estimated_ghs_per_btc = estimate
@@ -1045,6 +1063,11 @@ class BTCScreen(ActionScreen):
             self.btc_change_color = [0.54, 0.82, 0.67, 1] if change_percent >= 0 else [0.96, 0.47, 0.42, 1]
             self.market_high_low_display = f"24h: {self._format_usd(high_price)} / {self._format_usd(low_price)}"
             self.market_last_updated_text = f"Updated {self._friendly_time(updated_at)}"
+            self.fx_attribution_text = (
+                "USD/GHS rates by ExchangeRate-API"
+                if market_payload.get("fx_source") == "ExchangeRate-API"
+                else ""
+            )
             self.network_fee_display = f"Fee ~{withdrawal_fee:.5f} BTC | Min {min_deposit:.4f} BTC"
             self.market_status_text = "MARKET LIVE"
             self.market_status_color = [0.54, 0.82, 0.67, 1]
@@ -1053,6 +1076,7 @@ class BTCScreen(ActionScreen):
             self.market_status_text = "MARKET UNAVAILABLE"
             self.market_status_color = [0.94, 0.79, 0.46, 1]
             self.market_last_updated_text = "Price feed unavailable."
+            self.fx_attribution_text = ""
             self.btc_price_display = "BTC/USDT $0.00"
             self.btc_change_display = "+0.00% 24h"
             self.btc_change_color = [0.74, 0.76, 0.80, 1]
@@ -1254,3 +1278,4 @@ class BTCScreen(ActionScreen):
 
 
 Builder.load_string(KV)
+
