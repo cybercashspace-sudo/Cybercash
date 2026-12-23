@@ -28,7 +28,7 @@ router = APIRouter(
 crypto_service = CryptoService()
 logger = logging.getLogger(__name__)
 _fx_cache_lock = threading.Lock()
-_fx_cache = {"rate": None, "updated_at": 0.0, "source_updated_at": None}
+_fx_cache = {"rate": None, "updated_at": 0.0, "source_updated_at": None, "source": None}
 _btc_market_cache_lock = threading.Lock()
 _btc_market_cache = {"payload": None, "updated_at": 0.0}
 _BTC_MARKET_ENDPOINTS = (
@@ -38,32 +38,54 @@ _BTC_MARKET_ENDPOINTS = (
 
 
 def _get_usd_ghs_rate():
-    """Read the public daily USD/GHS mid-market series with a short server cache."""
+    """Read USD/GHS from a cached public feed, with an independent fallback."""
     now = time.monotonic()
     with _fx_cache_lock:
-        if _fx_cache["rate"] and now - _fx_cache["updated_at"] < 900:
-            return _fx_cache["rate"], _fx_cache["source_updated_at"]
-    try:
-        response = requests.get(
-            "https://connect.apighana.com/api/live/fx-usd-ghs",
-            timeout=5,
-            headers={"Accept": "application/json"},
-        )
-        response.raise_for_status()
-        payload = response.json()
-        data = payload.get("data", {}) if isinstance(payload, dict) else {}
-        rate = float(data.get("latest_value") or 0)
-        if data.get("stale"):
-            return None, None
-        if rate <= 0 or not (rate == rate and abs(rate) != float("inf")):
-            return None, None
-        source_updated_at = data.get("latest_at")
-        with _fx_cache_lock:
-            _fx_cache.update(rate=rate, updated_at=now, source_updated_at=source_updated_at)
-        return rate, source_updated_at
-    except Exception as exc:
-        logger.warning("BTC quote FX feed unavailable (error_type=%s)", type(exc).__name__)
-        return None, None
+        if _fx_cache["rate"] and now - _fx_cache["updated_at"] < 20 * 60 * 60:
+            return _fx_cache["rate"], _fx_cache["source_updated_at"], _fx_cache["source"]
+
+    providers = (
+        ("ExchangeRate-API", "https://open.er-api.com/v6/latest/USD"),
+        ("API Ghana", "https://connect.apighana.com/api/live/fx-usd-ghs"),
+    )
+    last_error = None
+    for source, endpoint in providers:
+        try:
+            response = requests.get(
+                endpoint,
+                timeout=4 if source == "ExchangeRate-API" else 2.5,
+                headers={"Accept": "application/json"},
+            )
+            response.raise_for_status()
+            payload = response.json()
+            if source == "ExchangeRate-API":
+                rates = payload.get("rates", {}) if isinstance(payload, dict) else {}
+                rate = float(rates.get("GHS") or 0)
+                source_updated_at = payload.get("time_last_update_utc")
+                if payload.get("result") != "success" or payload.get("base_code") != "USD":
+                    raise ValueError("Invalid public FX response")
+            else:
+                data = payload.get("data", {}) if isinstance(payload, dict) else {}
+                rate = float(data.get("latest_value") or 0)
+                source_updated_at = data.get("latest_at")
+                if data.get("stale"):
+                    raise ValueError("Stale public FX response")
+
+            if rate <= 0 or not (rate == rate and abs(rate) != float("inf")):
+                raise ValueError("Invalid USD/GHS rate")
+            with _fx_cache_lock:
+                _fx_cache.update(
+                    rate=rate,
+                    updated_at=now,
+                    source_updated_at=source_updated_at,
+                    source=source,
+                )
+            return rate, source_updated_at, source
+        except Exception as exc:
+            last_error = exc
+
+    logger.warning("BTC quote FX feed unavailable (error_type=%s)", type(last_error).__name__)
+    return None, None, None
 
 class CryptoWithdrawalRequest(BaseModel):
     to_address: str
@@ -124,7 +146,7 @@ def get_btc_market_snapshot():
             detail="BTC market data is temporarily unavailable. Please try again shortly.",
         )
 
-    usd_to_ghs_rate, fx_updated_at = _get_usd_ghs_rate()
+    usd_to_ghs_rate, fx_updated_at, fx_source = _get_usd_ghs_rate()
     estimated_ghs_per_btc = last_price * usd_to_ghs_rate if usd_to_ghs_rate else None
     snapshot = {
         "symbol": "BTCUSDT",
@@ -141,7 +163,7 @@ def get_btc_market_snapshot():
         "fx_updated_at": fx_updated_at,
         "updated_at": datetime.now(timezone.utc).isoformat(),
         "source": "binance",
-        "fx_source": "API Ghana" if usd_to_ghs_rate else None,
+        "fx_source": fx_source if usd_to_ghs_rate else None,
     }
     with _btc_market_cache_lock:
         _btc_market_cache.update(payload=snapshot, updated_at=time.monotonic())
@@ -418,3 +440,4 @@ async def crypto_deposit_webhook(
         return {"message": "Crypto deposit processed successfully."}
     finally:
         await db.close()
+
