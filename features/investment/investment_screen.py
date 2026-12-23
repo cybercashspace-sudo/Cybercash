@@ -3,9 +3,9 @@ from threading import Thread
 
 from kivy.clock import Clock
 from kivy.lang import Builder
+from kivy.properties import BooleanProperty
 from kivymd.app import MDApp
-from kivymd.uix.screen import MDScreen
-from core.pull_refresh import PullToRefreshMixin
+from core.responsive_screen import ResponsiveScreen
 from core.popup_manager import show_backend_result_popup
 
 from features.investment.investment_controller import InvestmentController
@@ -14,7 +14,9 @@ from features.investment.investment_controller import InvestmentController
 Builder.load_file(str(Path(__file__).with_name("investment_screen.kv")))
 
 
-class InvestmentScreen(PullToRefreshMixin, MDScreen):
+class InvestmentScreen(ResponsiveScreen):
+    loading = BooleanProperty(False)
+
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
         self.controller = InvestmentController()
@@ -39,19 +41,38 @@ class InvestmentScreen(PullToRefreshMixin, MDScreen):
                 balance = float(getattr(wallet, "balance", 0.0) or 0.0)
         self.available_balance = balance
         if "available_balance" in self.ids:
-            self.ids.available_balance.text = f"GH₵ {balance:,.2f}"
+            self.ids.available_balance.text = f"GHâ‚µ {balance:,.2f}"
 
     def load_dashboard(self):
-        Thread(target=self._load_worker, daemon=True).start()
+        if self.loading:
+            return
+        self.loading = True
+        try:
+            Thread(target=self._load_worker, daemon=True).start()
+        except Exception:
+            self.loading = False
+            self.show_message("Investments are temporarily unavailable. Please try again.")
 
     def _load_worker(self):
         try:
             data = self.controller.load_dashboard()
         except Exception as exc:
             message = str(exc) or "Unable to load investments."
-            Clock.schedule_once(lambda dt, error=message: self.show_message(error))
+            Clock.schedule_once(lambda dt, error=message: self._finish_dashboard_error(error))
             return
-        Clock.schedule_once(lambda dt: self.update_ui(data))
+        Clock.schedule_once(lambda dt, result=data: self._apply_dashboard_result(result))
+
+    def _finish_dashboard_error(self, message):
+        self.loading = False
+        self.show_message(message)
+
+    def _apply_dashboard_result(self, data):
+        try:
+            self.update_ui(data)
+        except Exception:
+            self.show_message("Investment details could not be displayed. Please refresh again.")
+        finally:
+            self.loading = False
 
     def update_ui(self, data):
         self._plans_by_days = {item["plan_days"]: item for item in data.get("plans", [])}
@@ -73,11 +94,11 @@ class InvestmentScreen(PullToRefreshMixin, MDScreen):
 
         active = self._active_investment or {}
         if "active_amount" in self.ids:
-            self.ids.active_amount.text = active.get("title", "GH₵ 0.00")
+            self.ids.active_amount.text = active.get("title", "GHâ‚µ 0.00")
         if "active_plan" in self.ids:
             self.ids.active_plan.text = active.get("subtitle", "Plan: --")
         if "active_earned" in self.ids:
-            self.ids.active_earned.text = active.get("detail", "Earned GH₵ 0.00")
+            self.ids.active_earned.text = active.get("detail", "Earned GHâ‚µ 0.00")
         if "active_status" in self.ids:
             self.ids.active_status.text = active.get("status_text", "No active investment")
         if "investment_progress" in self.ids:
@@ -124,17 +145,24 @@ class InvestmentScreen(PullToRefreshMixin, MDScreen):
                 total = 0.0
 
         if "daily_earning" in self.ids:
-            self.ids.daily_earning.text = f"GH₵ {daily:,.2f}"
+            self.ids.daily_earning.text = f"GHâ‚µ {daily:,.2f}"
         if "total_earning" in self.ids:
-            self.ids.total_earning.text = f"GH₵ {total:,.2f}"
+            self.ids.total_earning.text = f"GHâ‚µ {total:,.2f}"
         if "selected_plan_hint" in self.ids:
             plan = self._plans_by_days.get(self.selected_days, {})
             self.ids.selected_plan_hint.text = plan.get("detail", "Choose a plan to preview returns.")
 
     def start_investment(self):
+        if self.loading:
+            return
         amount = self.ids.amount.text.strip() if "amount" in self.ids else ""
         purpose = self.ids.purpose.text.strip() if "purpose" in self.ids else ""
-        Thread(target=self._start_worker, args=(amount, self.selected_days, purpose), daemon=True).start()
+        self.loading = True
+        try:
+            Thread(target=self._start_worker, args=(amount, self.selected_days, purpose), daemon=True).start()
+        except Exception:
+            self.loading = False
+            self.show_message("Investment is temporarily unavailable. Please try again.")
 
     def _start_worker(self, amount, days, purpose):
         try:
@@ -146,13 +174,20 @@ class InvestmentScreen(PullToRefreshMixin, MDScreen):
             )
         except Exception as exc:
             message = str(exc) or "Investment could not be created."
-            Clock.schedule_once(lambda dt, error=message: self.show_message(error))
+            Clock.schedule_once(lambda dt, error=message: self._finish_investment_request(error=error))
             return
 
-        Clock.schedule_once(lambda dt: self.show_message(self._success_text(result)))
-        Clock.schedule_once(lambda dt: self._publish_event("InvestmentCreated", result))
-        Clock.schedule_once(lambda dt: self._publish_event("WalletUpdated", result))
-        Clock.schedule_once(lambda dt: self._publish_event("TransactionCreated", result))
+        Clock.schedule_once(lambda dt, response=result: self._finish_investment_request(result=response))
+
+    def _finish_investment_request(self, result=None, error=""):
+        self.loading = False
+        if error:
+            self.show_message(error)
+            return
+        self.show_message(self._success_text(result))
+        self._publish_event("InvestmentCreated", result)
+        self._publish_event("WalletUpdated", result)
+        self._publish_event("TransactionCreated", result)
 
     @staticmethod
     def _success_text(result):
@@ -171,3 +206,4 @@ class InvestmentScreen(PullToRefreshMixin, MDScreen):
 
     def show_message(self, text):
         show_backend_result_popup(self, text)
+

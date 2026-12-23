@@ -7,8 +7,7 @@ from kivy.clock import Clock
 from kivy.properties import BooleanProperty, ListProperty, StringProperty
 from kivy.lang import Builder
 from kivymd.app import MDApp
-from kivymd.uix.screen import MDScreen
-from core.pull_refresh import PullToRefreshMixin
+from core.responsive_screen import ResponsiveScreen
 from core.popup_manager import show_backend_result_popup
 
 from features.auth.animations import AuthAnimations
@@ -20,7 +19,7 @@ from core.refresh_mixin import RefreshableScreenMixin
 Builder.load_file(str(Path(__file__).with_name("notification_screen.kv")))
 
 
-class NotificationScreen(PullToRefreshMixin, RefreshableScreenMixin, MDScreen):
+class NotificationScreen(RefreshableScreenMixin, ResponsiveScreen):
     loading = BooleanProperty(False)
     has_notifications = BooleanProperty(False)
     show_empty_state = BooleanProperty(False)
@@ -114,3 +113,4 @@ class NotificationScreen(PullToRefreshMixin, RefreshableScreenMixin, MDScreen):
         rows = list(self.notification_rows or [])
         self.has_notifications = bool(rows)
         self.show_empty_state = not self.loading and not self.has_notifications
+

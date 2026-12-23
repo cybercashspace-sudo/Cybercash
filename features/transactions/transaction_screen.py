@@ -8,8 +8,7 @@ from kivy.clock import Clock
 from kivy.lang import Builder
 from kivy.properties import BooleanProperty, ListProperty, NumericProperty, StringProperty
 from kivymd.app import MDApp
-from kivymd.uix.screen import MDScreen
-from core.pull_refresh import PullToRefreshMixin
+from core.responsive_screen import ResponsiveScreen
 from core.popup_manager import show_backend_result_popup
 from core.dashboard_cache import save_dashboard_cache
 from core.popup_manager import show_message_dialog
@@ -23,7 +22,7 @@ from core.refresh_mixin import RefreshableScreenMixin
 Builder.load_file(str(Path(__file__).with_name("transaction_screen.kv")))
 
 
-class TransactionScreen(PullToRefreshMixin, RefreshableScreenMixin, MDScreen):
+class TransactionScreen(RefreshableScreenMixin, ResponsiveScreen):
     page = NumericProperty(1)
     page_size = NumericProperty(100)
     loading = BooleanProperty(False)
@@ -347,3 +346,4 @@ class TransactionScreen(PullToRefreshMixin, RefreshableScreenMixin, MDScreen):
             self.empty_state_message = (
                 "Your deposits, transfers, and withdrawals will appear here."
             )
+

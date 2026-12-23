@@ -3,8 +3,7 @@ from threading import Thread
 
 from kivy.clock import Clock
 from kivy.lang import Builder
-from kivymd.uix.screen import MDScreen
-from core.pull_refresh import PullToRefreshMixin
+from core.responsive_screen import ResponsiveScreen
 from core.popup_manager import show_backend_result_popup
 
 from features.loans.loan_controller import LoanController
@@ -13,7 +12,7 @@ from features.loans.loan_controller import LoanController
 Builder.load_file(str(Path(__file__).with_name("repayment_screen.kv")))
 
 
-class RepaymentScreen(PullToRefreshMixin, MDScreen):
+class RepaymentScreen(ResponsiveScreen):
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
         self.controller = LoanController()
@@ -54,7 +53,7 @@ class RepaymentScreen(PullToRefreshMixin, MDScreen):
             active = data.get("active_loan") or {}
             if not isinstance(active, dict):
                 active = {}
-            self.ids.amount_due.text = active.get("title", "GH₵ 0.00")
+            self.ids.amount_due.text = active.get("title", "GHâ‚µ 0.00")
         if "due_date" in self.ids:
             active = data.get("active_loan") or {}
             if not isinstance(active, dict):
@@ -71,3 +70,4 @@ class RepaymentScreen(PullToRefreshMixin, MDScreen):
 
     def show_message(self, text):
         show_backend_result_popup(self, text)
+

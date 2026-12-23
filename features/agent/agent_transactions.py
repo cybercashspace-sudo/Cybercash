@@ -3,8 +3,7 @@ from threading import Thread
 
 from kivy.clock import Clock
 from kivy.lang import Builder
-from kivymd.uix.screen import MDScreen
-from core.pull_refresh import PullToRefreshMixin
+from core.responsive_screen import ResponsiveScreen
 from core.popup_manager import show_backend_result_popup
 
 from features.agent.agent_controller import AgentController
@@ -13,7 +12,7 @@ from features.agent.agent_controller import AgentController
 Builder.load_file(str(Path(__file__).with_name("agent_transactions.kv")))
 
 
-class AgentTransactionsScreen(PullToRefreshMixin, MDScreen):
+class AgentTransactionsScreen(ResponsiveScreen):
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
         self.controller = AgentController()
@@ -57,3 +56,4 @@ class AgentTransactionsScreen(PullToRefreshMixin, MDScreen):
 
     def show_message(self, text):
         show_backend_result_popup(self, text)
+

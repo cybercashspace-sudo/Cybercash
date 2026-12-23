@@ -4,8 +4,7 @@ from threading import Thread
 from kivy.clock import Clock
 from kivy.lang import Builder
 from kivymd.app import MDApp
-from kivymd.uix.screen import MDScreen
-from core.pull_refresh import PullToRefreshMixin
+from core.responsive_screen import ResponsiveScreen
 from core.navigation import navigate_back
 from core.popup_manager import show_backend_result_popup
 
@@ -18,7 +17,7 @@ from features.airtime_data.request_guard import RequestGuardMixin
 Builder.load_file(str(Path(__file__).with_name("data_screen.kv")))
 
 
-class DataScreen(PullToRefreshMixin, RequestGuardMixin, MDScreen):
+class DataScreen(RequestGuardMixin, ResponsiveScreen):
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
         self.controller = DataController()
@@ -202,3 +201,4 @@ class DataScreen(PullToRefreshMixin, RequestGuardMixin, MDScreen):
 
     def show_message(self, text):
         show_backend_result_popup(self, text)
+

@@ -112,11 +112,19 @@ class ResponsiveScreen(PullToRefreshMixin, MDScreen):
     quick_action_cols = NumericProperty(4)
     screen_loading = BooleanProperty(False)
     _REQUEST_BUSY_PROPERTIES = (
-        "loading", "processing", "submitting", "is_submitting", "request_busy",
-        "request_in_flight", "is_loading", "loading_data", "refreshing", "is_refreshing",
-        "saving", "uploading", "deposit_busy", "transfer_busy", "escrow_busy",
-        "loan_refresh_busy", "loan_submit_busy", "repayment_busy", "card_refresh_busy",
-        "card_request_busy", "card_action_busy", "email_change_loading", "dashboard_syncing",
+        "loading", "processing", "submitting", "is_submitting", "registering",
+        "request_busy", "request_in_flight", "_request_inflight", "is_loading", "_is_loading",
+        "_loading", "loading_data", "refreshing", "is_refreshing", "saving", "uploading",
+        "deposit_busy", "transfer_busy", "escrow_busy", "loan_refresh_busy", "loan_submit_busy",
+        "repayment_busy", "card_refresh_busy", "card_request_busy", "card_action_busy",
+        "email_change_loading", "dashboard_syncing", "_dashboard_loading", "_binance_loading",
+        "_btc_quote_loading", "_loading_btc", "_loading_settings", "_saving_settings",
+        "_loading_disputes", "_action_busy", "_transactions_loading", "_api_keys_busy",
+        "_purchase_in_flight", "_afa_registration_in_flight", "_checker_request_in_flight",
+        "_update_check_in_flight", "_registering", "_verifying", "_resending", "_info_busy",
+        "investment_busy", "_investment_busy", "active_load_busy", "payout_busy", "_payout_busy",
+        "_wallet_load_in_progress", "_investment_history_load_in_progress", "_wallet_loading",
+        "_fee_loading", "_transfer_submitting", "review_busy", "_market_loading",
     )
 
     def __init__(self, **kwargs):
@@ -124,6 +132,7 @@ class ResponsiveScreen(PullToRefreshMixin, MDScreen):
         self._window_bound = False
         self._request_activity_count = 0
         self._request_activity_lock = threading.RLock()
+        self._request_activity_poll_event = None
         super().__init__(**kwargs)
         # ScreenManager retains visited screens for fast navigation. Keep the
         # global Window binding active only while this screen is on-screen.
@@ -142,8 +151,26 @@ class ResponsiveScreen(PullToRefreshMixin, MDScreen):
 
     def _on_screen_enter(self, *_args) -> None:
         self._sync_request_activity()
+        if self._request_activity_poll_event is None:
+            # Some legacy request flags are ordinary Python attributes, not
+            # Kivy Properties. Poll only the visible screen so those flags also
+            # drive the same branded popup without permanent app-wide timers.
+            self._request_activity_poll_event = Clock.schedule_interval(
+                self._poll_request_activity, 0.12
+            )
+
+    def _poll_request_activity(self, *_args):
+        if not self._is_screen_active():
+            self._request_activity_poll_event = None
+            return False
+        self._sync_request_activity()
+        return True
 
     def _on_screen_leave(self, *_args) -> None:
+        poll_event = self._request_activity_poll_event
+        self._request_activity_poll_event = None
+        if poll_event is not None:
+            poll_event.cancel()
         self._branded_loading_popup.set_active(False)
         self._cancel_layout_refresh()
         self._unbind_window_resize()
@@ -339,3 +366,4 @@ class ResponsiveScreen(PullToRefreshMixin, MDScreen):
         parent_on_leave = getattr(super(), "on_leave", None)
         if callable(parent_on_leave):
             return parent_on_leave(*_args)
+

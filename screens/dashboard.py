@@ -18,14 +18,13 @@ from kivymd.uix.button import MDIconButton
 from kivymd.uix.card import MDCard
 from kivymd.uix.fitimage import FitImage
 from kivymd.uix.label import MDIcon, MDLabel
-from kivymd.uix.screen import MDScreen
+from core.responsive_screen import ResponsiveScreen
 
 from api.client import api_client
 from core.bottom_nav import BottomNavBar
 from core.event_bus import AppEvents
 from core.message_sanitizer import extract_backend_message, sanitize_backend_message
 from core.paystack_checkout import open_paystack_checkout, warmup_paystack_checkout
-from core.pull_refresh import PullToRefreshMixin
 from core.session import session
 from core.screen_actions import submit_background
 from core.popup_manager import show_confirm_dialog, show_custom_dialog, show_message_dialog
@@ -478,7 +477,7 @@ KV = """
                                     adaptive_height: True
 
                                 MDLabel:
-                                    text: "To active agent • total shown before confirm"
+                                    text: "To active agent â€¢ total shown before confirm"
                                     theme_text_color: "Custom"
                                     text_color: 0.78, 0.93, 0.77, 1
                                     font_name: FONT_SEMI
@@ -694,7 +693,7 @@ KV = """
 """
 
 
-class DashboardScreen(PullToRefreshMixin, MDScreen):
+class DashboardScreen(ResponsiveScreen):
     layout_scale = NumericProperty(1.0)
     text_scale = NumericProperty(1.0)
     icon_scale = NumericProperty(1.0)
@@ -706,7 +705,7 @@ class DashboardScreen(PullToRefreshMixin, MDScreen):
     wallet_balance = NumericProperty(0.0)
     balance_loaded = BooleanProperty(False)
     balance_hidden = BooleanProperty(False)
-    balance_display = StringProperty("GHS —")
+    balance_display = StringProperty("GHS â€”")
     is_agent_valid = BooleanProperty(False)
     is_admin_user = BooleanProperty(False)
     notification_badge_text = StringProperty("")
@@ -858,7 +857,7 @@ class DashboardScreen(PullToRefreshMixin, MDScreen):
         if self.balance_hidden:
             self.balance_display = "GHS ****.**" if self.balance_loaded else "GHS ****"
         elif not self.balance_loaded:
-            self.balance_display = "GHS —"
+            self.balance_display = "GHS â€”"
         else:
             self.balance_display = f"GHS {float(self.wallet_balance or 0.0):,.2f}"
 
@@ -1341,7 +1340,7 @@ class DashboardScreen(PullToRefreshMixin, MDScreen):
         else:
             self._update_balance_display()
             self.dashboard_status = (
-                "Couldn’t refresh. Showing your last synced balance."
+                "Couldnâ€™t refresh. Showing your last synced balance."
                 if self.balance_loaded
                 else error_text or "Wallet balance is temporarily unavailable."
             )
@@ -1986,3 +1985,4 @@ class DashboardScreen(PullToRefreshMixin, MDScreen):
 
 
 Builder.load_string(KV)
+
