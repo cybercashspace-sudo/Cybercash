@@ -87,6 +87,19 @@ def test_login_restore_obeys_persisted_remember_me_choice(monkeypatch):
     assert screen.ids["momo_input"].text == ""
 
 
+def test_checkbox_initialization_does_not_overwrite_saved_opt_out(monkeypatch):
+    writes = []
+    monkeypatch.setattr(login.session, "set_remember_me_enabled", lambda enabled: writes.append(enabled))
+
+    class _Harness:
+        remember_me = True
+        _remember_controls_ready = False
+
+    login.LoginScreen.toggle_remember(_Harness(), True, True)
+
+    assert writes == []
+
+
 
 def test_login_persists_number_before_async_request_without_persisting_pin(monkeypatch):
     saved = []
@@ -150,3 +163,4 @@ def test_complete_phone_is_saved_immediately_for_force_close(monkeypatch):
 
     assert saved == [("0241234567", "Ama")]
     assert screen._remember_save_event is None
+
