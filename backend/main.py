@@ -508,6 +508,7 @@ app.include_router(agent_api.router)
 app.include_router(agent_transactions.router)
 app.include_router(payments.router)
 app.include_router(crypto.router)
+app.include_router(crypto.legacy_btc_router)
 app.include_router(paystack.router)
 app.include_router(wallet_topup.router)
 app.include_router(wallet_topup.alias_router)
@@ -560,5 +561,6 @@ async def admin_get_transactions():
 @app.get("/")
 async def root():
     return await app_download.app_download_page()
+
 
 
