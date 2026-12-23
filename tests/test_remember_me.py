@@ -1,5 +1,6 @@
 from screens import login
 import storage
+from core.session import SessionManager
 
 
 def test_remember_me_opt_out_persists_and_removes_saved_number(monkeypatch):
@@ -98,6 +99,27 @@ def test_checkbox_initialization_does_not_overwrite_saved_opt_out(monkeypatch):
     login.LoginScreen.toggle_remember(_Harness(), True, True)
 
     assert writes == []
+
+
+def test_sign_out_clears_auth_but_keeps_remembered_phone(monkeypatch):
+    data = {
+        "access_token": "secret-session-token",
+        "remember_me_enabled": True,
+        "remember_me": {"momo": "0241234567", "first_name": "Ama"},
+    }
+    monkeypatch.setattr(storage, "_read_secure_data", lambda: dict(data))
+
+    def _write(updated):
+        data.clear()
+        data.update(updated)
+
+    monkeypatch.setattr(storage, "_write_secure_data", _write)
+
+    SessionManager().clear_auth()
+
+    assert storage.get_token() == ""
+    assert storage.get_remember_me_enabled() is True
+    assert storage.get_remember_me()["momo"] == "0241234567"
 
 
 
