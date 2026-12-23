@@ -10,6 +10,7 @@ def test_remember_me_opt_out_persists_and_removes_saved_number(monkeypatch):
     def _write(updated):
         data.clear()
         data.update(updated)
+        return True
 
     monkeypatch.setattr(storage, "_write_secure_data", _write)
 
@@ -33,6 +34,7 @@ def test_remember_me_saves_phone_only_and_cleans_legacy_pin(monkeypatch):
     def _write(updated):
         data.clear()
         data.update(updated)
+        return True
 
     monkeypatch.setattr(storage, "_write_secure_data", _write)
 
@@ -62,6 +64,7 @@ def test_remember_me_persists_phone_as_entered_without_pin(monkeypatch):
         on_momo_input = login.LoginScreen.on_momo_input
         _persist_remembered_phone = login.LoginScreen._persist_remembered_phone
         _save_remembered_phone = login.LoginScreen._save_remembered_phone
+        _set_remember_storage_feedback = login.LoginScreen._set_remember_storage_feedback
 
     screen = _Harness()
     login.LoginScreen.on_momo_input(screen, "0241234567")
@@ -179,10 +182,42 @@ def test_complete_phone_is_saved_immediately_for_force_close(monkeypatch):
         _remember_save_event = None
         _remember_pending_phone = ""
         _save_remembered_phone = login.LoginScreen._save_remembered_phone
+        _set_remember_storage_feedback = login.LoginScreen._set_remember_storage_feedback
 
     screen = _Harness()
     login.LoginScreen._persist_remembered_phone(screen, "0241234567")
 
     assert saved == [("0241234567", "Ama")]
     assert screen._remember_save_event is None
+
+
+def test_remember_me_reports_encrypted_storage_write_failure(monkeypatch):
+    monkeypatch.setattr(storage, "_read_secure_data", lambda: {})
+    monkeypatch.setattr(storage, "_write_secure_data", lambda _data: False)
+
+    assert storage.save_remember_me("0241234567") is False
+
+
+def test_login_shows_safe_feedback_when_remember_me_cannot_persist():
+    class _Harness:
+        feedback_text = ""
+        feedback_color = (0.74, 0.76, 0.80, 1)
+
+    screen = _Harness()
+    login.LoginScreen._set_remember_storage_feedback(screen, False)
+
+    assert "securely save your number" in screen.feedback_text.lower()
+    assert "0241234567" not in screen.feedback_text
+    assert "1234" not in screen.feedback_text
+
+
+def test_login_clears_storage_warning_after_successful_retry():
+    class _Harness:
+        feedback_text = "Could not securely save your number on this device. Keep Remember Me on and try again."
+        feedback_color = (0.95, 0.58, 0.42, 1)
+
+    screen = _Harness()
+    login.LoginScreen._set_remember_storage_feedback(screen, True)
+
+    assert screen.feedback_text == ""
 

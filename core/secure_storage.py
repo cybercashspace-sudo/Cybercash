@@ -69,8 +69,8 @@ class SecureStorage:
     def clear_session_expiry(self) -> None:
         clear_session_expiry()
 
-    def save_remember_me(self, momo: str, first_name: str = "") -> None:
-        save_remember_me(momo, first_name=first_name)
+    def save_remember_me(self, momo: str, first_name: str = "") -> bool:
+        return save_remember_me(momo, first_name=first_name)
 
     def get_remember_me(self) -> dict | None:
         return get_remember_me()
@@ -96,3 +96,4 @@ class SecureStorage:
         clear_user()
         clear_session_expiry()
         clear_remember_me()
+

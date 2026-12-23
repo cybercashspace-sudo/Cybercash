@@ -155,13 +155,13 @@ class SessionManager:
         self.privacy_mode = True
         _storage.clear()
 
-    def set_remember_me(self, momo: str, first_name: str = "") -> None:
+    def set_remember_me(self, momo: str, first_name: str = "") -> bool:
         self.remember_me_enabled = True
         self.remember_me = {
             "momo": str(momo or "").strip(),
             "first_name": str(first_name or "").strip(),
         }
-        _storage.save_remember_me(momo, first_name=first_name)
+        return _storage.save_remember_me(momo, first_name=first_name) is True
 
     def clear_remember_me(self) -> None:
         self.remember_me_enabled = False
@@ -204,3 +204,4 @@ class SessionManager:
 
 
 session = SessionManager()
+

@@ -198,12 +198,22 @@ class LoginScreen(ResponsiveScreen):
             return
         try:
             remembered = session.get_remember_me() or {}
-            session.set_remember_me(
+            persisted = session.set_remember_me(
                 self._remember_pending_phone,
                 first_name=str(remembered.get("first_name") or "").strip(),
             )
+            self._set_remember_storage_feedback(persisted)
         except Exception:
-            pass
+            self._set_remember_storage_feedback(False)
+
+    def _set_remember_storage_feedback(self, persisted) -> None:
+        # Never include the number in feedback; only report secure storage status.
+        if persisted is False:
+            self.feedback_text = "Could not securely save your number on this device. Keep Remember Me on and try again."
+            self.feedback_color = (0.95, 0.58, 0.42, 1)
+        elif persisted is True and "securely save your number" in str(self.feedback_text or "").lower():
+            self.feedback_text = ""
+            self.feedback_color = (0.74, 0.76, 0.80, 1)
 
     def submit(self):
         self.login()
@@ -385,12 +395,13 @@ class LoginScreen(ResponsiveScreen):
                 first_name = str(result.get("first_name") or "").strip()
 
         try:
-            session.set_remember_me(
+            persisted = session.set_remember_me(
                 momo_number,
                 first_name=first_name,
             )
+            self._set_remember_storage_feedback(persisted)
         except Exception:
-            pass
+            self._set_remember_storage_feedback(False)
 
     def _go_to_screen(self, screen_name: str, fallback: str = "login") -> bool:
         app = MDApp.get_running_app()

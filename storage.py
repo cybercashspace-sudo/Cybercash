@@ -179,15 +179,15 @@ def _read_secure_data() -> dict:
         return {}
 
 
-def _write_secure_data(data: dict):
+def _write_secure_data(data: dict) -> bool:
     try:
         plaintext = json.dumps(data, separators=(",", ":")).encode("utf-8")
         path = _session_store_path()
         if _is_android():
             _atomic_write(path, _android_encrypt(plaintext))
-            return
+            return True
         if Fernet is None:
-            return
+            return False
         key_path = os.path.join(os.path.dirname(path), KEY_FILE)
         if os.path.exists(key_path):
             with open(key_path, "rb") as key_handle:
@@ -197,9 +197,10 @@ def _write_secure_data(data: dict):
             os.makedirs(os.path.dirname(key_path), exist_ok=True)
             _atomic_write(key_path, key)
         _atomic_write(path, Fernet(key).encrypt(plaintext))
+        return True
     except Exception:
         # Fail closed: do not write tokens or profile data unencrypted.
-        return
+        return False
 def save_token(token: str):
     try:
         data = _read_secure_data()
@@ -280,7 +281,7 @@ def clear_session_expiry():
     save_session_expiry(None)
 
 
-def save_remember_me(momo: str, first_name: str = ""):
+def save_remember_me(momo: str, first_name: str = "") -> bool:
     try:
         data = _read_secure_data()
         data["remember_me"] = {
@@ -291,9 +292,9 @@ def save_remember_me(momo: str, first_name: str = ""):
         # Remove credentials left by older versions.
         data.pop("pin", None)
         data["remember_me"].pop("biometric_enabled", None)
-        _write_secure_data(data)
+        return _write_secure_data(data) is True
     except Exception:
-        pass
+        return False
 
 
 def get_remember_me() -> dict:
@@ -522,3 +523,4 @@ def get_force_login_next_start() -> bool:
         return bool(_read_secure_data().get("force_login_next_start", False))
     except Exception:
         return False
+
