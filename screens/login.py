@@ -33,6 +33,11 @@ class LoginScreen(ResponsiveScreen):
         # and input bindings may fire during widget construction.
         self._remember_save_event = None
         self._remember_pending_phone = ""
+        # KV may dispatch checkbox's initial on_active event while widgets
+        # are being constructed. Ignore it until the persisted preference has
+        # been restored, otherwise a saved opt-out can be overwritten by the
+        # checkbox's default state.
+        self._remember_controls_ready = False
         super().__init__(**kwargs)
         self.controller = AuthController()
         self._login_generation = 0
@@ -70,6 +75,7 @@ class LoginScreen(ResponsiveScreen):
             pin_input.password_visible = False
         self._set_loading(self._login_inflight)
         self._sync_auth_controls()
+        self._remember_controls_ready = True
 
     def on_enter(self):
         self.start_animation()
@@ -212,6 +218,8 @@ class LoginScreen(ResponsiveScreen):
                 active = bool(getattr(value, "active"))
                 break
         self.remember_me = bool(active)
+        if not getattr(self, "_remember_controls_ready", False):
+            return
         remember_event = getattr(self, "_remember_save_event", None)
         if not self.remember_me and remember_event is not None:
             remember_event.cancel()
@@ -463,3 +471,4 @@ _LOGIN_KV = str(Path(__file__).with_name("login.kv"))
 _LOADED_KV_FILES = list(getattr(Builder, "files", []) or [])
 if _LOGIN_KV not in _LOADED_KV_FILES:
     Builder.load_file(_LOGIN_KV)
+
