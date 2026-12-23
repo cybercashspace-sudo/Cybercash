@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import math
 
 import requests
 
@@ -23,6 +24,8 @@ class MarketService(BaseApiService):
             response.raise_for_status()
             market = response.json()
             last_price = float(market.get("lastPrice") or market.get("price") or 0.0)
+            if not math.isfinite(last_price) or last_price <= 0:
+                raise ValueError("Invalid BTC market quote")
             return {
                 "symbol": "BTCUSDT",
                 "network": "Bitcoin",
@@ -33,10 +36,14 @@ class MarketService(BaseApiService):
                 "high_price_usdt": float(market.get("highPrice") or 0.0),
                 "low_price_usdt": float(market.get("lowPrice") or 0.0),
                 "volume_btc": float(market.get("volume") or 0.0),
-                "usd_to_ghs_rate": 12.0,
-                "estimated_ghs_per_btc": last_price * 12.0,
+                # This public exchange fallback only has a USD quote. Never
+                # invent a fiat conversion when the backend FX feed is down.
+                "usd_to_ghs_rate": None,
+                "estimated_ghs_per_btc": None,
+                "fx_updated_at": None,
+                "fx_source": None,
                 "updated_at": datetime.now(timezone.utc).isoformat(),
-                "source": "binance",
+                "source": "binance_public",
             }
         except Exception as exc:
             return {"error": sanitize_backend_message(exc, fallback="Unable to load BTC market data.")}

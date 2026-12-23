@@ -1,8 +1,7 @@
 import json
+import math
 import threading
 from datetime import datetime, timezone
-
-import requests
 
 from kivy.clock import Clock
 from kivy.core.clipboard import Clipboard
@@ -13,9 +12,9 @@ from kivymd.uix.boxlayout import MDBoxLayout
 from kivymd.uix.card import MDCard
 from kivymd.uix.label import MDLabel
 
-from core.message_sanitizer import sanitize_backend_message
 from core.popup_manager import show_confirm_dialog
 from core.screen_actions import ActionScreen
+from services.market_service import MarketService
 
 
 KV = """
@@ -571,6 +570,18 @@ class BTCScreen(ActionScreen):
 
     def on_pre_enter(self):
         self.load_btc_data()
+        event = getattr(self, "_btc_quote_event", None)
+        if event is None:
+            self._btc_quote_event = Clock.schedule_interval(self._refresh_btc_quote, 30)
+
+    def on_leave(self, *_args):
+        event = getattr(self, "_btc_quote_event", None)
+        self._btc_quote_event = None
+        if event is not None:
+            try:
+                event.cancel()
+            except Exception:
+                pass
 
     def on_size(self, *args):
         super().on_size(*args)
@@ -940,37 +951,58 @@ class BTCScreen(ActionScreen):
             container.add_widget(self._build_transaction_card(tx))
 
     def _fetch_market_snapshot(self) -> dict:
-        ok, payload = self._request("GET", "/crypto/market/btc", requires_auth=False)
-        if ok and isinstance(payload, dict) and payload.get("last_price_usdt") is not None:
-            return payload
+        return MarketService().get_btc_snapshot()
+
+    def _refresh_btc_quote(self, *_args) -> None:
+        if getattr(self, "_btc_quote_loading", False):
+            return
+        self._btc_quote_loading = True
+        threading.Thread(target=self._refresh_btc_quote_worker, daemon=True).start()
+
+    def _refresh_btc_quote_worker(self) -> None:
+        payload = self._fetch_market_snapshot()
+        Clock.schedule_once(lambda _dt: self._apply_btc_quote(payload), 0)
+
+    def _apply_btc_quote(self, payload: dict) -> None:
+        self._btc_quote_loading = False
+        if not isinstance(payload, dict) or payload.get("error") or payload.get("last_price_usdt") is None:
+            self.market_status_text = "PRICE FEED UNAVAILABLE"
+            self.market_status_color = [0.94, 0.79, 0.46, 1]
+            # Keep the last verified quote visible during a short provider
+            # outage; the status badge makes clear that it is not live now.
+            return
 
         try:
-            response = requests.get(
-                "https://data-api.binance.vision/api/v3/ticker/24hr?symbol=BTCUSDT",
-                timeout=5,
-            )
-            response.raise_for_status()
-            market = response.json()
-            last_price = float(market.get("lastPrice") or market.get("price") or 0.0)
-            return {
-                "symbol": "BTCUSDT",
-                "network": "Bitcoin",
-                "min_deposit_btc": 0.0001,
-                "withdrawal_fee_btc": 0.00005,
-                "last_price_usdt": last_price,
-                "price_change_percent_24h": float(market.get("priceChangePercent") or 0.0),
-                "high_price_usdt": float(market.get("highPrice") or 0.0),
-                "low_price_usdt": float(market.get("lowPrice") or 0.0),
-                "volume_btc": float(market.get("volume") or 0.0),
-                "usd_to_ghs_rate": None,
-                "estimated_ghs_per_btc": None,
-                "fx_updated_at": None,
-                "fx_source": None,
-                "updated_at": datetime.now(timezone.utc).isoformat(),
-                "source": "binance",
-            }
-        except Exception as exc:
-            return {"error": sanitize_backend_message(exc, fallback="Unable to load BTC market data.")}
+            last_price = float(payload.get("last_price_usdt"))
+            change_percent = float(payload.get("price_change_percent_24h") or 0.0)
+            high_price = float(payload.get("high_price_usdt") or 0.0)
+            low_price = float(payload.get("low_price_usdt") or 0.0)
+            if not math.isfinite(last_price) or last_price <= 0:
+                raise ValueError("Invalid BTC market quote")
+        except (TypeError, ValueError, OverflowError):
+            self.market_status_text = "PRICE FEED UNAVAILABLE"
+            self.market_status_color = [0.94, 0.79, 0.46, 1]
+            return
+
+        estimate = payload.get("estimated_ghs_per_btc")
+        try:
+            estimate = float(estimate) if estimate is not None else 0.0
+            if not math.isfinite(estimate) or estimate <= 0:
+                estimate = 0.0
+        except (TypeError, ValueError, OverflowError):
+            estimate = 0.0
+        self.btc_price_display = f"BTC/USDT {self._format_usd(last_price)}"
+        self.btc_change_display = f"{change_percent:+.2f}% 24h"
+        self.btc_change_color = [0.54, 0.82, 0.67, 1] if change_percent >= 0 else [0.96, 0.47, 0.42, 1]
+        self.market_high_low_display = f"24h: {self._format_usd(high_price)} / {self._format_usd(low_price)}"
+        self.market_last_updated_text = f"Updated {self._friendly_time(str(payload.get('updated_at') or ''))}"
+        self.market_status_text = "MARKET LIVE"
+        self.market_status_color = [0.54, 0.82, 0.67, 1]
+        self._estimated_ghs_per_btc = estimate
+        btc_balance = float(getattr(self, "_btc_balance_value", 0.0) or 0.0)
+        self.fiat_balance_display = (
+            f"~ GHS {btc_balance * estimate:,.2f}" if estimate > 0 else "GHS estimate unavailable"
+        )
 
     def load_btc_data(self, notify: bool = False) -> None:
         if getattr(self, "_loading_btc", False):
@@ -1038,10 +1070,12 @@ class BTCScreen(ActionScreen):
 
         if btc_wallet:
             btc_balance = float(btc_wallet.get("balance") or 0.0)
+            self._btc_balance_value = btc_balance
             self.btc_balance_display = f"{btc_balance:,.8f} BTC"
             self.btc_address = str(btc_wallet.get("address") or "").strip()
             self._set_wallet_state("Wallet ready.", "success")
         else:
+            self._btc_balance_value = 0.0
             self.btc_balance_display = "0.00000000 BTC"
             self.btc_address = "No BTC address yet."
             self._set_wallet_state("No wallet yet. Generate one.", "warning")
