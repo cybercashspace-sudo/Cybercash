@@ -138,7 +138,7 @@
                                 id: remember_me_toggle
                                 size_hint: None, None
                                 size: dp(34 * root.layout_scale), dp(34 * root.layout_scale)
-                                active: True
+                                active: root.remember_me
                                 on_active: root.toggle_remember(*args)
 
                             MDLabel:
@@ -176,3 +176,4 @@
                             text_color: GOLD
                             pos_hint: {"center_x": 0.5}
                             on_release: app.go_to_screen("register")
+
