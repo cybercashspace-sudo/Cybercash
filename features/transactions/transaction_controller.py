@@ -10,8 +10,17 @@ class TransactionController:
     def __init__(self, service: TransactionService | None = None):
         self.service = service or TransactionService()
 
-    def load_transactions(self, *, before_id: int | None = None, limit: int = 100) -> list[dict]:
-        rows = self.service.get_transactions(before_id=before_id, limit=limit)
+    def load_transactions(
+        self,
+        *,
+        before_id: int | None = None,
+        limit: int = 100,
+        is_agent: bool = False,
+    ) -> list[dict]:
+        if is_agent:
+            rows = self.service.get_agent_transactions(before_id=before_id, limit=limit)
+        else:
+            rows = self.service.get_transactions(before_id=before_id, limit=limit)
         return [self.normalize(item) for item in rows]
 
     def load_cached_transactions(self) -> list[dict]:

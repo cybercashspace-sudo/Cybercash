@@ -76,6 +76,48 @@ def test_transaction_service_uses_user_scoped_cursor_endpoint(monkeypatch):
     ]
 
 
+def test_transaction_controller_routes_agent_history_and_normalizes_rows():
+    class _Service:
+        def __init__(self):
+            self.calls = []
+
+        def get_transactions(self, **kwargs):
+            self.calls.append(("user", kwargs))
+            return [{"id": 18, "type": "deposit", "amount": "3.00"}]
+
+        def get_agent_transactions(self, **kwargs):
+            self.calls.append(("agent", kwargs))
+            return [{"id": 9, "type": "commission", "amount": "2.00"}]
+
+    service = _Service()
+    controller = TransactionController(service)
+
+    rows = controller.load_transactions(before_id=12, limit=100, is_agent=True)
+
+    assert service.calls == [("agent", {"before_id": 12, "limit": 100})]
+    assert rows[0]["transaction_id"] == "9"
+    assert rows[0]["type"] == "commission"
+
+
+def test_agent_history_service_uses_initialized_agent_service(monkeypatch):
+    from features.agent.agent_service import AgentService
+    from features.transactions.transaction_service import TransactionService as FeatureTransactionService
+
+    calls = []
+
+    def history_page(self, *, before_id=None, limit=100):
+        calls.append((before_id, limit))
+        return {"transactions": [{"id": 7, "type": "agent_deposit"}]}
+
+    monkeypatch.setattr(AgentService, "transaction_history_page", history_page)
+    service = FeatureTransactionService()
+
+    rows = service.get_agent_transactions(before_id=8, limit=40)
+
+    assert calls == [(8, 40)]
+    assert rows == [{"id": 7, "type": "agent_deposit"}]
+
+
 def test_transaction_history_does_not_read_shared_unscoped_cache():
     service = TransactionService()
 
@@ -137,3 +179,4 @@ def test_transfer_transaction_details_show_authenticated_sender_and_receiver(mon
     assert details["Receiver Number"] == "0242000052"
     assert details["MoMo Number"] == "0242000051"
     assert details["Reference"] == "TRX-7"
+
