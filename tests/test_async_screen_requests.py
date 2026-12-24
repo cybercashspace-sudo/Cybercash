@@ -35,6 +35,19 @@ def test_refresh_and_purchase_paths_do_not_call_request_synchronously():
             assert "self._request(" not in source, f"{path}:{method} must not block the UI thread"
 
 
+def test_pay_bill_submission_uses_authenticated_idempotent_manual_order_api():
+    source = _method_source("screens/pay_bills.py", "submit_bill_payment")
+    assert '"/api/bills/orders"' in source
+    assert '"Idempotency-Key"' in source
+    assert "self._request_async(" in source
+    assert "self._bill_order_in_flight" in source
+    assert "self._request(" not in source
+
+    completion = _method_source("screens/pay_bills.py", "_finish_bill_order")
+    assert "queued for manual completion" in completion
+    assert "self._show_auth_required(message)" in completion
+
+
 def test_dashboard_live_reads_run_concurrently_in_background_workers():
     home_service = Path("features/home/home_service.py").read_text(encoding="utf-8")
     home_method = _method_source("features/home/home_service.py", "get_dashboard")
@@ -52,3 +65,4 @@ def test_dashboard_live_reads_run_concurrently_in_background_workers():
         for start in [dashboard_method.index("submit_background(")]
     )
     assert "Clock.schedule_once" in dashboard_method
+
