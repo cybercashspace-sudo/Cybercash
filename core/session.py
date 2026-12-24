@@ -133,19 +133,28 @@ class SessionManager:
             return False
         return not token_is_expired(token)
 
-    def clear_auth(self) -> None:
+    def clear_auth(self) -> bool:
+        # Clear process memory first. A failed disk write must never leave the
+        # active app authenticated; the caller can keep the next-start guard.
         self.token = ""
         self.refresh_token = ""
         self.expires_at = None
         self.user = None
         clear_auth_data = getattr(_storage, "clear_auth_data", None)
         if callable(clear_auth_data):
-            clear_auth_data()
-        else:
+            try:
+                return clear_auth_data() is True
+            except Exception:
+                return False
+
+        try:
             _storage.clear_token()
             _storage.clear_refresh_token()
             _storage.clear_user()
             _storage.clear_session_expiry()
+            return not _storage.get_token() and not _storage.get_refresh_token()
+        except Exception:
+            return False
 
     def logout(self) -> None:
         self.clear_auth()

@@ -43,7 +43,7 @@ class SecureStorage:
         clear_token()
 
     def clear_auth_data(self) -> bool:
-        return clear_auth_data()
+        return clear_auth_data() is True
 
     def save_refresh_token(self, refresh_token: str) -> None:
         save_refresh_token(refresh_token)

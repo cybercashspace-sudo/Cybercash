@@ -664,9 +664,13 @@ class CyberCashApp(MDApp):
         self.is_agent_active = False
         self.user_role = "user"
         try:
-            session.clear_auth()
+            auth_cleared = session.clear_auth() is True
         except Exception:
-            clear_token()
+            auth_cleared = False
+        if not auth_cleared:
+            # The process is signed out already; keep a durable guard so a
+            # stale encrypted token cannot silently restore after restart.
+            app_storage.save_force_login_next_start(True)
         try:
             notification_manager.clear()
         except Exception:
@@ -1092,12 +1096,25 @@ class CyberCashApp(MDApp):
         startup_requires_login = bool(app_storage.get_force_login_next_start()) or login_required_after_restart(
             previous_run_marker, backgrounded_at, now=time.time()
         )
+        auth_clear_succeeded = True
         if startup_requires_login:
-            self.session_manager.clear_auth()
-        app_storage.save_force_login_next_start(False)
+            auth_clear_succeeded = self.session_manager.clear_auth() is True
+        # Preserve the startup guard when secure deletion fails so the next
+        # launch retries it. Never restore a saved token into this process
+        # after startup has already decided a fresh sign-in is required.
+        app_storage.save_force_login_next_start(not auth_clear_succeeded)
         app_storage.save_app_backgrounded_at(None)
         app_storage.save_app_run_marker(True)
         snapshot = self.session_manager.restore()
+        if startup_requires_login:
+            snapshot.access_token = ""
+            snapshot.refresh_token = ""
+            snapshot.expires_at = None
+            snapshot.user = None
+            self.session_manager.token = ""
+            self.session_manager.refresh_token = ""
+            self.session_manager.expires_at = None
+            self.session_manager.user = None
         self.access_token = snapshot.access_token
         self.wallet_entry_action = ""
         self.pending_wallet_action = ""

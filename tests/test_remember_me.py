@@ -271,3 +271,17 @@ def test_partial_phone_edit_does_not_replace_last_saved_number(monkeypatch):
     login.LoginScreen._persist_remembered_phone(_Harness(), "0241234")
     assert writes == []
 
+def test_clear_auth_reports_secure_store_failure_and_clears_memory(monkeypatch):
+    from core import session as session_module
+
+    manager = SessionManager()
+    manager.token = "in-memory-token"
+    manager.refresh_token = "in-memory-refresh"
+    manager.user = {"id": 12}
+    monkeypatch.setattr(session_module._storage, "clear_auth_data", lambda: False)
+
+    assert manager.clear_auth() is False
+    assert manager.token == ""
+    assert manager.refresh_token == ""
+    assert manager.user is None
+
