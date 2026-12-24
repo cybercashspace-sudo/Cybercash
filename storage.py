@@ -61,8 +61,9 @@ def _is_android() -> bool:
 
 
 def _java_bytes(value: bytes):
-    from jnius import jarray
-    return jarray("b", [byte if byte < 128 else byte - 256 for byte in value])
+    # PyJNIus automatically converts Python bytes to Java byte[] arguments.
+    # It does not export a `jarray` helper; importing one raises ImportError.
+    return bytes(value)
 
 
 def _python_bytes(value) -> bytes:
@@ -71,13 +72,17 @@ def _python_bytes(value) -> bytes:
 
 def _android_keystore_key():
     """Load or create a non-exportable AES key in Android Keystore."""
-    stage = "load Android crypto classes"
+    stage = "import PyJNIus bridge"
     try:
-        from jnius import autoclass, jarray
+        from jnius import autoclass
 
+        stage = "load Java KeyStore class"
         KeyStore = autoclass("java.security.KeyStore")
+        stage = "load Java KeyGenerator class"
         KeyGenerator = autoclass("javax.crypto.KeyGenerator")
+        stage = "load Android KeyProperties class"
         KeyProperties = autoclass("android.security.keystore.KeyProperties")
+        stage = "load Android key specification builder"
         Builder = autoclass("android.security.keystore.KeyGenParameterSpec$Builder")
 
         alias = "org.cybercash.session.aesgcm.v1"
@@ -91,8 +96,8 @@ def _android_keystore_key():
         stage = "create AES-GCM Keystore key"
         purposes = KeyProperties.PURPOSE_ENCRYPT | KeyProperties.PURPOSE_DECRYPT
         builder = Builder(alias, purposes)
-        builder.setBlockModes(jarray("java.lang.String", [KeyProperties.BLOCK_MODE_GCM]))
-        builder.setEncryptionPaddings(jarray("java.lang.String", [KeyProperties.ENCRYPTION_PADDING_NONE]))
+        builder.setBlockModes([KeyProperties.BLOCK_MODE_GCM])
+        builder.setEncryptionPaddings([KeyProperties.ENCRYPTION_PADDING_NONE])
         builder.setRandomizedEncryptionRequired(True)
         generator = KeyGenerator.getInstance("AES", "AndroidKeyStore")
         generator.init(builder.build())
@@ -102,11 +107,13 @@ def _android_keystore_key():
 
 
 def _android_encrypt(raw: bytes) -> bytes:
-    stage = "load Android crypto classes"
+    stage = "import PyJNIus bridge"
     try:
         from jnius import autoclass
 
+        stage = "load Java Cipher class"
         Cipher = autoclass("javax.crypto.Cipher")
+        stage = "load Android Base64 class"
         JavaBase64 = autoclass("android.util.Base64")
         stage = "initialize AES-GCM encryption"
         cipher = Cipher.getInstance("AES/GCM/NoPadding")
@@ -125,12 +132,15 @@ def _android_encrypt(raw: bytes) -> bytes:
 
 
 def _android_decrypt(payload: bytes) -> bytes:
-    stage = "load Android crypto classes"
+    stage = "import PyJNIus bridge"
     try:
         from jnius import autoclass
 
+        stage = "load Java Cipher class"
         Cipher = autoclass("javax.crypto.Cipher")
+        stage = "load Java GCMParameterSpec class"
         GCMParameterSpec = autoclass("javax.crypto.spec.GCMParameterSpec")
+        stage = "load Android Base64 class"
         JavaBase64 = autoclass("android.util.Base64")
         stage = "decode encrypted session record"
         fields = payload.decode("ascii").split(":", 2)

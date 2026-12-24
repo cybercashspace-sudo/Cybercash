@@ -1,7 +1,77 @@
 from pathlib import Path
+import sys
 import threading
+from types import ModuleType
 
 import storage
+
+
+def test_java_bytes_uses_supported_pyjnius_byte_conversion():
+    assert storage._java_bytes(b"\x00\x7f\x80\xff") == b"\x00\x7f\x80\xff"
+
+
+def test_android_keystore_does_not_import_jarray(monkeypatch):
+    calls = {}
+    expected_key = object()
+
+    class _Store:
+        def load(self, *_args):
+            return None
+
+        def getKey(self, *_args):
+            return None
+
+    class _KeyStore:
+        @staticmethod
+        def getInstance(_name):
+            return _Store()
+
+    class _Builder:
+        def __init__(self, _alias, _purposes):
+            pass
+
+        def setBlockModes(self, values):
+            calls["block_modes"] = values
+
+        def setEncryptionPaddings(self, values):
+            calls["paddings"] = values
+
+        def setRandomizedEncryptionRequired(self, _required):
+            return None
+
+        def build(self):
+            return object()
+
+    class _Generator:
+        @staticmethod
+        def getInstance(*_args):
+            return _Generator()
+
+        def init(self, _spec):
+            return None
+
+        def generateKey(self):
+            return expected_key
+
+    class _Properties:
+        PURPOSE_ENCRYPT = 1
+        PURPOSE_DECRYPT = 2
+        BLOCK_MODE_GCM = "GCM"
+        ENCRYPTION_PADDING_NONE = "NoPadding"
+
+    classes = {
+        "java.security.KeyStore": _KeyStore,
+        "javax.crypto.KeyGenerator": _Generator,
+        "android.security.keystore.KeyProperties": _Properties,
+        "android.security.keystore.KeyGenParameterSpec$Builder": _Builder,
+    }
+    fake_jnius = ModuleType("jnius")
+    fake_jnius.autoclass = classes.__getitem__
+    monkeypatch.setitem(sys.modules, "jnius", fake_jnius)
+
+    assert storage._android_keystore_key() is expected_key
+    assert calls["block_modes"] == ["GCM"]
+    assert calls["paddings"] == ["NoPadding"]
 
 
 def test_concurrent_atomic_writes_use_unique_temp_files(tmp_path, monkeypatch):
