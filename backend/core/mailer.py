@@ -12,6 +12,7 @@ from fastapi_mail import ConnectionConfig, FastMail, MessageSchema
 from pydantic import EmailStr
 
 from backend.core.config import settings
+from core.message_sanitizer import sanitize_backend_message
 
 logger = logging.getLogger(__name__)
 _RESEND_API_URL = "https://api.resend.com/emails"
@@ -22,7 +23,7 @@ _BRAND_MARKER = "<!-- cyber-cash-branded-email-v1 -->"
 
 def _brand_email(subject: str, body: str) -> tuple[str, str]:
     """Apply the shared brand wrapper once to every outgoing HTML email."""
-    clean_subject = str(subject or "Notification").strip()
+    clean_subject = sanitize_backend_message(subject, fallback="CYBER CASH account notification")
     if re.search(r"cyber\s*cash", clean_subject, flags=re.IGNORECASE):
         clean_subject = re.sub(r"cyber\s*cash", _BRAND_NAME, clean_subject, flags=re.IGNORECASE)
     else:
