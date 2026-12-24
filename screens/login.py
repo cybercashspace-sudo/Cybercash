@@ -38,6 +38,7 @@ class LoginScreen(ResponsiveScreen):
         self._login_inflight = False
         self._active = False
         self._syncing_momo_input = False
+        self._syncing_remember_toggle = False
         self._navigation_retry_event = None
         self._navigation_retry_target = ""
         self._navigation_retry_attempts = 0
@@ -94,6 +95,16 @@ class LoginScreen(ResponsiveScreen):
             widget.text = str(value or "")
 
     def _restore_remembered_identity(self) -> None:
+        self._set_text("", "momo_input")
+        try:
+            remember_enabled = bool(session.get_remember_me_enabled())
+        except Exception:
+            remember_enabled = True
+        self.remember_me = remember_enabled
+        if not remember_enabled:
+            logger.debug("Remember Me is disabled; no phone number was restored.")
+            return
+
         try:
             remembered = session.get_remember_me() or {}
         except Exception:
@@ -127,10 +138,14 @@ class LoginScreen(ResponsiveScreen):
         if remember_toggle is None:
             remember_toggle = self.ids.get("remember_me_toggle")
         if remember_toggle is not None:
-            if hasattr(remember_toggle, "checked"):
-                remember_toggle.checked = self.remember_me
-            elif hasattr(remember_toggle, "active"):
-                remember_toggle.active = self.remember_me
+            self._syncing_remember_toggle = True
+            try:
+                if hasattr(remember_toggle, "checked"):
+                    remember_toggle.checked = self.remember_me
+                elif hasattr(remember_toggle, "active"):
+                    remember_toggle.active = self.remember_me
+            finally:
+                self._syncing_remember_toggle = False
 
     def toggle_password(self):
         self.password_visible = not self.password_visible
@@ -160,6 +175,8 @@ class LoginScreen(ResponsiveScreen):
         self.login()
 
     def toggle_remember(self, *args):
+        if getattr(self, "_syncing_remember_toggle", False):
+            return
         active = False
         for value in reversed(args):
             if isinstance(value, bool):
@@ -169,14 +186,25 @@ class LoginScreen(ResponsiveScreen):
                 active = bool(getattr(value, "active"))
                 break
         self.remember_me = bool(active)
-        if not self.remember_me:
+        try:
+            persisted = session.set_remember_me_enabled(self.remember_me) is True
+        except Exception:
+            persisted = False
+        if not persisted:
+            logger.warning("Remember Me preference could not be saved to secure storage.")
             try:
-                if session.clear_remember_me() is not True:
-                    logger.warning("Remember Me opt-out could not be saved to secure storage.")
-                else:
-                    logger.info("Remember Me phone number cleared from secure storage.")
+                self.remember_me = bool(session.get_remember_me_enabled())
             except Exception:
-                logger.warning("Remember Me opt-out failed in secure storage.")
+                self.remember_me = True
+            self._sync_auth_controls()
+            show_message = getattr(self, "show_message", None)
+            if callable(show_message):
+                show_message("Could not save this setting securely. Please try again.")
+            return
+        if not self.remember_me:
+            logger.info("Remember Me was disabled and the saved phone number was cleared.")
+        else:
+            logger.info("Remember Me was enabled.")
         self._sync_auth_controls()
 
     def login(self):
@@ -284,11 +312,6 @@ class LoginScreen(ResponsiveScreen):
                 self.controller.apply_login_result(result, momo_number=momo_number, prepared=True)
                 if self.remember_me:
                     self._save_remember_me(momo_number, result)
-                else:
-                    try:
-                        session.clear_remember_me()
-                    except Exception:
-                        pass
                 self.show_message("Welcome back! You are signed in.")
                 app = MDApp.get_running_app()
                 target_screen = "home"
@@ -414,4 +437,3 @@ _LOGIN_KV = str(Path(__file__).with_name("login.kv"))
 _LOADED_KV_FILES = list(getattr(Builder, "files", []) or [])
 if _LOGIN_KV not in _LOADED_KV_FILES:
     Builder.load_file(_LOGIN_KV)
-

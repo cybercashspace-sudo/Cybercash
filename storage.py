@@ -2,6 +2,7 @@ import os
 import base64
 import json
 import hashlib
+import logging
 import time
 import threading
 import uuid
@@ -16,6 +17,31 @@ except Exception:
 TOKEN_EXPIRY_SKEW_SECONDS = 30
 _STORAGE_LOCK = threading.RLock()
 KEY_FILE = ".storage.key"
+_LOGGER = logging.getLogger("cybercash.storage")
+
+
+class _SecureStorageFailure(RuntimeError):
+    """Carries only a safe operation stage and exception class."""
+
+    def __init__(self, stage: str, error_type: str):
+        super().__init__("Secure storage operation failed")
+        self.stage = stage
+        self.error_type = error_type
+
+
+def _log_storage_failure(operation: str, stage: str, error: Exception) -> None:
+    """Log an actionable failure location without logging stored data or URLs."""
+    if isinstance(error, _SecureStorageFailure):
+        stage = error.stage
+        error_type = error.error_type
+    else:
+        error_type = type(error).__name__
+    _LOGGER.error(
+        "Secure session %s failed during %s (%s).",
+        operation,
+        stage,
+        error_type,
+    )
 
 def _session_store_path() -> str:
     app = App.get_running_app()
@@ -45,58 +71,82 @@ def _python_bytes(value) -> bytes:
 
 def _android_keystore_key():
     """Load or create a non-exportable AES key in Android Keystore."""
-    from jnius import autoclass, jarray
+    stage = "load Android crypto classes"
+    try:
+        from jnius import autoclass, jarray
 
-    KeyStore = autoclass("java.security.KeyStore")
-    KeyGenerator = autoclass("javax.crypto.KeyGenerator")
-    KeyProperties = autoclass("android.security.keystore.KeyProperties")
-    Builder = autoclass("android.security.keystore.KeyGenParameterSpec$Builder")
+        KeyStore = autoclass("java.security.KeyStore")
+        KeyGenerator = autoclass("javax.crypto.KeyGenerator")
+        KeyProperties = autoclass("android.security.keystore.KeyProperties")
+        Builder = autoclass("android.security.keystore.KeyGenParameterSpec$Builder")
 
-    alias = "org.cybercash.session.aesgcm.v1"
-    keystore = KeyStore.getInstance("AndroidKeyStore")
-    keystore.load(None, None)
-    key = keystore.getKey(alias, None)
-    if key is not None:
-        return key
+        alias = "org.cybercash.session.aesgcm.v1"
+        stage = "open Android Keystore"
+        keystore = KeyStore.getInstance("AndroidKeyStore")
+        keystore.load(None, None)
+        key = keystore.getKey(alias, None)
+        if key is not None:
+            return key
 
-    purposes = KeyProperties.PURPOSE_ENCRYPT | KeyProperties.PURPOSE_DECRYPT
-    builder = Builder(alias, purposes)
-    builder.setBlockModes(jarray("java.lang.String", [KeyProperties.BLOCK_MODE_GCM]))
-    builder.setEncryptionPaddings(jarray("java.lang.String", [KeyProperties.ENCRYPTION_PADDING_NONE]))
-    builder.setRandomizedEncryptionRequired(True)
-    generator = KeyGenerator.getInstance("AES", "AndroidKeyStore")
-    generator.init(builder.build())
-    return generator.generateKey()
+        stage = "create AES-GCM Keystore key"
+        purposes = KeyProperties.PURPOSE_ENCRYPT | KeyProperties.PURPOSE_DECRYPT
+        builder = Builder(alias, purposes)
+        builder.setBlockModes(jarray("java.lang.String", [KeyProperties.BLOCK_MODE_GCM]))
+        builder.setEncryptionPaddings(jarray("java.lang.String", [KeyProperties.ENCRYPTION_PADDING_NONE]))
+        builder.setRandomizedEncryptionRequired(True)
+        generator = KeyGenerator.getInstance("AES", "AndroidKeyStore")
+        generator.init(builder.build())
+        return generator.generateKey()
+    except Exception as exc:
+        raise _SecureStorageFailure(stage, type(exc).__name__) from None
 
 
 def _android_encrypt(raw: bytes) -> bytes:
-    from jnius import autoclass
+    stage = "load Android crypto classes"
+    try:
+        from jnius import autoclass
 
-    Cipher = autoclass("javax.crypto.Cipher")
-    JavaBase64 = autoclass("android.util.Base64")
-    cipher = Cipher.getInstance("AES/GCM/NoPadding")
-    cipher.init(Cipher.ENCRYPT_MODE, _android_keystore_key())
-    iv = _python_bytes(cipher.getIV())
-    encrypted = _python_bytes(cipher.doFinal(_java_bytes(raw)))
-    encoded_iv = str(JavaBase64.encodeToString(_java_bytes(iv), JavaBase64.NO_WRAP)).strip()
-    encoded_data = str(JavaBase64.encodeToString(_java_bytes(encrypted), JavaBase64.NO_WRAP)).strip()
-    return ("CCKS1:" + encoded_iv + ":" + encoded_data).encode("ascii")
+        Cipher = autoclass("javax.crypto.Cipher")
+        JavaBase64 = autoclass("android.util.Base64")
+        stage = "initialize AES-GCM encryption"
+        cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, _android_keystore_key())
+        iv = _python_bytes(cipher.getIV())
+        stage = "encrypt session record"
+        encrypted = _python_bytes(cipher.doFinal(_java_bytes(raw)))
+        stage = "encode encrypted session record"
+        encoded_iv = str(JavaBase64.encodeToString(_java_bytes(iv), JavaBase64.NO_WRAP)).strip()
+        encoded_data = str(JavaBase64.encodeToString(_java_bytes(encrypted), JavaBase64.NO_WRAP)).strip()
+        return ("CCKS1:" + encoded_iv + ":" + encoded_data).encode("ascii")
+    except Exception as exc:
+        if isinstance(exc, _SecureStorageFailure):
+            raise
+        raise _SecureStorageFailure(stage, type(exc).__name__) from None
 
 
 def _android_decrypt(payload: bytes) -> bytes:
-    from jnius import autoclass
+    stage = "load Android crypto classes"
+    try:
+        from jnius import autoclass
 
-    Cipher = autoclass("javax.crypto.Cipher")
-    GCMParameterSpec = autoclass("javax.crypto.spec.GCMParameterSpec")
-    JavaBase64 = autoclass("android.util.Base64")
-    fields = payload.decode("ascii").split(":", 2)
-    if len(fields) != 3 or fields[0] != "CCKS1":
-        raise ValueError("Unsupported encrypted session format")
-    iv = _python_bytes(JavaBase64.decode(fields[1], JavaBase64.NO_WRAP))
-    encrypted = _python_bytes(JavaBase64.decode(fields[2], JavaBase64.NO_WRAP))
-    cipher = Cipher.getInstance("AES/GCM/NoPadding")
-    cipher.init(Cipher.DECRYPT_MODE, _android_keystore_key(), GCMParameterSpec(128, _java_bytes(iv)))
-    return _python_bytes(cipher.doFinal(_java_bytes(encrypted)))
+        Cipher = autoclass("javax.crypto.Cipher")
+        GCMParameterSpec = autoclass("javax.crypto.spec.GCMParameterSpec")
+        JavaBase64 = autoclass("android.util.Base64")
+        stage = "decode encrypted session record"
+        fields = payload.decode("ascii").split(":", 2)
+        if len(fields) != 3 or fields[0] != "CCKS1":
+            raise ValueError("Unsupported encrypted session format")
+        iv = _python_bytes(JavaBase64.decode(fields[1], JavaBase64.NO_WRAP))
+        encrypted = _python_bytes(JavaBase64.decode(fields[2], JavaBase64.NO_WRAP))
+        stage = "initialize AES-GCM decryption"
+        cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.DECRYPT_MODE, _android_keystore_key(), GCMParameterSpec(128, _java_bytes(iv)))
+        stage = "decrypt session record"
+        return _python_bytes(cipher.doFinal(_java_bytes(encrypted)))
+    except Exception as exc:
+        if isinstance(exc, _SecureStorageFailure):
+            raise
+        raise _SecureStorageFailure(stage, type(exc).__name__) from None
 
 
 def _atomic_write(path: str, payload: bytes) -> None:
@@ -121,15 +171,18 @@ def _atomic_write(path: str, payload: bytes) -> None:
 
 
 def _read_secure_data() -> dict:
+    stage = "resolve session location"
     path = _session_store_path()
     if not os.path.exists(path):
         return {}
 
     try:
+        stage = "read encrypted session record"
         with open(path, "rb") as handle:
             encrypted_data = handle.read()
         if _is_android():
             if encrypted_data.startswith(b"CCKS1:"):
+                stage = "Android Keystore decryption"
                 plaintext = _android_decrypt(encrypted_data)
                 try:
                     os.remove(os.path.join(os.path.dirname(path), KEY_FILE))
@@ -138,6 +191,7 @@ def _read_secure_data() -> dict:
             else:
                 # Migrate the previous app's local JSON session once into
                 # Android Keystore encryption, then remove its adjacent key.
+                stage = "legacy session migration"
                 try:
                     legacy_key_path = os.path.join(os.path.dirname(path), KEY_FILE)
                     if Fernet is not None and os.path.exists(legacy_key_path):
@@ -155,7 +209,8 @@ def _read_secure_data() -> dict:
                     except OSError:
                         pass
                     return payload
-                except Exception:
+                except Exception as exc:
+                    _log_storage_failure("migration", stage, exc)
                     # If migration cannot encrypt an old session, discard it
                     # so legacy plaintext credentials are not left on disk.
                     if not encrypted_data.startswith(b"CCKS1:"):
@@ -177,33 +232,45 @@ def _read_secure_data() -> dict:
             with open(key_path, "rb") as key_handle:
                 plaintext = Fernet(key_handle.read()).decrypt(encrypted_data)
 
+        stage = "decode session record"
         payload = json.loads(plaintext.decode("utf-8"))
         return payload if isinstance(payload, dict) else {}
-    except Exception:
+    except Exception as exc:
+        _log_storage_failure("read", stage, exc)
         return {}
 
 
 def _write_secure_data(data: dict) -> bool:
+    stage = "serialize session data"
     try:
         plaintext = json.dumps(data, separators=(",", ":")).encode("utf-8")
+        stage = "resolve session location"
         path = _session_store_path()
         if _is_android():
-            _atomic_write(path, _android_encrypt(plaintext))
+            stage = "Android Keystore encryption"
+            encrypted = _android_encrypt(plaintext)
+            stage = "atomic encrypted session write"
+            _atomic_write(path, encrypted)
             return True
         if Fernet is None:
+            _LOGGER.error("Secure session write failed: encryption support is unavailable.")
             return False
         key_path = os.path.join(os.path.dirname(path), KEY_FILE)
         if os.path.exists(key_path):
+            stage = "read local encryption key"
             with open(key_path, "rb") as key_handle:
                 key = key_handle.read()
         else:
             key = Fernet.generate_key()
+            stage = "write local encryption key"
             os.makedirs(os.path.dirname(key_path), exist_ok=True)
             _atomic_write(key_path, key)
+        stage = "encrypt session record"
         _atomic_write(path, Fernet(key).encrypt(plaintext))
         return True
-    except Exception:
+    except Exception as exc:
         # Fail closed: do not write tokens or profile data unencrypted.
+        _log_storage_failure("write", stage, exc)
         return False
 def save_token(token: str):
     try:

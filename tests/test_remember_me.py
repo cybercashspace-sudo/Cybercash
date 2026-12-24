@@ -67,6 +67,7 @@ def test_login_restore_uses_saved_number_and_checked_default(monkeypatch):
         ids = {"momo_input": _Field()}
         _set_text = login.LoginScreen._set_text
 
+    monkeypatch.setattr(login.session, "get_remember_me_enabled", lambda: True)
     monkeypatch.setattr(login.session, "get_remember_me", lambda: {"momo": "0241234567"})
     screen = _Harness()
     login.LoginScreen._restore_remembered_identity(screen)
@@ -82,6 +83,7 @@ def test_login_restore_defaults_checked_without_saved_number(monkeypatch):
         ids = {"momo_input": _Field()}
         _set_text = login.LoginScreen._set_text
 
+    monkeypatch.setattr(login.session, "get_remember_me_enabled", lambda: True)
     monkeypatch.setattr(login.session, "get_remember_me", lambda: {})
     screen = _Harness()
     login.LoginScreen._restore_remembered_identity(screen)
@@ -89,34 +91,57 @@ def test_login_restore_defaults_checked_without_saved_number(monkeypatch):
     assert screen.ids["momo_input"].text == ""
 
 
-def test_unchecking_remember_me_clears_saved_identity(monkeypatch):
-    cleared = []
-    monkeypatch.setattr(login.session, "clear_remember_me", lambda: cleared.append(True))
+def test_remember_me_off_persists_choice_and_clears_saved_identity(monkeypatch):
+    choices = []
+    monkeypatch.setattr(login.session, "set_remember_me_enabled", lambda enabled: choices.append(enabled) or True)
 
     class _Harness:
         remember_me = True
+        _syncing_remember_toggle = False
         ids = {}
         _sync_auth_controls = lambda self: None
 
     screen = _Harness()
     login.LoginScreen.toggle_remember(screen, object(), False)
     assert screen.remember_me is False
-    assert cleared == [True]
+    assert choices == [False]
 
 
-def test_remember_me_clear_failure_is_logged_without_identity(monkeypatch, caplog):
-    monkeypatch.setattr(login.session, "clear_remember_me", lambda: False)
+def test_remember_me_off_restores_persisted_choice_if_write_fails(monkeypatch, caplog):
+    monkeypatch.setattr(login.session, "set_remember_me_enabled", lambda _enabled: False)
+    monkeypatch.setattr(login.session, "get_remember_me_enabled", lambda: True)
 
     class _Harness:
         remember_me = True
+        _syncing_remember_toggle = False
         ids = {}
         _sync_auth_controls = lambda self: None
 
+    screen = _Harness()
     with caplog.at_level("WARNING", logger="cybercash.app"):
-        login.LoginScreen.toggle_remember(_Harness(), False)
+        login.LoginScreen.toggle_remember(screen, False)
 
-    assert "opt-out could not be saved" in caplog.text
+    assert "preference could not be saved" in caplog.text
+    assert screen.remember_me is True
     assert "024" not in caplog.text
+
+
+def test_remember_me_off_survives_login_screen_reentry(monkeypatch):
+    class _Field:
+        text = "old-number"
+
+    class _Harness:
+        remember_me = True
+        ids = {"momo_input": _Field()}
+        _set_text = login.LoginScreen._set_text
+
+    monkeypatch.setattr(login.session, "get_remember_me_enabled", lambda: False)
+    monkeypatch.setattr(login.session, "get_remember_me", lambda: {"momo": "0241234567"})
+    screen = _Harness()
+    login.LoginScreen._restore_remembered_identity(screen)
+
+    assert screen.remember_me is False
+    assert screen.ids["momo_input"].text == ""
 
 
 def test_sign_out_clears_auth_but_keeps_remembered_phone(monkeypatch):
@@ -197,6 +222,24 @@ def test_remember_me_reports_encrypted_storage_write_failure(monkeypatch):
     assert storage.save_remember_me("0241234567") is False
 
 
+def test_secure_storage_failure_log_has_stage_without_sensitive_exception(monkeypatch, caplog, tmp_path):
+    monkeypatch.setattr(storage, "_is_android", lambda: True)
+    monkeypatch.setattr(storage, "_session_store_path", lambda: str(tmp_path / "session.json"))
+
+    def _fail_encryption(_payload):
+        raise RuntimeError("sensitive phone 0241234567 must not be logged")
+
+    monkeypatch.setattr(storage, "_android_encrypt", _fail_encryption)
+
+    with caplog.at_level("ERROR", logger="cybercash.storage"):
+        assert storage._write_secure_data({"remember_me": {"momo": "0241234567"}}) is False
+
+    assert "Android Keystore encryption" in caplog.text
+    assert "RuntimeError" in caplog.text
+    assert "0241234567" not in caplog.text
+    assert "sensitive phone" not in caplog.text
+
+
 def test_remember_preference_write_failure_does_not_claim_opt_out(monkeypatch):
     from core import session as session_module
 
@@ -210,17 +253,42 @@ def test_remember_preference_write_failure_does_not_claim_opt_out(monkeypatch):
     assert manager.remember_me == {"momo": "0241234567"}
 
 
-def test_checkbox_toggle_does_not_clear_saved_identity_when_enabled(monkeypatch):
-    cleared = []
-    monkeypatch.setattr(login.session, "clear_remember_me", lambda: cleared.append(True))
+def test_checkbox_toggle_on_persists_choice(monkeypatch):
+    choices = []
+    monkeypatch.setattr(login.session, "set_remember_me_enabled", lambda enabled: choices.append(enabled) or True)
     class _Harness:
         remember_me = False
+        _syncing_remember_toggle = False
         ids = {}
         _sync_auth_controls = lambda self: None
     screen = _Harness()
     login.LoginScreen.toggle_remember(screen, True)
     assert screen.remember_me is True
-    assert cleared == []
+    assert choices == [True]
+
+
+def test_programmatic_checkbox_sync_does_not_write_preference(monkeypatch):
+    writes = []
+    monkeypatch.setattr(login.session, "set_remember_me_enabled", lambda enabled: writes.append(enabled) or True)
+
+    class _Harness:
+        remember_me = False
+        password_visible = False
+        ids = {}
+
+    screen = _Harness()
+
+    class _Checkbox:
+        active = True
+
+        def __setattr__(self, name, value):
+            object.__setattr__(self, name, value)
+            if name == "active":
+                login.LoginScreen.toggle_remember(screen, self, value)
+
+    screen.ids = {"remember_me_toggle": _Checkbox()}
+    login.LoginScreen._sync_auth_controls(screen)
+    assert writes == []
 
 
 def test_partial_phone_edit_does_not_write_remembered_number(monkeypatch):
@@ -266,4 +334,3 @@ def test_remembered_number_cache_changes_only_after_secure_write(monkeypatch):
     assert manager.set_remember_me("0241234567", first_name="Ama") is False
     assert manager.remember_me_enabled is False
     assert manager.remember_me is None
-
