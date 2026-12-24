@@ -72,8 +72,8 @@ def test_android_keystore_does_not_import_jarray(monkeypatch):
     monkeypatch.setitem(sys.modules, "jnius", fake_jnius)
 
     assert storage._android_keystore_key() is expected_key
-    assert calls["block_modes"] == ["GCM"]
-    assert calls["paddings"] == ["NoPadding"]
+    assert calls["block_modes"] == "GCM"
+    assert calls["paddings"] == "NoPadding"
 
 
 def test_android_keystore_reports_the_exact_key_configuration_stage(monkeypatch):

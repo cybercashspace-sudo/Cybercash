@@ -117,10 +117,13 @@ def _android_keystore_key():
         purposes = KeyProperties.PURPOSE_ENCRYPT | KeyProperties.PURPOSE_DECRYPT
         builder = Builder(alias, purposes)
         stage = "configure AES-GCM Keystore block mode"
-        builder.setBlockModes([str(KeyProperties.BLOCK_MODE_GCM)])
+        # These Android builder methods are Java varargs (String...). Pass
+        # each string directly so PyJNIus packs the varargs as String[],
+        # instead of treating a Python list as one nested array argument.
+        builder.setBlockModes(str(KeyProperties.BLOCK_MODE_GCM))
         stage = "configure AES-GCM Keystore padding"
         builder.setEncryptionPaddings(
-            [str(KeyProperties.ENCRYPTION_PADDING_NONE)]
+            str(KeyProperties.ENCRYPTION_PADDING_NONE)
         )
         # Android Keystore requires randomized IVs for AES-GCM by default.
         # Keep the requirement explicit so the persisted phone remains
