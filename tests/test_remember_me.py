@@ -109,8 +109,10 @@ def test_remember_me_clear_failure_is_logged_without_identity(monkeypatch, caplo
 
     class _Harness:
         remember_me = True
+        password_visible = False
         ids = {}
         _sync_auth_controls = lambda self: None
+        show_message = lambda self, _message: None
 
     with caplog.at_level("WARNING", logger="cybercash.app"):
         login.LoginScreen.toggle_remember(_Harness(), False)
@@ -321,6 +323,7 @@ def test_toggle_persists_enabled_preference_without_clearing_number(monkeypatch)
 def test_toggle_storage_failure_restores_durable_preference(monkeypatch):
     class _Harness:
         remember_me = True
+        password_visible = False
         ids = {}
         _sync_auth_controls = lambda self: None
         show_message = lambda self, _message: None
@@ -339,6 +342,7 @@ def test_programmatic_toggle_sync_does_not_write_preference(monkeypatch):
         active = True
     class _Harness:
         remember_me = False
+        password_visible = False
         _syncing_remember_toggle = False
         ids = {"remember_me_toggle": _Toggle()}
 
