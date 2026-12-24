@@ -229,3 +229,30 @@ async def test_transfer_received_email_has_registered_parties_amount_reference_a
 )
 def test_transaction_types_have_user_friendly_notification_labels(transaction_type, expected_label):
     assert notification._humanize_transaction_type(transaction_type) == expected_label
+
+@pytest.mark.asyncio
+async def test_user_email_rejects_corrupted_message_and_backend_subject(monkeypatch):
+    sends = []
+
+    async def fake_send_email(subject, recipients, body):
+        sends.append((subject, recipients, body))
+        return {"status": "queued", "provider": "email"}
+
+    monkeypatch.setattr(notification, "send_email", fake_send_email)
+    user = SimpleNamespace(id=11, email="customer@example.com")
+
+    result = await notification.NotificationService().send_to_user(
+        user,
+        "no('';lko{]a11" + chr(224) + "`$)",
+        subject="OperationalError: postgresql://private:secret@db.example/app",
+    )
+
+    assert result["status"] == "queued"
+    assert len(sends) == 1
+    subject, recipients, body = sends[0]
+    assert subject == "Something went wrong on the server. Please try again."
+    assert recipients == ["customer@example.com"]
+    assert "A CYBER CASH account update is available." in body
+    assert "private:secret" not in subject + body
+    assert "postgresql://" not in subject + body
+
