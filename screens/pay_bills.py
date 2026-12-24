@@ -254,7 +254,7 @@ class PayBillsScreen(ActionScreen):
                 message += f"\nAmount: {currency} {formatted_amount}"
         if reference:
             message += f"\nReference: {reference}"
-        message += "\nOur team has been notified by email. We will update the order when it is completed."
+        message += "\nAn email with these details is queued for our operations team. We will update the order when it is completed."
         self._set_feedback(message, "success")
 
 
