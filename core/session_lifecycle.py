@@ -31,16 +31,15 @@ def previous_process_was_unclean(run_marker) -> bool:
 
 
 def login_required_after_restart(run_marker, backgrounded_at, *, now=None, timeout=SESSION_IDLE_TIMEOUT_SECONDS) -> bool:
-    """Require login after a process restart; handle five-minute idle in resume.
+    """Require login after a process exit or an expired background interval.
 
-    Android does not reliably distinguish a user force-stop from the OS
-    reclaiming a background process. The persisted run marker is therefore a
-    secure restart boundary: any new process must authenticate again. A still-
-    running process uses ``background_idle_expired`` on resume and remains
-    signed in when the background interval is shorter than five minutes.
-    ``backgrounded_at`` is kept in this signature for compatibility with the
-    startup call and for callers that record lifecycle diagnostics.
+    A process reclaimed by Android during a short background interval may
+    resume its authenticated session. A missing timestamp means the previous
+    process ended while foregrounded (or could not record a pause), so login is
+    required as a safe default.
     """
-    del backgrounded_at, now, timeout
-    return previous_process_was_unclean(run_marker)
-
+    if not previous_process_was_unclean(run_marker):
+        return False
+    if backgrounded_at in {None, ""}:
+        return True
+    return background_idle_expired(backgrounded_at, now=now, timeout=timeout)

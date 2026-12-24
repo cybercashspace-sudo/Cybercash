@@ -95,14 +95,9 @@ def test_app_wires_timeout_to_pause_resume_and_unclean_startup():
     assert "request_startup_route" in call_names(methods["on_start"])
 
 
-def test_restart_requires_login_after_force_close_even_if_background_was_short():
+def test_restart_requires_login_only_for_force_close_or_expired_background():
     paused_at = 20_000.0
     assert login_required_after_restart(True, None, now=paused_at)
-    # A process restart cannot be distinguished from Android force-stop. The
-    # short-background exception applies only when the same process resumes.
-    assert login_required_after_restart(True, paused_at, now=paused_at + 1)
-    assert login_required_after_restart(True, paused_at, now=paused_at + 299.9)
+    assert not login_required_after_restart(True, paused_at, now=paused_at + 299.9)
     assert login_required_after_restart(True, paused_at, now=paused_at + 300)
     assert not login_required_after_restart(False, None, now=paused_at)
-
-
