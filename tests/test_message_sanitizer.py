@@ -1,6 +1,7 @@
 import unittest
 
 from core.message_sanitizer import (
+    DEFAULT_FALLBACK_MESSAGE,
     GENERIC_SERVER_MESSAGE,
     extract_backend_message,
     sanitize_backend_message,
