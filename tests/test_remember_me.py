@@ -67,6 +67,7 @@ def test_login_restore_uses_saved_number_and_checked_default(monkeypatch):
         ids = {"momo_input": _Field()}
         _set_text = login.LoginScreen._set_text
 
+    monkeypatch.setattr(login.session, "get_remember_me_enabled", lambda: True)
     monkeypatch.setattr(login.session, "get_remember_me", lambda: {"momo": "0241234567"})
     screen = _Harness()
     login.LoginScreen._restore_remembered_identity(screen)
@@ -82,6 +83,7 @@ def test_login_restore_defaults_checked_without_saved_number(monkeypatch):
         ids = {"momo_input": _Field()}
         _set_text = login.LoginScreen._set_text
 
+    monkeypatch.setattr(login.session, "get_remember_me_enabled", lambda: True)
     monkeypatch.setattr(login.session, "get_remember_me", lambda: {})
     screen = _Harness()
     login.LoginScreen._restore_remembered_identity(screen)
@@ -117,7 +119,7 @@ def test_remember_me_clear_failure_is_logged_without_identity(monkeypatch, caplo
     with caplog.at_level("WARNING", logger="cybercash.app"):
         login.LoginScreen.toggle_remember(_Harness(), False)
 
-    assert "opt-out could not be saved" in caplog.text
+    assert "preference could not be saved securely" in caplog.text
     assert "024" not in caplog.text
 
 
