@@ -58,6 +58,8 @@ on:
       - "storage.py"
       - "core/session_lifecycle.py"
       - "tests/test_session_idle_logout.py"
+      - "tests/test_remember_me.py"
+      - "screens/login.py"
       - "core/environment.py"
       - "core/config.py"
       - "core/popup_manager.py"

@@ -67,6 +67,7 @@ def test_login_restore_uses_saved_number_and_checked_default(monkeypatch):
         ids = {"momo_input": _Field()}
         _set_text = login.LoginScreen._set_text
 
+    monkeypatch.setattr(login.session, "get_remember_me_enabled", lambda: True)
     monkeypatch.setattr(login.session, "get_remember_me", lambda: {"momo": "0241234567"})
     screen = _Harness()
     login.LoginScreen._restore_remembered_identity(screen)
@@ -82,6 +83,7 @@ def test_login_restore_defaults_checked_without_saved_number(monkeypatch):
         ids = {"momo_input": _Field()}
         _set_text = login.LoginScreen._set_text
 
+    monkeypatch.setattr(login.session, "get_remember_me_enabled", lambda: True)
     monkeypatch.setattr(login.session, "get_remember_me", lambda: {})
     screen = _Harness()
     login.LoginScreen._restore_remembered_identity(screen)
@@ -91,7 +93,7 @@ def test_login_restore_defaults_checked_without_saved_number(monkeypatch):
 
 def test_unchecking_remember_me_clears_saved_identity(monkeypatch):
     cleared = []
-    monkeypatch.setattr(login.session, "clear_remember_me", lambda: cleared.append(True))
+    monkeypatch.setattr(login.session, "set_remember_me_enabled", lambda enabled: cleared.append(enabled) or True)
 
     class _Harness:
         remember_me = True
@@ -101,21 +103,23 @@ def test_unchecking_remember_me_clears_saved_identity(monkeypatch):
     screen = _Harness()
     login.LoginScreen.toggle_remember(screen, object(), False)
     assert screen.remember_me is False
-    assert cleared == [True]
+    assert cleared == [False]
 
 
 def test_remember_me_clear_failure_is_logged_without_identity(monkeypatch, caplog):
-    monkeypatch.setattr(login.session, "clear_remember_me", lambda: False)
+    monkeypatch.setattr(login.session, "set_remember_me_enabled", lambda _enabled: False)
 
     class _Harness:
         remember_me = True
+        password_visible = False
         ids = {}
         _sync_auth_controls = lambda self: None
+        show_message = lambda self, _message: None
 
     with caplog.at_level("WARNING", logger="cybercash.app"):
         login.LoginScreen.toggle_remember(_Harness(), False)
 
-    assert "opt-out could not be saved" in caplog.text
+    assert "preference could not be saved securely" in caplog.text
     assert "024" not in caplog.text
 
 
@@ -267,3 +271,86 @@ def test_remembered_number_cache_changes_only_after_secure_write(monkeypatch):
     assert manager.remember_me_enabled is False
     assert manager.remember_me is None
 
+
+
+def test_restore_respects_persisted_remember_me_opt_out(monkeypatch):
+    class _Field:
+        text = "stale-number"
+    class _Harness:
+        remember_me = True
+        ids = {"momo_input": _Field()}
+        _set_text = login.LoginScreen._set_text
+
+    monkeypatch.setattr(login.session, "get_remember_me_enabled", lambda: False)
+    monkeypatch.setattr(login.session, "get_remember_me", lambda: {"momo": "0241234567"})
+    screen = _Harness()
+    login.LoginScreen._restore_remembered_identity(screen)
+
+    assert screen.remember_me is False
+    assert screen.ids["momo_input"].text == ""
+
+
+def test_restore_keeps_number_when_preference_is_enabled(monkeypatch):
+    class _Field:
+        text = ""
+    class _Harness:
+        remember_me = False
+        ids = {"momo_input": _Field()}
+        _set_text = login.LoginScreen._set_text
+
+    monkeypatch.setattr(login.session, "get_remember_me_enabled", lambda: True)
+    monkeypatch.setattr(login.session, "get_remember_me", lambda: {"momo": "0241234567"})
+    screen = _Harness()
+    login.LoginScreen._restore_remembered_identity(screen)
+
+    assert screen.remember_me is True
+    assert screen.ids["momo_input"].text == "0241234567"
+
+
+def test_toggle_persists_enabled_preference_without_clearing_number(monkeypatch):
+    saved = []
+    class _Harness:
+        remember_me = False
+        ids = {}
+        _sync_auth_controls = lambda self: None
+
+    monkeypatch.setattr(login.session, "set_remember_me_enabled", lambda enabled: saved.append(enabled) or True)
+    screen = _Harness()
+    login.LoginScreen.toggle_remember(screen, True)
+
+    assert screen.remember_me is True
+    assert saved == [True]
+
+
+def test_toggle_storage_failure_restores_durable_preference(monkeypatch):
+    class _Harness:
+        remember_me = True
+        password_visible = False
+        ids = {}
+        _sync_auth_controls = lambda self: None
+        show_message = lambda self, _message: None
+
+    monkeypatch.setattr(login.session, "set_remember_me_enabled", lambda _enabled: False)
+    monkeypatch.setattr(login.session, "get_remember_me_enabled", lambda: True)
+    screen = _Harness()
+    login.LoginScreen.toggle_remember(screen, False)
+
+    assert screen.remember_me is True
+
+
+def test_programmatic_toggle_sync_does_not_write_preference(monkeypatch):
+    saved = []
+    class _Toggle:
+        active = True
+    class _Harness:
+        remember_me = False
+        password_visible = False
+        _syncing_remember_toggle = False
+        ids = {"remember_me_toggle": _Toggle()}
+
+    monkeypatch.setattr(login.session, "set_remember_me_enabled", lambda enabled: saved.append(enabled) or True)
+    screen = _Harness()
+    login.LoginScreen._sync_auth_controls(screen)
+
+    assert screen.ids["remember_me_toggle"].active is False
+    assert saved == []

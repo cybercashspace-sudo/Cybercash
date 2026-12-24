@@ -54,8 +54,8 @@ class SessionManager:
         self.refresh_token = _storage.get_refresh_token()
         self.expires_at = _storage.get_session_expiry()
         self.user = self._normalize_user(_storage.get_user())
-        self.remember_me = _storage.get_remember_me()
         self.remember_me_enabled = bool(_storage.get_remember_me_enabled())
+        self.remember_me = _storage.get_remember_me() if self.remember_me_enabled else None
         self.privacy_mode = bool(_storage.get_privacy_mode())
         return SessionSnapshot(
             access_token=self.token,
@@ -225,6 +225,9 @@ class SessionManager:
         return user
 
     def get_remember_me(self) -> dict | None:
+        if not self.get_remember_me_enabled():
+            self.remember_me = None
+            return None
         if self.remember_me is not None:
             return self.remember_me
         self.remember_me = _storage.get_remember_me()

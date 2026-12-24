@@ -32,7 +32,12 @@ class LoginScreen(ResponsiveScreen):
     feedback_color = ColorProperty((0.74, 0.76, 0.80, 1))
 
     def __init__(self, **kwargs):
+        # KV may dispatch the checkbox's initial active value while the base
+        # widget tree is being built. Ignore that synthetic event so an
+        # existing opt-out is never overwritten during app construction.
+        self._syncing_remember_toggle = True
         super().__init__(**kwargs)
+        self._syncing_remember_toggle = False
         self.controller = AuthController()
         self._login_generation = 0
         self._login_inflight = False
@@ -94,19 +99,22 @@ class LoginScreen(ResponsiveScreen):
             widget.text = str(value or "")
 
     def _restore_remembered_identity(self) -> None:
+        # The saved preference is authoritative. Never restore an identifier
+        # after the user has opted out, including after an APK update/restart.
         try:
-            remembered = session.get_remember_me() or {}
+            enabled = session.get_remember_me_enabled() is True
+            remembered = (session.get_remember_me() or {}) if enabled else {}
         except Exception:
+            enabled = False
             remembered = {}
 
-        momo_number = str(remembered.get("momo") or "").strip()
-        if not momo_number:
-            logger.debug("Remember Me has no saved phone number to restore.")
-            return
-
-        self.remember_me = True
+        self.remember_me = enabled
+        momo_number = str(remembered.get("momo") or "").strip() if enabled else ""
         self._set_text(momo_number, "momo_input")
-        logger.info("Remember Me phone number restored from secure storage.")
+        if momo_number:
+            logger.info("Remember Me phone number restored from secure storage.")
+        else:
+            logger.debug("No opted-in Remember Me phone number is available.")
 
     def _sync_auth_controls(self) -> None:
         password_toggle = self.ids.get("password_toggle")
@@ -127,10 +135,15 @@ class LoginScreen(ResponsiveScreen):
         if remember_toggle is None:
             remember_toggle = self.ids.get("remember_me_toggle")
         if remember_toggle is not None:
-            if hasattr(remember_toggle, "checked"):
-                remember_toggle.checked = self.remember_me
-            elif hasattr(remember_toggle, "active"):
-                remember_toggle.active = self.remember_me
+            # Programmatic restoration must not be mistaken for a user choice.
+            self._syncing_remember_toggle = True
+            try:
+                if hasattr(remember_toggle, "checked"):
+                    remember_toggle.checked = self.remember_me
+                elif hasattr(remember_toggle, "active"):
+                    remember_toggle.active = self.remember_me
+            finally:
+                self._syncing_remember_toggle = False
 
     def toggle_password(self):
         self.password_visible = not self.password_visible
@@ -160,6 +173,8 @@ class LoginScreen(ResponsiveScreen):
         self.login()
 
     def toggle_remember(self, *args):
+        if getattr(self, "_syncing_remember_toggle", False):
+            return
         active = False
         for value in reversed(args):
             if isinstance(value, bool):
@@ -168,15 +183,26 @@ class LoginScreen(ResponsiveScreen):
             if hasattr(value, "active"):
                 active = bool(getattr(value, "active"))
                 break
-        self.remember_me = bool(active)
-        if not self.remember_me:
+
+        requested = bool(active)
+        try:
+            persisted = session.set_remember_me_enabled(requested) is True
+        except Exception:
+            persisted = False
+
+        if not persisted:
+            # Keep the visible switch aligned with the last durable preference.
             try:
-                if session.clear_remember_me() is not True:
-                    logger.warning("Remember Me opt-out could not be saved to secure storage.")
-                else:
-                    logger.info("Remember Me phone number cleared from secure storage.")
+                self.remember_me = session.get_remember_me_enabled() is True
             except Exception:
-                logger.warning("Remember Me opt-out failed in secure storage.")
+                self.remember_me = False
+            logger.warning("Remember Me preference could not be saved securely.")
+            self.show_message("We couldn't save this preference. Please try again.")
+        else:
+            self.remember_me = requested
+            if not requested:
+                self._set_text("", "momo_input")
+                logger.info("Remember Me preference and saved phone number cleared.")
         self._sync_auth_controls()
 
     def login(self):
@@ -282,14 +308,14 @@ class LoginScreen(ResponsiveScreen):
             token = str(result.get("access_token", "") or "").strip()
             if token:
                 self.controller.apply_login_result(result, momo_number=momo_number, prepared=True)
+                remember_saved = True
                 if self.remember_me:
-                    self._save_remember_me(momo_number, result)
-                else:
-                    try:
-                        session.clear_remember_me()
-                    except Exception:
-                        pass
-                self.show_message("Welcome back! You are signed in.")
+                    remember_saved = self._save_remember_me(momo_number, result)
+                self.show_message(
+                    "Welcome back! You are signed in."
+                    if not self.remember_me or remember_saved
+                    else "You are signed in, but Remember Me couldn't be saved securely. Enter your number next time."
+                )
                 app = MDApp.get_running_app()
                 target_screen = "home"
                 if app is not None:
@@ -330,10 +356,12 @@ class LoginScreen(ResponsiveScreen):
                 first_name=first_name,
             ) is True:
                 logger.info("Remember Me phone number saved to secure storage.")
-            else:
-                logger.warning("Remember Me phone number could not be saved to secure storage.")
+                return True
+            logger.warning("Remember Me phone number could not be saved to secure storage.")
+            return False
         except Exception:
             logger.warning("Remember Me phone number save failed in secure storage.")
+            return False
 
     def _go_to_screen(self, screen_name: str, fallback: str = "login") -> bool:
         app = MDApp.get_running_app()
