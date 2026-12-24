@@ -120,7 +120,7 @@ def test_paystack_request_stays_on_primary_after_server_error():
 
     assert result["ok"] is False
     assert result["status_code"] == 500
-    assert result["data"] == {"detail": "Paystack secret key is not configured."}
+    assert result["data"] == {"detail": "The payment service is temporarily unavailable. Please try again later."}
     assert api.base_url == "https://primary.test"
     assert api.session.urls == ["https://primary.test/paystack/initiate"]
 
