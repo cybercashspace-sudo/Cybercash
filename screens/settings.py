@@ -18,7 +18,7 @@ from core.bottom_nav import BottomNavBar
 from core.navigation import navigate
 from core.popup_manager import show_confirm_dialog, show_custom_dialog, show_message_dialog
 from core.screen_actions import ActionScreen
-from core.app_updates import open_external_url
+from core.app_updates import installed_app_version, open_external_url
 
 from widgets import GlassCard
 KV = """
@@ -198,7 +198,7 @@ KV = """
                         text_size: self.width, None
 
                     MDLabel:
-                        text: "Version 1.0.2"
+                        text: root.app_version
                         halign: "center"
                         theme_text_color: "Hint"
                         font_size: sp(11 * root.text_scale)
@@ -235,6 +235,7 @@ class SettingsItem(GlassCard):
 class SettingsScreen(ActionScreen):
     is_admin_gate = BooleanProperty(False)
     role_badge = StringProperty("USER MODE")
+    app_version = StringProperty("Version 1.0.3")
 
     def on_kv_post(self, _base_widget):
         super().on_kv_post(_base_widget)
@@ -244,6 +245,8 @@ class SettingsScreen(ActionScreen):
         # Refresh local data
         app = MDApp.get_running_app()
         self.refresh_admin_gate()
+        version_name, _build_number = installed_app_version()
+        self.app_version = f"Version {version_name}"
         self.load_settings()
 
     def _show_popup(self, title: str, message: str, on_close=None):

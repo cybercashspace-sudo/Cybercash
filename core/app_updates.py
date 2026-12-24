@@ -7,8 +7,8 @@ from kivy.utils import platform
 
 # Keep this fallback synchronized with buildozer.spec. Android reads the
 # installed PackageInfo so users with older builds are compared accurately.
-FALLBACK_VERSION_NAME = "1.0.2"
-FALLBACK_BUILD_NUMBER = 2
+FALLBACK_VERSION_NAME = "1.0.3"
+FALLBACK_BUILD_NUMBER = 3
 
 
 def _version_key(value: str) -> tuple[int, ...]:
