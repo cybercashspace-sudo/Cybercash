@@ -104,6 +104,21 @@ def test_unchecking_remember_me_clears_saved_identity(monkeypatch):
     assert cleared == [True]
 
 
+def test_remember_me_clear_failure_is_logged_without_identity(monkeypatch, caplog):
+    monkeypatch.setattr(login.session, "clear_remember_me", lambda: False)
+
+    class _Harness:
+        remember_me = True
+        ids = {}
+        _sync_auth_controls = lambda self: None
+
+    with caplog.at_level("WARNING", logger="cybercash.app"):
+        login.LoginScreen.toggle_remember(_Harness(), False)
+
+    assert "opt-out could not be saved" in caplog.text
+    assert "024" not in caplog.text
+
+
 def test_sign_out_clears_auth_but_keeps_remembered_phone(monkeypatch):
     data = {
         "access_token": "secret-session-token",
@@ -123,6 +138,20 @@ def test_sign_out_clears_auth_but_keeps_remembered_phone(monkeypatch):
     assert storage.get_token() == ""
     assert storage.get_remember_me_enabled() is True
     assert storage.get_remember_me()["momo"] == "0241234567"
+
+
+def test_remember_me_save_failure_is_logged_without_identity(monkeypatch, caplog):
+    monkeypatch.setattr(login.session, "set_remember_me", lambda *args, **kwargs: False)
+
+    class _Harness:
+        def _save_remember_me(self, momo, result):
+            return login.LoginScreen._save_remember_me(self, momo, result)
+
+    with caplog.at_level("WARNING", logger="cybercash.app"):
+        _Harness()._save_remember_me("0241234567", {})
+
+    assert "could not be saved to secure storage" in caplog.text
+    assert "0241234567" not in caplog.text
 
 
 

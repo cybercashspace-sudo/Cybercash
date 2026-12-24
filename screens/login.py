@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 from threading import Thread
 
@@ -15,6 +16,8 @@ from core.popup_manager import show_message_dialog
 from features.auth.auth_controller import AuthController
 from core.responsive_screen import ResponsiveScreen
 from utils.network import normalize_ghana_number
+
+logger = logging.getLogger("cybercash.app")
 
 
 class LoginScreen(ResponsiveScreen):
@@ -98,10 +101,12 @@ class LoginScreen(ResponsiveScreen):
 
         momo_number = str(remembered.get("momo") or "").strip()
         if not momo_number:
+            logger.debug("Remember Me has no saved phone number to restore.")
             return
 
         self.remember_me = True
         self._set_text(momo_number, "momo_input")
+        logger.info("Remember Me phone number restored from secure storage.")
 
     def _sync_auth_controls(self) -> None:
         password_toggle = self.ids.get("password_toggle")
@@ -166,9 +171,12 @@ class LoginScreen(ResponsiveScreen):
         self.remember_me = bool(active)
         if not self.remember_me:
             try:
-                session.clear_remember_me()
+                if session.clear_remember_me() is not True:
+                    logger.warning("Remember Me opt-out could not be saved to secure storage.")
+                else:
+                    logger.info("Remember Me phone number cleared from secure storage.")
             except Exception:
-                pass
+                logger.warning("Remember Me opt-out failed in secure storage.")
         self._sync_auth_controls()
 
     def login(self):
@@ -317,12 +325,15 @@ class LoginScreen(ResponsiveScreen):
                 first_name = str(result.get("first_name") or "").strip()
 
         try:
-            session.set_remember_me(
+            if session.set_remember_me(
                 momo_number,
                 first_name=first_name,
-            )
+            ) is True:
+                logger.info("Remember Me phone number saved to secure storage.")
+            else:
+                logger.warning("Remember Me phone number could not be saved to secure storage.")
         except Exception:
-            pass
+            logger.warning("Remember Me phone number save failed in secure storage.")
 
     def _go_to_screen(self, screen_name: str, fallback: str = "login") -> bool:
         app = MDApp.get_running_app()
