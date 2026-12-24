@@ -369,7 +369,7 @@ async def get_escrow_deals(
                 or getattr(recipient, "phone_number", None)
                 or ""
             ))
-            masked_number = lambda number: f"â€¢â€¢â€¢â€¢{number[-4:]}" if len(number) >= 4 else "Not available"
+            masked_number = lambda number: f"****{number[-4:]}" if len(number) >= 4 else "Not available"
             output.append(
                 {
                     "deal_id": deal.id,

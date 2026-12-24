@@ -349,7 +349,7 @@ class AirtimeScreen(ActionScreen):
         if ok and isinstance(payload, dict):
             tx_id = payload.get("id")
             state = str(payload.get("status") or "").strip().lower()
-            msg = "Your airtime order is processing with iDataGH. Weâ€™ll update the order when delivery is confirmed."
+            msg = "Your airtime order is processing with iDataGH. We will update the order when delivery is confirmed."
             if state == "completed":
                 msg = "Your airtime was delivered successfully."
             elif state == "failed":

@@ -372,7 +372,7 @@ class P2PTransferScreen(ActionScreen):
             return
 
         self.wallet_is_live = False
-        self.wallet_status = "Balance unavailable Â· Tap Refresh"
+        self.wallet_status = "Balance unavailable | Tap Refresh"
         if isinstance(payload, dict) and payload.get("_auth_required"):
             self.wallet_status = "Sign in to view balance"
             self._show_auth_required("Your session may have expired. Sign in again to continue.")

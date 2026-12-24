@@ -732,7 +732,7 @@ class AgentResultsCheckerScreen(_AgentServiceScreen):
             except (TypeError, ValueError):
                 price = 0
             available = bool(record.get("in_stock")) and price > 0
-            self.status_text = f"{self.selected_exam.upper()} Â· GHS {price:.2f} Â· " + ("Available" if available else "Out of stock")
+            self.status_text = f"{self.selected_exam.upper()} | GHS {price:.2f} | " + ("Available" if available else "Out of stock")
         else:
             available = False
             self.status_text = "Choose an exam to view its live price."
@@ -915,7 +915,7 @@ class AgentCashWithdrawalScreen(_AgentServiceScreen):
     submitting = BooleanProperty(False)
     status_text = StringProperty("Enter the registered customer number and cash-out amount.")
     debit_text = StringProperty("GHS 0.00")
-    breakdown_text = StringProperty("Cash-out GHS 0.00  Â·  Fee GHS 0.00")
+    breakdown_text = StringProperty("Cash-out GHS 0.00  |  Fee GHS 0.00")
 
     def on_pre_enter(self, *_args):
         self.submitting = False
@@ -942,7 +942,7 @@ class AgentCashWithdrawalScreen(_AgentServiceScreen):
         fee = round(amount * 0.05, 2)
         total = round(amount + fee, 2)
         self.debit_text = f"GHS {total:,.2f}"
-        self.breakdown_text = f"Cash-out GHS {amount:,.2f}  Â·  Fee GHS {fee:,.2f}"
+        self.breakdown_text = f"Cash-out GHS {amount:,.2f}  |  Fee GHS {fee:,.2f}"
 
     def submit_withdrawal(self):
         if self.submitting:
@@ -996,7 +996,7 @@ class AgentCashDepositScreen(_AgentServiceScreen):
     submitting = BooleanProperty(False)
     status_text = StringProperty("Enter the registered customer number and deposit amount.")
     net_text = StringProperty("GHS 0.00")
-    breakdown_text = StringProperty("Deposit GHS 0.00  Â·  Fee GHS 0.00")
+    breakdown_text = StringProperty("Deposit GHS 0.00  |  Fee GHS 0.00")
 
     def on_pre_enter(self, *_args):
         self.submitting = False
@@ -1023,7 +1023,7 @@ class AgentCashDepositScreen(_AgentServiceScreen):
         fee = round(amount * 0.05, 2)
         net = round(amount - fee, 2)
         self.net_text = f"GHS {net:,.2f}"
-        self.breakdown_text = f"Deposit GHS {amount:,.2f}  Â·  Fee GHS {fee:,.2f}"
+        self.breakdown_text = f"Deposit GHS {amount:,.2f}  |  Fee GHS {fee:,.2f}"
 
     def submit_deposit(self):
         if self.submitting:

@@ -48,6 +48,15 @@ class TestMessageSanitizer(unittest.TestCase):
         message = "Wallet balance could not be refreshed. Please try again."
         self.assertEqual(sanitize_backend_message(message), message)
 
+    def test_mojibake_found_in_wallet_and_service_copy_is_blocked(self):
+        for value in (
+            "Balance unavailable Â· Tap Refresh",
+            "Weâ€™ll update the order when delivery is confirmed.",
+            "Checking agent registration statusâ€¦",
+        ):
+            with self.subTest(value=value):
+                self.assertEqual(sanitize_backend_message(value), DEFAULT_FALLBACK_MESSAGE)
+
 
 if __name__ == "__main__":
     unittest.main()

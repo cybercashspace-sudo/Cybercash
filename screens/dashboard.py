@@ -477,7 +477,7 @@ KV = """
                                     adaptive_height: True
 
                                 MDLabel:
-                                    text: "To active agent â€¢ total shown before confirm"
+                                    text: "To active agent - total shown before confirm"
                                     theme_text_color: "Custom"
                                     text_color: 0.78, 0.93, 0.77, 1
                                     font_name: FONT_SEMI
@@ -705,7 +705,7 @@ class DashboardScreen(ResponsiveScreen):
     wallet_balance = NumericProperty(0.0)
     balance_loaded = BooleanProperty(False)
     balance_hidden = BooleanProperty(False)
-    balance_display = StringProperty("GHS â€”")
+    balance_display = StringProperty("GHS --")
     is_agent_valid = BooleanProperty(False)
     is_admin_user = BooleanProperty(False)
     notification_badge_text = StringProperty("")
@@ -857,7 +857,7 @@ class DashboardScreen(ResponsiveScreen):
         if self.balance_hidden:
             self.balance_display = "GHS ****.**" if self.balance_loaded else "GHS ****"
         elif not self.balance_loaded:
-            self.balance_display = "GHS â€”"
+            self.balance_display = "GHS --"
         else:
             self.balance_display = f"GHS {float(self.wallet_balance or 0.0):,.2f}"
 
@@ -1340,7 +1340,7 @@ class DashboardScreen(ResponsiveScreen):
         else:
             self._update_balance_display()
             self.dashboard_status = (
-                "Couldnâ€™t refresh. Showing your last synced balance."
+                "Could not refresh. Showing your last synced balance."
                 if self.balance_loaded
                 else error_text or "Wallet balance is temporarily unavailable."
             )
