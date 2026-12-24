@@ -19,6 +19,9 @@ on:
       - "core/environment.py"
       - "core/config.py"
       - "core/popup_manager.py"
+      - "core/message_sanitizer.py"
+      - "tests/test_message_sanitizer.py"
+      - "tests/test_api_language.py"
       - "core/bottom_nav.py"
       - "tests/test_idata_service.py"
       - "tests/test_data_bundle_live_catalog.py"
@@ -54,6 +57,9 @@ on:
       - "core/environment.py"
       - "core/config.py"
       - "core/popup_manager.py"
+      - "core/message_sanitizer.py"
+      - "tests/test_message_sanitizer.py"
+      - "tests/test_api_language.py"
       - "tests/test_idata_service.py"
       - "tests/test_data_bundle_live_catalog.py"
       - "tests/test_transactions_click_details.py"
@@ -87,4 +93,4 @@ jobs:
       - name: Run KYC and API connectivity regression tests
         env:
           RUNNING_TESTS: "true"
-        run: xvfb-run -a python -m pytest -q backend/tests/test_notification_email.py backend/tests/test_transaction_email_outbox.py backend/tests/test_otp_routes.py backend/tests/test_agent_kyc_flow.py backend/tests/test_api_client_url_resolution.py backend/tests/test_agent_idata_data_orders.py backend/tests/test_user_idata_bundle_purchase.py backend/tests/test_bill_manual_orders.py backend/tests/test_airtime_purchase.py tests/test_idata_service.py tests/test_data_bundle_live_catalog.py tests/test_async_screen_requests.py tests/test_send_btc_navigation.py tests/test_card_screen_flows.py tests/test_transactions_click_details.py tests/test_session_idle_logout.py
+        run: xvfb-run -a python -m pytest -q backend/tests/test_notification_email.py backend/tests/test_transaction_email_outbox.py backend/tests/test_otp_routes.py backend/tests/test_agent_kyc_flow.py backend/tests/test_api_client_url_resolution.py backend/tests/test_agent_idata_data_orders.py backend/tests/test_user_idata_bundle_purchase.py backend/tests/test_bill_manual_orders.py backend/tests/test_airtime_purchase.py tests/test_idata_service.py tests/test_data_bundle_live_catalog.py tests/test_async_screen_requests.py tests/test_send_btc_navigation.py tests/test_card_screen_flows.py tests/test_transactions_click_details.py tests/test_session_idle_logout.py tests/test_message_sanitizer.py tests/test_api_language.py
