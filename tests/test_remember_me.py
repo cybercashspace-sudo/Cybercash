@@ -89,19 +89,20 @@ def test_login_restore_defaults_checked_without_saved_number(monkeypatch):
     assert screen.ids["momo_input"].text == ""
 
 
-def test_unchecking_remember_me_clears_saved_identity(monkeypatch):
-    cleared = []
-    monkeypatch.setattr(login.session, "clear_remember_me", lambda: cleared.append(True))
+def test_unchecking_remember_me_persists_opt_out(monkeypatch):
+    choices = []
+    monkeypatch.setattr(login.session, "set_remember_me_enabled", choices.append)
 
     class _Harness:
         remember_me = True
+        _syncing_remember_toggle = False
         ids = {}
         _sync_auth_controls = lambda self: None
 
     screen = _Harness()
     login.LoginScreen.toggle_remember(screen, object(), False)
     assert screen.remember_me is False
-    assert cleared == [True]
+    assert choices == [False]
 
 
 def test_sign_out_clears_auth_but_keeps_remembered_phone(monkeypatch):
@@ -181,17 +182,18 @@ def test_remember_preference_write_failure_does_not_claim_opt_out(monkeypatch):
     assert manager.remember_me == {"momo": "0241234567"}
 
 
-def test_checkbox_toggle_does_not_persist_a_separate_preference(monkeypatch):
+def test_checkbox_toggle_persists_user_preference(monkeypatch):
     calls = []
-    monkeypatch.setattr(login.session, "set_remember_me_enabled", lambda *args: calls.append(args))
+    monkeypatch.setattr(login.session, "set_remember_me_enabled", calls.append)
     class _Harness:
         remember_me = True
+        _syncing_remember_toggle = False
         ids = {}
         _sync_auth_controls = lambda self: None
     screen = _Harness()
     login.LoginScreen.toggle_remember(screen, False)
     assert screen.remember_me is False
-    assert calls == []
+    assert calls == [False]
 
 
 def test_partial_phone_edit_does_not_write_remembered_number(monkeypatch):
@@ -237,3 +239,21 @@ def test_remembered_number_cache_changes_only_after_secure_write(monkeypatch):
     assert manager.set_remember_me("0241234567", first_name="Ama") is False
     assert manager.remember_me_enabled is False
     assert manager.remember_me is None
+
+
+def test_remember_me_opt_out_survives_screen_reentry(monkeypatch):
+    class _Field:
+        text = "old-number"
+
+    class _Harness:
+        remember_me = True
+        ids = {"momo_input": _Field()}
+        _set_text = login.LoginScreen._set_text
+
+    monkeypatch.setattr(login.session, "get_remember_me_enabled", lambda: False)
+    monkeypatch.setattr(login.session, "get_remember_me", lambda: {"momo": "0241234567"})
+    screen = _Harness()
+    login.LoginScreen._restore_remembered_identity(screen)
+
+    assert screen.remember_me is False
+    assert screen.ids["momo_input"].text == ""
