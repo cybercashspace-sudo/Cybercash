@@ -1,9 +1,11 @@
 from pathlib import Path
+import logging
 import sys
 import threading
 from types import ModuleType
 
 import storage
+from core.logger import StructuredFormatter
 
 
 def test_java_bytes_uses_supported_pyjnius_byte_conversion():
@@ -72,6 +74,36 @@ def test_android_keystore_does_not_import_jarray(monkeypatch):
     assert storage._android_keystore_key() is expected_key
     assert calls["block_modes"] == ["GCM"]
     assert calls["paddings"] == ["NoPadding"]
+
+
+def test_keystore_failure_stage_survives_safe_log_formatter(monkeypatch):
+    captured = {}
+
+    class _CaptureLogger:
+        def error(self, message, *args):
+            captured["message"] = message
+            captured["args"] = args
+
+    monkeypatch.setattr(storage, "_LOGGER", _CaptureLogger())
+    failure = storage._SecureStorageFailure(
+        "create AES-GCM Keystore key", "SecurityException"
+    )
+    storage._log_storage_failure("write", "ignored", failure)
+
+    record = logging.LogRecord(
+        "cybercash.storage",
+        logging.ERROR,
+        __file__,
+        1,
+        captured["message"],
+        captured["args"],
+        None,
+    )
+    formatted = StructuredFormatter().format(record)
+
+    assert "create AES-GCM Keystore key" in formatted
+    assert "SecurityFailure" in formatted
+    assert "Something went wrong on the server" not in formatted
 
 
 def test_concurrent_atomic_writes_use_unique_temp_files(tmp_path, monkeypatch):

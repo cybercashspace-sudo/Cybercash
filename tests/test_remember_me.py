@@ -235,7 +235,8 @@ def test_secure_storage_failure_log_has_stage_without_sensitive_exception(monkey
         assert storage._write_secure_data({"remember_me": {"momo": "0241234567"}}) is False
 
     assert "Android Keystore encryption" in caplog.text
-    assert "RuntimeError" in caplog.text
+    assert "RuntimeFailure" in caplog.text
+    assert "RuntimeError" not in caplog.text
     assert "0241234567" not in caplog.text
     assert "sensitive phone" not in caplog.text
 

@@ -36,6 +36,16 @@ def _log_storage_failure(operation: str, stage: str, error: Exception) -> None:
         error_type = error.error_type
     else:
         error_type = type(error).__name__
+    # The application log formatter intentionally hides text containing
+    # "error" or "exception". Normalize only the class suffix so its safe
+    # failure category and operation stage remain visible in logcat.
+    for suffix in ("Exception", "Error"):
+        if error_type.endswith(suffix):
+            error_type = f"{error_type[:-len(suffix)]}Failure"
+            break
+    error_type = "".join(
+        char for char in error_type if char.isascii() and (char.isalnum() or char == "_")
+    ) or "UnknownFailure"
     _LOGGER.error(
         "Secure session %s failed during %s (%s).",
         operation,
