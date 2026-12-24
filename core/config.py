@@ -8,6 +8,8 @@ from core.environment import Environment, resolve_api_base_url, resolve_environm
 @dataclass(frozen=True)
 class Config:
     api_base_url: str = ""
+    # CYBER CASH currently ships with English UI copy only.
+    language: str = "en"
     request_timeout: int = 15
     app_name: str = "CYBER CASH"
     cache_ttl: int = 300
@@ -37,3 +39,4 @@ def get_config() -> Config:
 
 
 config = get_config()
+

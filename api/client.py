@@ -1,4 +1,4 @@
-﻿import os
+import os
 import threading
 from urllib.parse import urlsplit
 
@@ -233,6 +233,7 @@ class APIClient:
         last_result = None
         request_headers = dict(headers or {})
         request_headers.setdefault("Content-Type", "application/json")
+        request_headers["Accept-Language"] = app_config.language
         if session.authenticated() and not self._has_auth_header(request_headers):
             request_headers["Authorization"] = f"Bearer {session.token}"
         has_auth_header = self._has_auth_header(request_headers)
@@ -318,6 +319,7 @@ class APIClient:
     ) -> dict:
         """Send authenticated multipart uploads without exposing file bytes in logs."""
         request_headers = dict(headers or {})
+        request_headers["Accept-Language"] = app_config.language
         if session.authenticated() and not self._has_auth_header(request_headers):
             request_headers["Authorization"] = f"Bearer {session.token}"
         has_auth_header = self._has_auth_header(request_headers)
@@ -395,3 +397,4 @@ class APIClient:
 
 
 api_client = APIClient()
+
