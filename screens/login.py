@@ -32,7 +32,12 @@ class LoginScreen(ResponsiveScreen):
     feedback_color = ColorProperty((0.74, 0.76, 0.80, 1))
 
     def __init__(self, **kwargs):
+        # KV may dispatch the checkbox's initial active value while the base
+        # widget tree is being built. Ignore that synthetic event so an
+        # existing opt-out is never overwritten during app construction.
+        self._syncing_remember_toggle = True
         super().__init__(**kwargs)
+        self._syncing_remember_toggle = False
         self.controller = AuthController()
         self._login_generation = 0
         self._login_inflight = False
