@@ -106,8 +106,8 @@ _DOWNLOAD_PAGE = """<!doctype html>
       <li>Cards, investments, loans and escrow services</li>
     </ul>
     <p class="note">Features may depend on account eligibility and service availability.</p>
-    <div id="version" class="version" role="status">Checking for the latest appâ€¦</div>
-    <a id="download" class="button" href="#" aria-disabled="true">Loading downloadâ€¦</a>
+    <div id="version" class="version" role="status">Checking for the latest app...</div>
+    <a id="download" class="button" href="#" aria-disabled="true">Loading download...</a>
     <p id="note" class="note">Use only the official CYBER CASH app. Service availability and eligibility may vary.</p>
   </main>
   <script>
@@ -126,7 +126,11 @@ _DOWNLOAD_PAGE = """<!doctype html>
         button.rel = "noopener noreferrer";
         button.textContent = "Download APK";
         button.setAttribute("aria-disabled", "false");
-        version.textContent = release.version ? "Latest version " + release.version : "Latest Android version";
+        const rawVersion = String(release.version || "").trim();
+        const safeVersion = /^[A-Za-z0-9][A-Za-z0-9.+_-]{0,31}$/.test(rawVersion)
+          ? rawVersion
+          : "";
+        version.textContent = safeVersion ? "Latest version " + safeVersion : "Latest Android version";
         note.textContent = "If prompted, allow your browser to install apps from this source.";
       } catch (_) {
         version.textContent = "";

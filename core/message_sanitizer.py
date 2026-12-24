@@ -32,6 +32,15 @@ def is_safe_english(text: str) -> bool:
     lowered = text.lower()
     if any(marker in lowered for marker in ("traceback", "stack trace", "sqlstate", "errno")):
         return False
+    # User-facing copy must never reveal credentials, connection strings,
+    # internal URLs, or SQL details. Wallet amounts and references stay in
+    # structured success fields and are not passed through this message filter.
+    if re.search(
+        r"authorization\s*:|bearer\s+\S+|(?:api[_ -]?key|password|secret)\s*[:=]|"
+        r"postgres(?:ql)?://|https?://|\bselect\b.+\bfrom\b|\binsert\b.+\binto\b",
+        lowered,
+    ):
+        return False
     return True
 
 
@@ -107,6 +116,13 @@ def sanitize_backend_message(message: Any, fallback: str = DEFAULT_FALLBACK_MESS
         return GENERIC_CONNECTION_MESSAGE
 
     if "exception" in lower or "error:" in lower:
+        return GENERIC_SERVER_MESSAGE
+
+    if re.search(
+        r"authorization\s*:|bearer\s+\S+|(?:api[_ -]?key|password|secret)\s*[:=]|"
+        r"postgres(?:ql)?://|https?://|\bselect\b.+\bfrom\b|\binsert\b.+\binto\b",
+        lower,
+    ):
         return GENERIC_SERVER_MESSAGE
 
     if is_safe_english(collapsed):

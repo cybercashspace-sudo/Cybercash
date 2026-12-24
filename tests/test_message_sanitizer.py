@@ -22,6 +22,32 @@ class TestMessageSanitizer(unittest.TestCase):
         payload = {"detail": "Test OTP: 123456"}
         self.assertEqual(extract_backend_message(payload), GENERIC_SERVER_MESSAGE)
 
+    def test_corrupted_ascii_text_is_replaced(self):
+        self.assertEqual(
+            sanitize_backend_message("no('';lko{]a11`1à`$)"),
+            "Please try again.",
+        )
+
+    def test_mojibake_and_non_english_scripts_are_replaced(self):
+        for value in ("Bad encoding: Ã¢â‚¬", "שלום"):
+            with self.subTest(value=value):
+                self.assertEqual(sanitize_backend_message(value), "Please try again.")
+
+    def test_raw_connection_credentials_and_sql_are_hidden(self):
+        values = (
+            "postgresql://user:secret@db.example/app",
+            "Authorization: Bearer abc.def.ghi",
+            "api_key=abc123",
+            "SELECT * FROM users",
+        )
+        for value in values:
+            with self.subTest(value=value):
+                self.assertEqual(sanitize_backend_message(value), GENERIC_SERVER_MESSAGE)
+
+    def test_english_wallet_message_is_preserved(self):
+        message = "Wallet balance could not be refreshed. Please try again."
+        self.assertEqual(sanitize_backend_message(message), message)
+
 
 if __name__ == "__main__":
     unittest.main()
