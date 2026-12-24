@@ -11,6 +11,8 @@ GENERIC_BACKEND_UNAVAILABLE_MESSAGE = "The service is temporarily unavailable. P
 PAYSTACK_UNAVAILABLE_MESSAGE = "The payment service is temporarily unavailable. Please try again later."
 
 _LIST_ITEM_KEYS = ("msg", "detail", "message", "error")
+_ALLOWED_MESSAGE = re.compile(r"^[A-Za-z0-9 .,!?;:'\"()/_+%#@&=\-\n]+$")
+_MOJIBAKE_MARKERS = ("Ã", "Â", "â€", "ï¿½", "�", "\u200b", "\u202e", "\u2066", "\u2067", "\u2068", "\u2069")
 
 _RULES: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\b(?:invalid|incorrect) pin\b", re.I), "Incorrect PIN. Check your PIN and try again."),
@@ -37,10 +39,24 @@ _RULES: tuple[tuple[re.Pattern[str], str], ...] = (
 
 
 def _normalize_text(value: Any) -> str:
-    text = str(value or "").replace("\\n", "\n").replace("\r", "\n").strip()
-    if not text:
-        return ""
-    return text
+    return str(value or "").replace("\\n", "\n").replace("\r", "\n").strip()
+
+
+def _is_safe_english_message(text: str) -> bool:
+    if not text or len(text) > 320 or not _ALLOWED_MESSAGE.fullmatch(text):
+        return False
+    if any(marker in text for marker in _MOJIBAKE_MARKERS):
+        return False
+    visible = [char for char in text if not char.isspace()]
+    if not visible:
+        return False
+    letters = sum(char.isalpha() for char in visible)
+    punctuation = sum(not char.isalnum() for char in visible)
+    if letters == 0 or punctuation / len(visible) > 0.42:
+        return False
+    if re.search(r"(.)\1{5,}", text):
+        return False
+    return True
 
 
 def _extract_first_message_from_list(items: list[Any]) -> str:
@@ -55,8 +71,9 @@ def _extract_first_message_from_list(items: list[Any]) -> str:
 
 def sanitize_backend_message(message: Any, fallback: str = DEFAULT_FALLBACK_MESSAGE) -> str:
     text = _normalize_text(message)
+    safe_fallback = str(fallback or DEFAULT_FALLBACK_MESSAGE)
     if not text:
-        return str(fallback or DEFAULT_FALLBACK_MESSAGE)
+        return safe_fallback
 
     collapsed = re.sub(r"\s+", " ", text).strip()
     lower = collapsed.lower()
@@ -69,7 +86,7 @@ def sanitize_backend_message(message: Any, fallback: str = DEFAULT_FALLBACK_MESS
         if pattern.search(lower):
             return replacement
 
-    if lower.startswith("request failed (") or lower.startswith("agent profile sync unavailable (") or lower.startswith("summary sync unavailable (") or lower.startswith("history sync unavailable ("):
+    if lower.startswith(("request failed (", "agent profile sync unavailable (", "summary sync unavailable (", "history sync unavailable (")):
         return GENERIC_CONNECTION_MESSAGE
 
     if "httpconnectionpool" in lower or "urllib3" in lower:
@@ -78,7 +95,10 @@ def sanitize_backend_message(message: Any, fallback: str = DEFAULT_FALLBACK_MESS
     if "exception" in lower or "error:" in lower:
         return GENERIC_SERVER_MESSAGE
 
-    return text
+    if not _is_safe_english_message(collapsed):
+        return safe_fallback
+
+    return collapsed
 
 
 def extract_backend_message(payload: Any, fallback: str = DEFAULT_FALLBACK_MESSAGE) -> str:
