@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.core.mailer import send_email
 from backend.models.user import User
+from core.message_sanitizer import sanitize_backend_message
 
 
 logger = logging.getLogger(__name__)
@@ -120,10 +121,18 @@ class NotificationService:
         subject: str = "CyberCash account notification",
         idempotency_key: str | None = None,
     ) -> dict:
+        safe_message = sanitize_backend_message(
+            message,
+            fallback="A CYBER CASH account update is available.",
+        )
+        safe_subject = sanitize_backend_message(
+            subject,
+            fallback="CYBER CASH account notification",
+        )
         return await self._send_user_html(
             user,
-            f"<p>{html.escape(str(message))}</p>",
-            subject=subject,
+            f"<p>{html.escape(safe_message)}</p>",
+            subject=safe_subject,
             idempotency_key=idempotency_key,
         )
 
@@ -149,7 +158,10 @@ class NotificationService:
         except Exception:
             logger.warning("Transaction notification skipped for user_id=%s: invalid amount", user.id)
             return {"status": "error", "provider": "email", "detail": "Invalid transaction amount."}
-        label = _humanize_transaction_type(transaction_type, direction=direction)
+        label = sanitize_backend_message(
+            _humanize_transaction_type(transaction_type, direction=direction),
+            fallback="transaction",
+        )
         amount_text = f"{currency.upper()} {abs(amount_value):.2f}"
         if label == "transfer received":
             intro = f"You received {amount_text} by transfer."
@@ -188,6 +200,11 @@ class NotificationService:
                 "crypto withdrawal": "Crypto withdrawal update",
             }
             requested_subject = subject_by_type.get(label, f"{label.title()} update")
+
+        requested_subject = sanitize_backend_message(
+            requested_subject,
+            fallback="CYBER CASH transaction update",
+        )
 
         holder_name = " ".join(str(getattr(user, "full_name", "") or "").split())[:100]
         detail_rows = [
