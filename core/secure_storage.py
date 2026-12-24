@@ -11,6 +11,7 @@ app.
 from storage import (
     clear_remember_me,
     clear_refresh_token,
+    clear_auth_data,
     clear_session_expiry,
     clear_user,
     clear_token,
@@ -40,6 +41,9 @@ class SecureStorage:
 
     def clear_token(self) -> None:
         clear_token()
+
+    def clear_auth_data(self) -> bool:
+        return clear_auth_data()
 
     def save_refresh_token(self, refresh_token: str) -> None:
         save_refresh_token(refresh_token)

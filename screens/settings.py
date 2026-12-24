@@ -609,19 +609,31 @@ class SettingsScreen(ActionScreen):
             on_confirm=self.perform_logout,
         )
 
+    @staticmethod
+    def _send_remote_logout(token: str) -> None:
+        if not token:
+            return
+        try:
+            logout(token)
+        except Exception:
+            # Local logout already completed; remote cleanup is best effort.
+            return
+
     def perform_logout(self):
         app = MDApp.get_running_app()
         token = str(getattr(app, "access_token", "") or "").strip()
-        response = logout(token)
         app.reset_session_state(clear_wallet_state=True)
-
-        detail = ""
-        if isinstance(response, dict):
-            detail = str(response.get("message") or response.get("detail") or "").strip()
+        if token:
+            threading.Thread(
+                target=self._send_remote_logout,
+                args=(token,),
+                daemon=True,
+                name="cybercash-remote-logout",
+            ).start()
 
         self._show_popup(
             "Signed Out",
-            detail or "You have been signed out successfully.",
+            "You have been signed out successfully.",
             on_close=self._return_to_login,
         )
 

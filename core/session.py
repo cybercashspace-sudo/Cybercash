@@ -138,10 +138,14 @@ class SessionManager:
         self.refresh_token = ""
         self.expires_at = None
         self.user = None
-        _storage.clear_token()
-        _storage.clear_refresh_token()
-        _storage.clear_user()
-        _storage.clear_session_expiry()
+        clear_auth_data = getattr(_storage, "clear_auth_data", None)
+        if callable(clear_auth_data):
+            clear_auth_data()
+        else:
+            _storage.clear_token()
+            _storage.clear_refresh_token()
+            _storage.clear_user()
+            _storage.clear_session_expiry()
 
     def logout(self) -> None:
         self.clear_auth()

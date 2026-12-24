@@ -3,6 +3,9 @@ import base64
 import json
 import hashlib
 import time
+import threading
+import uuid
+from functools import wraps
 from kivy.app import App
 
 try:
@@ -11,6 +14,7 @@ except Exception:
     Fernet = None
 
 TOKEN_EXPIRY_SKEW_SECONDS = 30
+_STORAGE_LOCK = threading.RLock()
 KEY_FILE = ".storage.key"
 
 def _session_store_path() -> str:
@@ -97,9 +101,9 @@ def _android_decrypt(payload: bytes) -> bytes:
 
 def _atomic_write(path: str, payload: bytes) -> None:
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    temporary_path = path + ".tmp"
+    temporary_path = f"{path}.{os.getpid()}.{threading.get_ident()}.{uuid.uuid4().hex}.tmp"
     try:
-        with open(temporary_path, "wb") as handle:
+        with open(temporary_path, "xb") as handle:
             handle.write(payload)
             handle.flush()
             os.fsync(handle.fileno())
@@ -322,6 +326,17 @@ def get_remember_me() -> dict:
     return result
 
 
+def clear_auth_data() -> bool:
+    """Clear credentials atomically while retaining the Remember Me choice and number."""
+    try:
+        data = _read_secure_data()
+        for key in ("access_token", "refresh_token", "user", "expires_at", "pin"):
+            data.pop(key, None)
+        return _write_secure_data(data) is True
+    except Exception:
+        return False
+
+
 def clear_remember_me():
     try:
         data = _read_secure_data()
@@ -524,3 +539,31 @@ def get_force_login_next_start() -> bool:
     except Exception:
         return False
 
+
+# Serialize encrypted session reads and read-modify-write updates. The RLock
+# allows helpers to call other helpers without deadlocking.
+def _synchronized_storage(function):
+    @wraps(function)
+    def _wrapped(*args, **kwargs):
+        with _STORAGE_LOCK:
+            return function(*args, **kwargs)
+    return _wrapped
+
+
+for _storage_function_name in (
+    "_read_secure_data", "_write_secure_data", "_atomic_write",
+    "save_token", "clear_token", "save_refresh_token", "get_refresh_token",
+    "clear_refresh_token", "save_user", "get_user", "clear_user",
+    "save_session_expiry", "get_session_expiry", "clear_session_expiry",
+    "save_remember_me", "get_remember_me", "clear_remember_me",
+    "get_remember_me_enabled", "save_remember_me_enabled",
+    "save_privacy_mode", "get_privacy_mode", "save_last_app_update_notice",
+    "get_last_app_update_notice", "save_loan_terms_acceptance",
+    "get_loan_terms_acceptance", "get_token", "save_app_run_marker",
+    "get_app_run_marker", "save_app_backgrounded_at",
+    "get_app_backgrounded_at", "save_force_login_next_start",
+    "get_force_login_next_start", "clear_auth_data",
+):
+    globals()[_storage_function_name] = _synchronized_storage(
+        globals()[_storage_function_name]
+    )

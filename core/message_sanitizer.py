@@ -10,6 +10,31 @@ GENERIC_TIMEOUT_MESSAGE = "The request took too long. Please try again."
 GENERIC_BACKEND_UNAVAILABLE_MESSAGE = "The service is temporarily unavailable. Please try again later."
 PAYSTACK_UNAVAILABLE_MESSAGE = "The payment service is temporarily unavailable. Please try again later."
 
+_ALLOWED_TEXT = re.compile(r"^[A-Za-z0-9 .,!?;:'\"()/_+%#@&=\-\n]+$")
+_MOJIBAKE_MARKERS = ("Ã", "Â", "â€", "ï¿½", "�")
+
+
+def is_safe_english(text: str) -> bool:
+    """Accept short, plain English UI copy and reject corrupted/diagnostic text."""
+    if not isinstance(text, str) or not text or len(text) > 320:
+        return False
+    if not _ALLOWED_TEXT.fullmatch(text):
+        return False
+    if any(marker in text for marker in _MOJIBAKE_MARKERS):
+        return False
+    visible = [char for char in text if not char.isspace()]
+    if not visible or not any(char.isalpha() for char in visible):
+        return False
+    if sum(not char.isalnum() for char in visible) / len(visible) > 0.42:
+        return False
+    if re.search(r"(.)\1{5,}", text):
+        return False
+    lowered = text.lower()
+    if any(marker in lowered for marker in ("traceback", "stack trace", "sqlstate", "errno")):
+        return False
+    return True
+
+
 _LIST_ITEM_KEYS = ("msg", "detail", "message", "error")
 
 _RULES: tuple[tuple[re.Pattern[str], str], ...] = (
@@ -53,10 +78,15 @@ def _extract_first_message_from_list(items: list[Any]) -> str:
     return ", ".join(value for value in values if value)
 
 
+def _safe_fallback(fallback: Any) -> str:
+    candidate = str(fallback or DEFAULT_FALLBACK_MESSAGE).strip()
+    return candidate if is_safe_english(candidate) else DEFAULT_FALLBACK_MESSAGE
+
+
 def sanitize_backend_message(message: Any, fallback: str = DEFAULT_FALLBACK_MESSAGE) -> str:
     text = _normalize_text(message)
     if not text:
-        return str(fallback or DEFAULT_FALLBACK_MESSAGE)
+        return _safe_fallback(fallback)
 
     collapsed = re.sub(r"\s+", " ", text).strip()
     lower = collapsed.lower()
@@ -78,7 +108,9 @@ def sanitize_backend_message(message: Any, fallback: str = DEFAULT_FALLBACK_MESS
     if "exception" in lower or "error:" in lower:
         return GENERIC_SERVER_MESSAGE
 
-    return text
+    if is_safe_english(collapsed):
+        return collapsed
+    return _safe_fallback(fallback)
 
 
 def extract_backend_message(payload: Any, fallback: str = DEFAULT_FALLBACK_MESSAGE) -> str:
