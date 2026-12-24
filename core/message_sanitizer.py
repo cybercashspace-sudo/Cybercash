@@ -55,6 +55,7 @@ _RULES: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"internal server error|http 500|http 502|http 503|service unavailable", re.I), GENERIC_SERVER_MESSAGE),
     (re.compile(r"database system is starting up|cannot connect now|could not connect to server", re.I), GENERIC_BACKEND_UNAVAILABLE_MESSAGE),
     (re.compile(r"traceback|unboundlocalerror|attributeerror|keyerror|typeerror|valueerror|runtimeerror", re.I), GENERIC_SERVER_MESSAGE),
+    (re.compile(r"\b(?:operationalerror|integrityerror|programmingerror|databaseerror|psycopgerror|connectionerror)\b|sqlalchemy|psycopg|sqlstate|stack trace", re.I), GENERIC_SERVER_MESSAGE),
     (re.compile(r"paystack authentication failed|paystack secret key is not configured", re.I), PAYSTACK_UNAVAILABLE_MESSAGE),
     (re.compile(r"paystack network error|paystack service unavailable", re.I), PAYSTACK_UNAVAILABLE_MESSAGE),
     (re.compile(r"unable to start paystack checkout right now|unable to verify paystack payment right now", re.I), PAYSTACK_UNAVAILABLE_MESSAGE),

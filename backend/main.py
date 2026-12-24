@@ -3,7 +3,12 @@ import logging
 import asyncio
 import secrets
 
-from fastapi import FastAPI, HTTPException, status
+from fastapi import FastAPI, HTTPException, Request, status
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
+from starlette.exceptions import HTTPException as StarletteHTTPException
+
+from core.message_sanitizer import sanitize_backend_message
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import inspect, text
 
@@ -48,6 +53,39 @@ app = FastAPI(title="CyberCash ULTRA PRO Backend")
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
+
+
+@app.exception_handler(StarletteHTTPException)
+async def safe_http_exception_handler(_request: Request, exc: StarletteHTTPException):
+    fallback = (
+        "Please sign in again to continue."
+        if exc.status_code in {401, 403}
+        else "Something went wrong on the server. Please try again."
+        if exc.status_code >= 500
+        else "The request could not be completed. Check your details and try again."
+    )
+    return JSONResponse(
+        status_code=exc.status_code,
+        content={"detail": sanitize_backend_message(exc.detail, fallback=fallback)},
+        headers=exc.headers,
+    )
+
+
+@app.exception_handler(RequestValidationError)
+async def safe_validation_exception_handler(_request: Request, _exc: RequestValidationError):
+    return JSONResponse(
+        status_code=422,
+        content={"detail": "Some information is missing or invalid. Check your entries and try again."},
+    )
+
+
+@app.exception_handler(Exception)
+async def safe_unhandled_exception_handler(_request: Request, exc: Exception):
+    logger.error("Unhandled request failure (error_type=%s)", type(exc).__name__)
+    return JSONResponse(
+        status_code=500,
+        content={"detail": "Something went wrong on the server. Please try again."},
+    )
 
 _database_startup_ready = False
 _database_startup_error = None
@@ -486,6 +524,7 @@ app.add_middleware(
 async def security_response_headers(request, call_next):
     response = await call_next(request)
     response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("Content-Language", "en")
     response.headers.setdefault("X-Frame-Options", "DENY")
     response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
     response.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")

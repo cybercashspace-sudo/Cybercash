@@ -1,4 +1,5 @@
 import os
+import re
 import threading
 from urllib.parse import urlsplit
 
@@ -15,7 +16,7 @@ from core.environment import (
     resolve_environment,
 )
 from core.session import session
-from core.message_sanitizer import sanitize_backend_message
+from core.message_sanitizer import extract_backend_message, sanitize_backend_message
 
 load_runtime_environment()
 
@@ -135,6 +136,33 @@ def _coerce_timeout(timeout):
     return DEFAULT_CONNECT_TIMEOUT_SECONDS, float(timeout)
 
 
+def _sanitize_error_result(result: dict) -> dict:
+    """Reduce API failures to safe English text and non-sensitive error codes."""
+    if not isinstance(result, dict):
+        return result
+    try:
+        status_code = int(result.get("status_code", 0) or 0)
+    except (TypeError, ValueError):
+        status_code = 0
+    if 200 <= status_code < 400:
+        return result
+
+    data = result.get("data")
+    cleaned = {"detail": extract_backend_message(data)}
+    if isinstance(data, dict):
+        for key in ("code", "error_code"):
+            value = data.get(key)
+            if isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", value):
+                cleaned[key] = value
+        retry_after = data.get("retry_after")
+        if isinstance(retry_after, (int, float)) and 0 <= retry_after <= 86400:
+            cleaned["retry_after"] = retry_after
+    safe_result = dict(result)
+    safe_result["data"] = cleaned
+    safe_result["ok"] = False
+    return safe_result
+
+
 API_URL = resolve_api_url()
 
 
@@ -233,7 +261,7 @@ class APIClient:
         last_result = None
         request_headers = dict(headers or {})
         request_headers.setdefault("Content-Type", "application/json")
-        request_headers["Accept-Language"] = app_config.language
+        request_headers["Accept-Language"] = "en"
         if session.authenticated() and not self._has_auth_header(request_headers):
             request_headers["Authorization"] = f"Bearer {session.token}"
         has_auth_header = self._has_auth_header(request_headers)
@@ -268,6 +296,7 @@ class APIClient:
                     "status_code": response.status_code,
                     "data": data,
                 }
+                result = _sanitize_error_result(result)
                 if 200 <= response.status_code < 300:
                     self.base_url = base_url
                     return result
@@ -346,6 +375,7 @@ class APIClient:
                     "status_code": response.status_code,
                     "data": self._safe_json(response),
                 }
+                result = _sanitize_error_result(result)
                 if 200 <= response.status_code < 300:
                     self.base_url = base_url
                     return result
