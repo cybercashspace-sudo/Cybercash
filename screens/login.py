@@ -35,7 +35,6 @@ class LoginScreen(ResponsiveScreen):
         self._login_inflight = False
         self._active = False
         self._syncing_momo_input = False
-        self._syncing_remember_toggle = False
         self._navigation_retry_event = None
         self._navigation_retry_target = ""
         self._navigation_retry_attempts = 0
@@ -93,20 +92,15 @@ class LoginScreen(ResponsiveScreen):
 
     def _restore_remembered_identity(self) -> None:
         try:
-            self.remember_me = bool(session.get_remember_me_enabled())
-        except Exception:
-            # Keep the checked-by-default behavior when the preference cannot
-            # be read. Never restore a number from a non-secure fallback.
-            self.remember_me = True
-
-        try:
-            remembered = session.get_remember_me() or {} if self.remember_me else {}
+            remembered = session.get_remember_me() or {}
         except Exception:
             remembered = {}
 
         momo_number = str(remembered.get("momo") or "").strip()
-        # Clear the widget first so a stale number from a previous screen visit
-        # cannot remain visible after the user opted out.
+        if not momo_number:
+            return
+
+        self.remember_me = True
         self._set_text(momo_number, "momo_input")
 
     def _sync_auth_controls(self) -> None:
@@ -128,14 +122,10 @@ class LoginScreen(ResponsiveScreen):
         if remember_toggle is None:
             remember_toggle = self.ids.get("remember_me_toggle")
         if remember_toggle is not None:
-            self._syncing_remember_toggle = True
-            try:
-                if hasattr(remember_toggle, "checked"):
-                    remember_toggle.checked = self.remember_me
-                elif hasattr(remember_toggle, "active"):
-                    remember_toggle.active = self.remember_me
-            finally:
-                self._syncing_remember_toggle = False
+            if hasattr(remember_toggle, "checked"):
+                remember_toggle.checked = self.remember_me
+            elif hasattr(remember_toggle, "active"):
+                remember_toggle.active = self.remember_me
 
     def toggle_password(self):
         self.password_visible = not self.password_visible
@@ -165,8 +155,6 @@ class LoginScreen(ResponsiveScreen):
         self.login()
 
     def toggle_remember(self, *args):
-        if self._syncing_remember_toggle:
-            return
         active = False
         for value in reversed(args):
             if isinstance(value, bool):
@@ -176,17 +164,11 @@ class LoginScreen(ResponsiveScreen):
                 active = bool(getattr(value, "active"))
                 break
         self.remember_me = bool(active)
-        try:
-            # Persist the explicit choice. The storage layer removes the saved
-            # phone atomically when disabled and retains it through sign-out
-            # only when enabled.
-            session.set_remember_me_enabled(self.remember_me)
-        except Exception:
-            if not self.remember_me:
-                try:
-                    session.clear_remember_me()
-                except Exception:
-                    pass
+        if not self.remember_me:
+            try:
+                session.clear_remember_me()
+            except Exception:
+                pass
         self._sync_auth_controls()
 
     def login(self):
@@ -335,7 +317,10 @@ class LoginScreen(ResponsiveScreen):
                 first_name = str(result.get("first_name") or "").strip()
 
         try:
-            session.set_remember_me(momo_number, first_name=first_name)
+            session.set_remember_me(
+                momo_number,
+                first_name=first_name,
+            )
         except Exception:
             pass
 
