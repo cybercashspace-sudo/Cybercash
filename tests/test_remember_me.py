@@ -285,3 +285,20 @@ def test_clear_auth_reports_secure_store_failure_and_clears_memory(monkeypatch):
     assert manager.refresh_token == ""
     assert manager.user is None
 
+
+
+def test_remembered_number_cache_changes_only_after_secure_write(monkeypatch):
+    from core import session as session_module
+
+    manager = SessionManager()
+    manager.remember_me_enabled = False
+    manager.remember_me = None
+    monkeypatch.setattr(
+        session_module._storage,
+        "save_remember_me",
+        lambda *_args, **_kwargs: False,
+    )
+
+    assert manager.set_remember_me("0241234567", first_name="Ama") is False
+    assert manager.remember_me_enabled is False
+    assert manager.remember_me is None

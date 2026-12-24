@@ -169,12 +169,25 @@ class SessionManager:
         _storage.clear()
 
     def set_remember_me(self, momo: str, first_name: str = "") -> bool:
-        self.remember_me_enabled = True
-        self.remember_me = {
+        remembered = {
             "momo": str(momo or "").strip(),
             "first_name": str(first_name or "").strip(),
         }
-        return _storage.save_remember_me(momo, first_name=first_name) is True
+        try:
+            persisted = _storage.save_remember_me(
+                remembered["momo"],
+                first_name=remembered["first_name"],
+            ) is True
+        except Exception:
+            persisted = False
+        if not persisted:
+            # Keep memory consistent with encrypted storage. A failed write
+            # must not make this device appear to remember a number until the
+            # process is restarted.
+            return False
+        self.remember_me_enabled = True
+        self.remember_me = remembered
+        return True
 
     def clear_remember_me(self) -> bool:
         persisted = _storage.clear_remember_me() is True
