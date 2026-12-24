@@ -45,63 +45,63 @@ def test_remember_me_saves_phone_only_and_cleans_legacy_pin(monkeypatch):
     assert "pin" not in data["remember_me"]
 
 
-def test_remember_me_persists_phone_as_entered_without_pin(monkeypatch):
+def test_phone_input_does_not_save_until_successful_login(monkeypatch):
     saved = []
-    monkeypatch.setattr(login.session, "get_remember_me", lambda: {"first_name": "Ama"})
-    monkeypatch.setattr(
-        login.session,
-        "set_remember_me",
-        lambda momo, first_name="": saved.append((momo, first_name)),
-    )
-    monkeypatch.setattr(login.Clock, "schedule_once", lambda callback, _delay: callback(0))
+    monkeypatch.setattr(login.session, "set_remember_me", lambda *args, **kwargs: saved.append(args))
 
-    class _Harness:
-        remember_me = True
-        _syncing_momo_input = False
-        _remember_save_event = None
-        _remember_pending_phone = ""
-        ids = {}
-        on_momo_input = login.LoginScreen.on_momo_input
-        _persist_remembered_phone = login.LoginScreen._persist_remembered_phone
-        _save_remembered_phone = login.LoginScreen._save_remembered_phone
-        _set_remember_storage_feedback = login.LoginScreen._set_remember_storage_feedback
-
-    screen = _Harness()
-    login.LoginScreen.on_momo_input(screen, "0241234567")
-
-    assert saved == [("0241234567", "Ama")]
-
-
-def test_login_restore_obeys_persisted_remember_me_choice(monkeypatch):
     class _Field:
         text = "0241234567"
+    class _Harness:
+        _syncing_momo_input = False
+        ids = {"momo_input": _Field()}
 
+    login.LoginScreen.on_momo_input(_Harness(), "0241234567")
+    assert saved == []
+
+
+def test_login_restore_uses_saved_number_and_checked_default(monkeypatch):
+    class _Field:
+        text = ""
     class _Harness:
         remember_me = True
         ids = {"momo_input": _Field()}
         _set_text = login.LoginScreen._set_text
 
-    monkeypatch.setattr(login.session, "get_remember_me_enabled", lambda: False)
     monkeypatch.setattr(login.session, "get_remember_me", lambda: {"momo": "0241234567"})
     screen = _Harness()
-
     login.LoginScreen._restore_remembered_identity(screen)
+    assert screen.remember_me is True
+    assert screen.ids["momo_input"].text == "0241234567"
 
-    assert screen.remember_me is False
+
+def test_login_restore_defaults_checked_without_saved_number(monkeypatch):
+    class _Field:
+        text = ""
+    class _Harness:
+        remember_me = True
+        ids = {"momo_input": _Field()}
+        _set_text = login.LoginScreen._set_text
+
+    monkeypatch.setattr(login.session, "get_remember_me", lambda: {})
+    screen = _Harness()
+    login.LoginScreen._restore_remembered_identity(screen)
+    assert screen.remember_me is True
     assert screen.ids["momo_input"].text == ""
 
 
-def test_checkbox_initialization_does_not_overwrite_saved_opt_out(monkeypatch):
-    writes = []
-    monkeypatch.setattr(login.session, "set_remember_me_enabled", lambda enabled: writes.append(enabled))
+def test_unchecking_remember_me_clears_saved_identity(monkeypatch):
+    cleared = []
+    monkeypatch.setattr(login.session, "clear_remember_me", lambda: cleared.append(True))
 
     class _Harness:
         remember_me = True
-        _remember_controls_ready = False
+        ids = {}
+        _sync_auth_controls = lambda self: None
 
-    login.LoginScreen.toggle_remember(_Harness(), True, True)
-
-    assert writes == []
+    screen = _Harness()
+    login.LoginScreen.toggle_remember(screen, object(), False)
+    assert screen.remember_me is False
+    assert cleared == [True]
 
 
 def test_sign_out_clears_auth_but_keeps_remembered_phone(monkeypatch):
@@ -126,69 +126,39 @@ def test_sign_out_clears_auth_but_keeps_remembered_phone(monkeypatch):
 
 
 
-def test_login_persists_number_before_async_request_without_persisting_pin(monkeypatch):
+def test_login_does_not_save_number_before_successful_authentication(monkeypatch):
     saved = []
     started = []
-
     class _Worker:
         def __init__(self, *, target, args, daemon):
-            self.target = target
             self.args = args
-            self.daemon = daemon
-
         def start(self):
             started.append(self.args)
-
     class _Harness:
         remember_me = True
         _login_inflight = False
         _login_generation = 7
-
         def _get_text(self, name):
             return {"momo_input": "0241234567", "pin_input": "1234"}[name]
-
         def _save_remember_me(self, momo, result):
             saved.append((momo, result))
-
+        def _login_worker(self, *_args):
+            raise AssertionError("worker must not execute synchronously")
         def _set_loading(self, value):
             pass
-
-        def _login_worker(self, *_args):
-            raise AssertionError("the fake worker must not run synchronously")
-
     monkeypatch.setattr(login, "Thread", _Worker)
-
     login.LoginScreen.login(_Harness())
-
-    assert saved == [("0241234567", {})]
+    assert saved == []
     assert started == [("0241234567", "1234", 7)]
 
-def test_complete_phone_is_saved_immediately_for_force_close(monkeypatch):
-    saved = []
-    monkeypatch.setattr(login.session, "get_remember_me", lambda: {"first_name": "Ama"})
-    monkeypatch.setattr(
-        login.session,
-        "set_remember_me",
-        lambda momo, first_name="": saved.append((momo, first_name)),
-    )
 
-    def unexpected_debounce(*_args):
-        raise AssertionError("a complete phone must be persisted immediately")
-
-    monkeypatch.setattr(login.Clock, "schedule_once", unexpected_debounce)
-
+def test_complete_phone_input_is_not_saved_before_login():
+    class _Field:
+        text = "0241234567"
     class _Harness:
-        remember_me = True
-        _remember_save_event = None
-        _remember_pending_phone = ""
-        _save_remembered_phone = login.LoginScreen._save_remembered_phone
-        _set_remember_storage_feedback = login.LoginScreen._set_remember_storage_feedback
-
-    screen = _Harness()
-    login.LoginScreen._persist_remembered_phone(screen, "0241234567")
-
-    assert saved == [("0241234567", "Ama")]
-    assert screen._remember_save_event is None
+        _syncing_momo_input = False
+        ids = {"momo_input": _Field()}
+    login.LoginScreen.on_momo_input(_Harness(), "0241234567")
 
 
 def test_remember_me_reports_encrypted_storage_write_failure(monkeypatch):
@@ -197,29 +167,6 @@ def test_remember_me_reports_encrypted_storage_write_failure(monkeypatch):
 
     assert storage.save_remember_me("0241234567") is False
 
-
-def test_login_shows_safe_feedback_when_remember_me_cannot_persist():
-    class _Harness:
-        feedback_text = ""
-        feedback_color = (0.74, 0.76, 0.80, 1)
-
-    screen = _Harness()
-    login.LoginScreen._set_remember_storage_feedback(screen, False)
-
-    assert screen.feedback_text == "Remember Me could not be saved. Please try again."
-    assert "0241234567" not in screen.feedback_text
-    assert "1234" not in screen.feedback_text
-
-
-def test_login_clears_storage_warning_after_successful_retry():
-    class _Harness:
-        feedback_text = "Remember Me could not be saved. Please try again."
-        feedback_color = (0.95, 0.58, 0.42, 1)
-
-    screen = _Harness()
-    login.LoginScreen._set_remember_storage_feedback(screen, True)
-
-    assert screen.feedback_text == ""
 
 def test_remember_preference_write_failure_does_not_claim_opt_out(monkeypatch):
     from core import session as session_module
@@ -234,42 +181,30 @@ def test_remember_preference_write_failure_does_not_claim_opt_out(monkeypatch):
     assert manager.remember_me == {"momo": "0241234567"}
 
 
-def test_toggle_reverts_when_secure_preference_write_fails(monkeypatch):
-    monkeypatch.setattr(login.session, "set_remember_me_enabled", lambda _enabled: False)
-
-    class _Harness:
-        remember_me = False
-        _remember_persisted_enabled = True
-        _remember_controls_ready = True
-        _remember_save_event = None
-
-        def _sync_auth_controls(self):
-            self.synced = self.remember_me
-
-        def _set_remember_storage_feedback(self, persisted):
-            self.persisted = persisted
-
-    screen = _Harness()
-    login.LoginScreen.toggle_remember(screen, True)
-
-    assert screen.remember_me is True
-    assert screen.synced is True
-    assert screen.persisted is False
-
-
-def test_partial_phone_edit_does_not_replace_last_saved_number(monkeypatch):
-    writes = []
-    monkeypatch.setattr(login.session, "set_remember_me", lambda *args, **kwargs: writes.append(args))
-
+def test_checkbox_toggle_does_not_persist_a_separate_preference(monkeypatch):
+    calls = []
+    monkeypatch.setattr(login.session, "set_remember_me_enabled", lambda *args: calls.append(args))
     class _Harness:
         remember_me = True
-        _remember_save_event = None
-        _remember_pending_phone = ""
-        _save_remembered_phone = login.LoginScreen._save_remembered_phone
-        _set_remember_storage_feedback = lambda self, _result: None
+        ids = {}
+        _sync_auth_controls = lambda self: None
+    screen = _Harness()
+    login.LoginScreen.toggle_remember(screen, False)
+    assert screen.remember_me is False
+    assert calls == []
 
-    login.LoginScreen._persist_remembered_phone(_Harness(), "0241234")
+
+def test_partial_phone_edit_does_not_write_remembered_number(monkeypatch):
+    writes = []
+    monkeypatch.setattr(login.session, "set_remember_me", lambda *args, **kwargs: writes.append(args))
+    class _Field:
+        text = "0241234"
+    class _Harness:
+        _syncing_momo_input = False
+        ids = {"momo_input": _Field()}
+    login.LoginScreen.on_momo_input(_Harness(), "0241234")
     assert writes == []
+
 
 def test_clear_auth_reports_secure_store_failure_and_clears_memory(monkeypatch):
     from core import session as session_module

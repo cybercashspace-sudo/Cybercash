@@ -29,15 +29,6 @@ class LoginScreen(ResponsiveScreen):
     feedback_color = ColorProperty((0.74, 0.76, 0.80, 1))
 
     def __init__(self, **kwargs):
-        # Initialize these before Kivy builds the KV rules, because checkbox
-        # and input bindings may fire during widget construction.
-        self._remember_save_event = None
-        self._remember_pending_phone = ""
-        # KV may dispatch checkbox's initial on_active event while widgets
-        # are being constructed. Ignore it until the persisted preference has
-        # been restored, otherwise a saved opt-out can be overwritten by the
-        # checkbox's default state.
-        self._remember_controls_ready = False
         super().__init__(**kwargs)
         self.controller = AuthController()
         self._login_generation = 0
@@ -75,7 +66,6 @@ class LoginScreen(ResponsiveScreen):
             pin_input.password_visible = False
         self._set_loading(self._login_inflight)
         self._sync_auth_controls()
-        self._remember_controls_ready = True
 
     def on_enter(self):
         self.start_animation()
@@ -102,18 +92,9 @@ class LoginScreen(ResponsiveScreen):
 
     def _restore_remembered_identity(self) -> None:
         try:
-            self.remember_me = session.get_remember_me_enabled()
             remembered = session.get_remember_me() or {}
         except Exception:
-            # If secure storage cannot be read, do not opt the user into
-            # remembering new input without an explicit successful write.
-            self.remember_me = False
             remembered = {}
-        self._remember_persisted_enabled = bool(self.remember_me)
-
-        if not self.remember_me:
-            self._set_text("", "momo_input")
-            return
 
         momo_number = str(remembered.get("momo") or "").strip()
         if not momo_number:
@@ -162,57 +143,13 @@ class LoginScreen(ResponsiveScreen):
         raw = str(text or "").strip()
         normalized = normalize_ghana_number(raw)
         field = self.ids.get("momo_input")
-        if field is not None and normalized and normalized != raw:
-            try:
-                self._syncing_momo_input = True
-                field.text = normalized
-            finally:
-                self._syncing_momo_input = False
-
-        # Remember the phone as the user enters it, not only after a
-        # successful sign-in. This keeps the number available after a failed
-        # attempt or app restart while never persisting the PIN field.
-        self._persist_remembered_phone(normalized or raw)
-
-    def _persist_remembered_phone(self, momo_number: str) -> None:
-        if not self.remember_me:
-            return
-        normalized = normalize_ghana_number(str(momo_number or "").strip())
-        digits = "".join(character for character in normalized if character.isdigit())
-        # Keep the last complete Ghanaian number while the user edits the
-        # field. Partial or invalid input must never overwrite the saved value.
-        if len(digits) != 10 or not normalized.startswith("0"):
-            return
-        self._remember_pending_phone = normalized
-        remember_event = getattr(self, "_remember_save_event", None)
-        if remember_event is not None:
-            remember_event.cancel()
-            self._remember_save_event = None
-        # Save complete values immediately so a force-close cannot lose them.
-        self._save_remembered_phone(0)
-
-    def _save_remembered_phone(self, _dt=0) -> None:
-        self._remember_save_event = None
-        if not self.remember_me:
+        if field is None or not normalized or normalized == raw:
             return
         try:
-            remembered = session.get_remember_me() or {}
-            persisted = session.set_remember_me(
-                self._remember_pending_phone,
-                first_name=str(remembered.get("first_name") or "").strip(),
-            )
-            self._set_remember_storage_feedback(persisted)
-        except Exception:
-            self._set_remember_storage_feedback(False)
-
-    def _set_remember_storage_feedback(self, persisted) -> None:
-        # Never include the number in feedback; only report secure storage status.
-        if persisted is False:
-            self.feedback_text = "Remember Me could not be saved. Please try again."
-            self.feedback_color = (0.95, 0.58, 0.42, 1)
-        elif persisted is True and "remember me could not be saved" in str(self.feedback_text or "").lower():
-            self.feedback_text = ""
-            self.feedback_color = (0.74, 0.76, 0.80, 1)
+            self._syncing_momo_input = True
+            field.text = normalized
+        finally:
+            self._syncing_momo_input = False
 
     def submit(self):
         self.login()
@@ -227,29 +164,11 @@ class LoginScreen(ResponsiveScreen):
                 active = bool(getattr(value, "active"))
                 break
         self.remember_me = bool(active)
-        if not getattr(self, "_remember_controls_ready", False):
-            return
-        remember_event = getattr(self, "_remember_save_event", None)
-        if not self.remember_me and remember_event is not None:
-            remember_event.cancel()
-            self._remember_save_event = None
-        previous = bool(getattr(self, "_remember_persisted_enabled", not self.remember_me))
-        try:
-            persisted = session.set_remember_me_enabled(self.remember_me) is True
-        except Exception:
-            persisted = False
-        if not persisted:
-            # Do not show an unchecked state while the old encrypted number
-            # may still exist on disk. Keep the visible choice consistent with
-            # the last confirmed secure-storage state.
-            self.remember_me = previous
-            self._sync_auth_controls()
-            self._set_remember_storage_feedback(False)
-            return
-        self._remember_persisted_enabled = bool(self.remember_me)
-        self._set_remember_storage_feedback(True)
-        if self.remember_me:
-            self._persist_remembered_phone(self._get_text("momo_input"))
+        if not self.remember_me:
+            try:
+                session.clear_remember_me()
+            except Exception:
+                pass
         self._sync_auth_controls()
 
     def login(self):
@@ -266,13 +185,6 @@ class LoginScreen(ResponsiveScreen):
         if pin == "":
             self.show_message("Please enter your PIN.")
             return
-
-        # Persist the account identifier before starting the asynchronous
-        # request. If Android force-closes the app or the network request times
-        # out, the next launch can still restore the number. The PIN is never
-        # passed to the remember-me storage path.
-        if bool(getattr(self, "remember_me", True)):
-            self._save_remember_me(momo_number, {})
 
         self._set_loading(True)
         self._login_inflight = True
@@ -405,13 +317,9 @@ class LoginScreen(ResponsiveScreen):
                 first_name = str(result.get("first_name") or "").strip()
 
         try:
-            persisted = session.set_remember_me(
-                momo_number,
-                first_name=first_name,
-            )
-            self._set_remember_storage_feedback(persisted)
+            session.set_remember_me(momo_number, first_name=first_name)
         except Exception:
-            self._set_remember_storage_feedback(False)
+            pass
 
     def _go_to_screen(self, screen_name: str, fallback: str = "login") -> bool:
         app = MDApp.get_running_app()
