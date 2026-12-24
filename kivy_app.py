@@ -588,11 +588,11 @@ class CyberCashApp(MDApp):
         save_privacy_mode(value)
         self.set_privacy_mode(value)
 
-    def set_privacy_mode(self, enabled: bool) -> None:
-        """
-        Implementation of 'Privacy Mode' for Android.
-        Uses FLAG_SECURE to hide app content in the Task Switcher (Recent Apps)
-        and prevents screen recording/screenshots.
+    def set_privacy_mode(self, _enabled: bool) -> None:
+        """Allow Android screenshots and screen recordings.
+
+        Keep the user's Privacy Mode preference for other UI behavior, but never
+        set FLAG_SECURE because it blocks capture and recording for the whole app.
         """
         if platform != "android":
             return
@@ -604,16 +604,12 @@ class CyberCashApp(MDApp):
             LayoutParams = autoclass("android.view.WindowManager$LayoutParams")
             activity = PythonActivity.mActivity
 
-            def _apply():
-                window = activity.getWindow()
-                if enabled:
-                    window.addFlags(LayoutParams.FLAG_SECURE)
-                else:
-                    window.clearFlags(LayoutParams.FLAG_SECURE)
+            def _allow_capture():
+                activity.getWindow().clearFlags(LayoutParams.FLAG_SECURE)
 
-            activity.runOnUiThread(_apply)
+            activity.runOnUiThread(_allow_capture)
         except Exception:
-            logging.exception("Failed to apply Android Privacy Mode flags")
+            logging.exception("Failed to allow Android screen capture")
 
     def on_pause(self):
         app_storage.save_app_backgrounded_at(time.time())
