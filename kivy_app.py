@@ -55,7 +55,7 @@ from api.client import FAST_TIMEOUT, api_client
 install_kivymd_font_style_compat()
 
 logger = get_logger("cybercash.app")
-LOAN_TERMS_VERSION = "2026-12-v3"
+LOAN_TERMS_VERSION = "2026-12-v4"
 
 
 def _install_snackbar_compat() -> None:
@@ -507,13 +507,15 @@ class CyberCashApp(MDApp):
                 owner,
                 title="Cyber Cash Loan Terms",
                 message=(
-                    "Cyber Cash Technologies Ltd. Loan Terms & Conditions (version 2026-12-v3).\n"
-                    "Please review and accept before continuing.\n\n"
-                    "1. Each loan has a one-time 15% service fee, shown in your repayment preview.\n"
-                    "2. Repay the full balance by the due date shown on your loan. If it remains unpaid for 24 hours after that date, a one-time 20% late fee may be added to the original principal.\n"
-                    "3. If automatic recovery is enabled, incoming wallet funds may be used toward an open loan.\n"
-                    "4. Review the amount, period, fees, and due date before you confirm a request. Only borrow what you can repay.\n\n"
-                    "Choose Accept & Continue to confirm that you have read and agree to these terms. You can choose Not Now to return without opening Loans."
+                    "Cyber Cash Technologies Ltd. Loan Terms & Agreements (version 2026-12-v4).\n"
+                    "Review these terms before opening Loans. The amount, repayment period, fees, total due, and due date shown in your offer apply to your request.\n\n"
+                    "1. Eligibility and offer: Loan access, limit, repayment period, and approval depend on your current account eligibility and the offer shown in the app. A request does not guarantee approval.\n"
+                    "2. Service fee: The fee is calculated at 15% per 30 days and prorated for the selected repayment period. Check the fee and total repayment shown in the app before submitting a request.\n"
+                    "3. Repayment: Repay the outstanding balance by the due date shown in your loan details. Manual repayment is available while the loan is not overdue.\n"
+                    "4. Automatic recovery: Eligible wallet funds may be applied automatically to an open loan. For Agents, a configured portion of earned commissions may also be applied. Deductions stop when the loan is fully repaid.\n"
+                    "5. Overdue loans: Manual repayment is locked once a loan is overdue. Add funds to your wallet for automatic recovery. If a balance remains unpaid 24 hours after the due date, a one-time late fee of 20% of the original loan amount is applied.\n"
+                    "6. Borrow only what you can repay. Contact Cyber Cash Support if you need help understanding your offer or repayment.\n\n"
+                    "Select Accept & Continue to confirm that you have read and agree to these terms. Select Not Now to return without opening Loans."
                 ),
                 confirm_label="Accept & Continue",
                 cancel_label="Not Now",
