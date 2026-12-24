@@ -337,7 +337,7 @@ def clear_auth_data() -> bool:
         return False
 
 
-def clear_remember_me():
+def clear_remember_me() -> bool:
     try:
         data = _read_secure_data()
         data.pop("remember_me", None)
@@ -345,9 +345,9 @@ def clear_remember_me():
         data.pop("first_name", None)
         data.pop("pin", None)
         data["remember_me_enabled"] = False
-        _write_secure_data(data)
+        return _write_secure_data(data) is True
     except Exception:
-        pass
+        return False
 
 
 def get_remember_me_enabled() -> bool:
@@ -360,7 +360,7 @@ def get_remember_me_enabled() -> bool:
         return True
 
 
-def save_remember_me_enabled(enabled: bool) -> None:
+def save_remember_me_enabled(enabled: bool) -> bool:
     try:
         data = _read_secure_data()
         data["remember_me_enabled"] = bool(enabled)
@@ -369,9 +369,9 @@ def save_remember_me_enabled(enabled: bool) -> None:
             data.pop("momo", None)
             data.pop("first_name", None)
             data.pop("pin", None)
-        _write_secure_data(data)
+        return _write_secure_data(data) is True
     except Exception:
-        pass
+        return False
 
 
 def save_privacy_mode(enabled: bool):

@@ -221,3 +221,53 @@ def test_login_clears_storage_warning_after_successful_retry():
 
     assert screen.feedback_text == ""
 
+def test_remember_preference_write_failure_does_not_claim_opt_out(monkeypatch):
+    from core import session as session_module
+
+    manager = SessionManager()
+    manager.remember_me_enabled = True
+    manager.remember_me = {"momo": "0241234567"}
+    monkeypatch.setattr(session_module._storage, "save_remember_me_enabled", lambda _enabled: False)
+
+    assert manager.set_remember_me_enabled(False) is False
+    assert manager.remember_me_enabled is True
+    assert manager.remember_me == {"momo": "0241234567"}
+
+
+def test_toggle_reverts_when_secure_preference_write_fails(monkeypatch):
+    monkeypatch.setattr(login.session, "set_remember_me_enabled", lambda _enabled: False)
+
+    class _Harness:
+        remember_me = False
+        _remember_persisted_enabled = True
+        _remember_controls_ready = True
+        _remember_save_event = None
+
+        def _sync_auth_controls(self):
+            self.synced = self.remember_me
+
+        def _set_remember_storage_feedback(self, persisted):
+            self.persisted = persisted
+
+    screen = _Harness()
+    login.LoginScreen.toggle_remember(screen, True)
+
+    assert screen.remember_me is True
+    assert screen.synced is True
+    assert screen.persisted is False
+
+
+def test_partial_phone_edit_does_not_replace_last_saved_number(monkeypatch):
+    writes = []
+    monkeypatch.setattr(login.session, "set_remember_me", lambda *args, **kwargs: writes.append(args))
+
+    class _Harness:
+        remember_me = True
+        _remember_save_event = None
+        _remember_pending_phone = ""
+        _save_remembered_phone = login.LoginScreen._save_remembered_phone
+        _set_remember_storage_feedback = lambda self, _result: None
+
+    login.LoginScreen._persist_remembered_phone(_Harness(), "0241234")
+    assert writes == []
+

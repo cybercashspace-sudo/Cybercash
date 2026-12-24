@@ -79,14 +79,14 @@ class SecureStorage:
     def get_remember_me(self) -> dict | None:
         return get_remember_me()
 
-    def clear_remember_me(self) -> None:
-        clear_remember_me()
+    def clear_remember_me(self) -> bool:
+        return clear_remember_me()
 
     def get_remember_me_enabled(self) -> bool:
         return bool(get_remember_me_enabled())
 
-    def save_remember_me_enabled(self, enabled: bool) -> None:
-        save_remember_me_enabled(bool(enabled))
+    def save_remember_me_enabled(self, enabled: bool) -> bool:
+        return save_remember_me_enabled(bool(enabled)) is True
 
     def save_privacy_mode(self, enabled: bool) -> None:
         save_privacy_mode(bool(enabled))

@@ -105,8 +105,11 @@ class LoginScreen(ResponsiveScreen):
             self.remember_me = session.get_remember_me_enabled()
             remembered = session.get_remember_me() or {}
         except Exception:
-            self.remember_me = True
+            # If secure storage cannot be read, do not opt the user into
+            # remembering new input without an explicit successful write.
+            self.remember_me = False
             remembered = {}
+        self._remember_persisted_enabled = bool(self.remember_me)
 
         if not self.remember_me:
             self._set_text("", "momo_input")
@@ -174,23 +177,19 @@ class LoginScreen(ResponsiveScreen):
     def _persist_remembered_phone(self, momo_number: str) -> None:
         if not self.remember_me:
             return
-        self._remember_pending_phone = str(momo_number or "").strip()
+        normalized = normalize_ghana_number(str(momo_number or "").strip())
+        digits = "".join(character for character in normalized if character.isdigit())
+        # Keep the last complete Ghanaian number while the user edits the
+        # field. Partial or invalid input must never overwrite the saved value.
+        if len(digits) != 10 or not normalized.startswith("0"):
+            return
+        self._remember_pending_phone = normalized
         remember_event = getattr(self, "_remember_save_event", None)
         if remember_event is not None:
             remember_event.cancel()
             self._remember_save_event = None
-
-        digits = "".join(character for character in self._remember_pending_phone if character.isdigit())
-        if len(digits) == 10:
-            # Persist a complete number synchronously. Android may kill the
-            # process without giving a pending debounce callback time to run.
-            self._save_remembered_phone(0)
-            return
-
-        # Encrypt once after typing pauses instead of writing to disk on every
-        # keypress, keeping the login screen responsive while the number is
-        # incomplete.
-        self._remember_save_event = Clock.schedule_once(self._save_remembered_phone, 0.4)
+        # Save complete values immediately so a force-close cannot lose them.
+        self._save_remembered_phone(0)
 
     def _save_remembered_phone(self, _dt=0) -> None:
         self._remember_save_event = None
@@ -234,10 +233,21 @@ class LoginScreen(ResponsiveScreen):
         if not self.remember_me and remember_event is not None:
             remember_event.cancel()
             self._remember_save_event = None
+        previous = bool(getattr(self, "_remember_persisted_enabled", not self.remember_me))
         try:
-            session.set_remember_me_enabled(self.remember_me)
+            persisted = session.set_remember_me_enabled(self.remember_me) is True
         except Exception:
-            pass
+            persisted = False
+        if not persisted:
+            # Do not show an unchecked state while the old encrypted number
+            # may still exist on disk. Keep the visible choice consistent with
+            # the last confirmed secure-storage state.
+            self.remember_me = previous
+            self._sync_auth_controls()
+            self._set_remember_storage_feedback(False)
+            return
+        self._remember_persisted_enabled = bool(self.remember_me)
+        self._set_remember_storage_feedback(True)
         if self.remember_me:
             self._persist_remembered_phone(self._get_text("momo_input"))
         self._sync_auth_controls()

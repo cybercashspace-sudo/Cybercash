@@ -167,20 +167,25 @@ class SessionManager:
         }
         return _storage.save_remember_me(momo, first_name=first_name) is True
 
-    def clear_remember_me(self) -> None:
-        self.remember_me_enabled = False
-        self.remember_me = None
-        _storage.clear_remember_me()
+    def clear_remember_me(self) -> bool:
+        persisted = _storage.clear_remember_me() is True
+        if persisted:
+            self.remember_me_enabled = False
+            self.remember_me = None
+        return persisted
 
     def get_remember_me_enabled(self) -> bool:
         self.remember_me_enabled = bool(_storage.get_remember_me_enabled())
         return bool(self.remember_me_enabled)
 
-    def set_remember_me_enabled(self, enabled: bool) -> None:
-        self.remember_me_enabled = bool(enabled)
-        _storage.save_remember_me_enabled(self.remember_me_enabled)
-        if not self.remember_me_enabled:
+    def set_remember_me_enabled(self, enabled: bool) -> bool:
+        requested = bool(enabled)
+        if _storage.save_remember_me_enabled(requested) is not True:
+            return False
+        self.remember_me_enabled = requested
+        if not requested:
             self.remember_me = None
+        return True
 
     def set_privacy_mode(self, enabled: bool) -> None:
         self.privacy_mode = bool(enabled)
