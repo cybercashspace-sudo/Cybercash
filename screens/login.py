@@ -208,9 +208,9 @@ class LoginScreen(ResponsiveScreen):
     def _set_remember_storage_feedback(self, persisted) -> None:
         # Never include the number in feedback; only report secure storage status.
         if persisted is False:
-            self.feedback_text = "Could not securely save your number on this device. Keep Remember Me on and try again."
+            self.feedback_text = "Remember Me could not be saved. Please try again."
             self.feedback_color = (0.95, 0.58, 0.42, 1)
-        elif persisted is True and "securely save your number" in str(self.feedback_text or "").lower():
+        elif persisted is True and "remember me could not be saved" in str(self.feedback_text or "").lower():
             self.feedback_text = ""
             self.feedback_color = (0.74, 0.76, 0.80, 1)
 

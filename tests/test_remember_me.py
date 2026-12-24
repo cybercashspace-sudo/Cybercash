@@ -206,14 +206,14 @@ def test_login_shows_safe_feedback_when_remember_me_cannot_persist():
     screen = _Harness()
     login.LoginScreen._set_remember_storage_feedback(screen, False)
 
-    assert "securely save your number" in screen.feedback_text.lower()
+    assert screen.feedback_text == "Remember Me could not be saved. Please try again."
     assert "0241234567" not in screen.feedback_text
     assert "1234" not in screen.feedback_text
 
 
 def test_login_clears_storage_warning_after_successful_retry():
     class _Harness:
-        feedback_text = "Could not securely save your number on this device. Keep Remember Me on and try again."
+        feedback_text = "Remember Me could not be saved. Please try again."
         feedback_color = (0.95, 0.58, 0.42, 1)
 
     screen = _Harness()
