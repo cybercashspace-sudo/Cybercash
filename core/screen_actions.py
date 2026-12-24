@@ -9,7 +9,7 @@ from kivymd.app import MDApp
 from api.client import api_client
 from core.navigation import navigate
 from core.popup_manager import show_message_dialog
-from core.message_sanitizer import extract_backend_message
+from core.message_sanitizer import extract_backend_message, sanitize_backend_message
 from core.responsive_screen import ResponsiveScreen
 from core.session import session
 from storage import get_token, token_is_expired
@@ -35,7 +35,7 @@ class ActionScreen(ResponsiveScreen):
             "warning": [0.94, 0.79, 0.46, 1],
             "error": [0.96, 0.47, 0.42, 1],
         }
-        message = str(message or "").strip()
+        message = sanitize_backend_message(message)
         normalized_level = str(level or "info").strip().lower()
         self.feedback_color = palette.get(normalized_level, palette["info"])
         if normalized_level in {"success", "warning", "error"} and message:
@@ -72,8 +72,8 @@ class ActionScreen(ResponsiveScreen):
         self._cancel_feedback_popup()
         show_message_dialog(
             self,
-            title=str(title or "Notice"),
-            message=str(message or "").strip() or "Please review this message.",
+            title=sanitize_backend_message(title, fallback="Notice"),
+            message=sanitize_backend_message(message, fallback="Please review this message."),
             close_label="Close",
             on_close=on_close,
         )
