@@ -188,7 +188,7 @@
                             opacity: 1 if root.fingerprint_enabled else 0
                             disabled: not root.fingerprint_enabled or root.loading
                             pos_hint: {"center_x": 0.5}
-                            padding: [dp(18 * root.layout_scale), 0, dp(18 * root.layout_scale), 0]
+                            padding: [dp(12 * root.layout_scale), 0, dp(12 * root.layout_scale), 0]
                             spacing: dp(12 * root.layout_scale)
                             canvas.before:
                                 Color:
@@ -198,6 +198,8 @@
                                     size: self.size
                                     radius: [dp(30 * root.layout_scale)]
                             on_release: root.login_with_fingerprint()
+
+                            Widget:
 
                             MDIcon:
                                 icon: "fingerprint"
@@ -215,7 +217,11 @@
                                 bold: True
                                 theme_text_color: "Custom"
                                 text_color: GOLD
+                                size_hint: None, 1
+                                width: min(dp(228 * root.layout_scale), max(dp(1 * root.layout_scale), self.parent.width - dp(108 * root.layout_scale)))
                                 halign: "left"
                                 valign: "middle"
                                 text_size: self.size
+
+                            Widget:
 
