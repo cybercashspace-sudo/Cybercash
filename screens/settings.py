@@ -420,8 +420,11 @@ class SettingsScreen(ActionScreen):
             valign="center",
         )
         fingerprint_switch = MDSwitch(size_hint=(None, None), size=(dp(48), dp(32)))
-        from core.biometric import fingerprint_available
-        self.biometric_enabled = bool(session.get_biometric_pin_blob() and fingerprint_available())
+        from core.biometric import fingerprint_credential_available
+        sealed_blob = session.get_biometric_pin_blob()
+        self.biometric_enabled = bool(
+            sealed_blob and fingerprint_credential_available(sealed_blob)
+        )
         fingerprint_switch.active = self.biometric_enabled
         fingerprint_switch.bind(active=self._on_fingerprint_switch)
         self._fingerprint_switch = fingerprint_switch
@@ -740,8 +743,11 @@ class SettingsScreen(ActionScreen):
         self._set_feedback("Settings loaded.", "success")
 
     def _apply_user_settings(self, payload: dict) -> None:
-        from core.biometric import fingerprint_available
-        self.biometric_enabled = bool(session.get_biometric_pin_blob() and fingerprint_available())
+        from core.biometric import fingerprint_credential_available
+        sealed_blob = session.get_biometric_pin_blob()
+        self.biometric_enabled = bool(
+            sealed_blob and fingerprint_credential_available(sealed_blob)
+        )
 
     def _apply_platform_settings(self, payload: dict) -> None:
         self._set_text("admin_registration_fee_input", payload.get("agent_registration_fee", 100.0), "100")

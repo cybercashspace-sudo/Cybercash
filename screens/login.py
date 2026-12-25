@@ -260,9 +260,10 @@ class LoginScreen(ResponsiveScreen):
 
     def _refresh_fingerprint_state(self) -> None:
         try:
-            from core.biometric import fingerprint_available
+            from core.biometric import fingerprint_credential_available
+            sealed_blob = session.get_biometric_pin_blob()
             self.fingerprint_enabled = bool(
-                session.get_biometric_pin_blob() and fingerprint_available()
+                sealed_blob and fingerprint_credential_available(sealed_blob)
             )
         except Exception:
             self.fingerprint_enabled = False
@@ -277,11 +278,20 @@ class LoginScreen(ResponsiveScreen):
             self.show_message("Fingerprint sign-in is not set up. Sign in with your PIN and enable it in Settings.")
             return
         try:
-            from core.biometric import decrypt_payload, fingerprint_available
+            from core.biometric import decrypt_payload, fingerprint_available, fingerprint_credential_available
             if not fingerprint_available():
+                self.fingerprint_enabled = False
+                self._sync_auth_controls()
                 self.show_message("Fingerprint is unavailable. Sign in with your PIN and check your device settings.")
                 return
+            if not fingerprint_credential_available(sealed_blob):
+                self.fingerprint_enabled = False
+                self._sync_auth_controls()
+                self.show_message("Fingerprint sign-in needs to be set up again. Sign in with your PIN and enable it in Settings.")
+                return
         except Exception:
+            self.fingerprint_enabled = False
+            self._sync_auth_controls()
             self.show_message("Fingerprint sign-in is unavailable on this device.")
             return
 

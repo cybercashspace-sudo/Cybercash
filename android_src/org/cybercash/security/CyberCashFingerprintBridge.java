@@ -8,6 +8,7 @@ import android.os.CancellationSignal;
 import android.os.Handler;
 import android.os.Looper;
 import android.security.keystore.KeyGenParameterSpec;
+import android.security.keystore.KeyPermanentlyInvalidatedException;
 import android.security.keystore.KeyProperties;
 import android.util.Base64;
 
@@ -51,6 +52,31 @@ public final class CyberCashFingerprintBridge {
         }
     }
 
+    /** Check persisted enrollment without showing an authentication prompt or reading the PIN. */
+    public static boolean isCredentialAvailable(String sealed) {
+        if (!isAvailable() || sealed == null || sealed.isEmpty()) return false;
+        try {
+            byte[] envelope = Base64.decode(sealed, Base64.NO_WRAP);
+            if (envelope.length < 29 || envelope.length > 8192) return false;
+            ByteBuffer buffer = ByteBuffer.wrap(envelope);
+            int ivLength = buffer.get() & 0xff;
+            if (ivLength != 12 || buffer.remaining() <= ivLength + 16) return false;
+            byte[] iv = new byte[ivLength];
+            buffer.get(iv);
+            KeyStore store = openKeyStore();
+            if (!store.containsAlias(KEY_ALIAS)) return false;
+            SecretKey key = (SecretKey) store.getKey(KEY_ALIAS, null);
+            if (key == null) return false;
+            Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+            cipher.init(Cipher.DECRYPT_MODE, key, new GCMParameterSpec(128, iv));
+            return true;
+        } catch (KeyPermanentlyInvalidatedException invalidated) {
+            return false;
+        } catch (Exception unavailable) {
+            return false;
+        }
+    }
+
     private static KeyStore openKeyStore() throws Exception {
         KeyStore store = KeyStore.getInstance("AndroidKeyStore");
         store.load(null);
@@ -59,6 +85,20 @@ public final class CyberCashFingerprintBridge {
 
     private static SecretKey getOrCreateKey() throws Exception {
         KeyStore store = openKeyStore();
+        if (store.containsAlias(KEY_ALIAS)) {
+            try {
+                SecretKey existing = (SecretKey) store.getKey(KEY_ALIAS, null);
+                if (existing != null) {
+                    Cipher probe = Cipher.getInstance("AES/GCM/NoPadding");
+                    probe.init(Cipher.ENCRYPT_MODE, existing);
+                    return existing;
+                }
+                store.deleteEntry(KEY_ALIAS);
+            } catch (KeyPermanentlyInvalidatedException invalidated) {
+                // Biometric enrollment changed; replace the unusable key only during fresh enrollment.
+                store.deleteEntry(KEY_ALIAS);
+            }
+        }
         if (!store.containsAlias(KEY_ALIAS)) {
             KeyGenerator generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore");
             KeyGenParameterSpec.Builder builder = new KeyGenParameterSpec.Builder(

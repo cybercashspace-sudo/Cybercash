@@ -24,6 +24,16 @@ def fingerprint_available() -> bool:
         return False
 
 
+def fingerprint_credential_available(sealed_payload: str) -> bool:
+    """Return true only when this install has an enrolled biometric and usable vault key."""
+    try:
+        bridge = _bridge()
+        value = str(sealed_payload or "").strip()
+        return bool(bridge and value and bridge.isCredentialAvailable(value))
+    except Exception:
+        return False
+
+
 def delete_local_key() -> bool:
     try:
         bridge = _bridge()
