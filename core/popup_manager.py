@@ -5,7 +5,6 @@ from typing import Callable, Optional
 
 from kivy.metrics import dp
 from kivy.uix.boxlayout import BoxLayout
-from kivy.uix.anchorlayout import AnchorLayout
 from kivy.uix.button import Button
 from kivy.uix.label import Label
 from kivy.uix.popup import Popup
@@ -14,10 +13,6 @@ from kivy.graphics import Color, RoundedRectangle
 
 from core.message_sanitizer import extract_backend_message
 
-try:
-    from kivymd.uix.label import MDIcon
-except Exception:  # pragma: no cover - fallback for non-KivyMD tooling
-    MDIcon = None
 
 
 _DIALOG_BG_COLOR = (0.08, 0.10, 0.14, 0.98)
@@ -127,42 +122,6 @@ def _make_text_label(text: str) -> Label:
     )
 
 
-def _make_dialog_icon(icon: str = "information-outline"):
-    """Place shared message and confirmation icons in a centered full-width row."""
-    icon_row = AnchorLayout(
-        anchor_x="center",
-        anchor_y="center",
-        size_hint=(1, None),
-        height=dp(54),
-    )
-    if MDIcon is not None:
-        icon_widget = MDIcon(
-            icon=str(icon or "information-outline"),
-            theme_text_color="Custom",
-            text_color=_ACCENT_GOLD,
-            font_size="30sp",
-            size_hint=(None, None),
-            size=(dp(36), dp(36)),
-            text_size=(dp(36), dp(36)),
-            halign="center",
-            valign="center",
-        )
-        icon_row.add_widget(icon_widget)
-        return icon_row
-
-    icon_widget = Label(
-        text="i",
-        color=_ACCENT_GOLD,
-        bold=True,
-        font_size="26sp",
-        size_hint=(None, None),
-        size=(dp(36), dp(36)),
-        text_size=(dp(36), dp(36)),
-        halign="center",
-        valign="center",
-    )
-    icon_row.add_widget(icon_widget)
-    return icon_row
 
 def _resize_label_text(label: Label):
     label.bind(
@@ -254,8 +213,6 @@ def show_message_dialog(
     )
     message_label = _make_text_label(_friendly_message(message))
     _resize_label_text(message_label)
-
-    container.add_widget(_make_dialog_icon("information-outline"))
 
     scroll = ScrollView(do_scroll_x=False, bar_width=dp(3))
     message_box = BoxLayout(orientation="vertical", size_hint_y=None, padding=[0, 0, dp(4), 0])
@@ -458,8 +415,6 @@ def show_confirm_dialog(
     )
     message_label = _make_text_label(display_message)
     _resize_label_text(message_label)
-
-    container.add_widget(_make_dialog_icon("help-circle-outline"))
 
     scroll = ScrollView(do_scroll_x=False, bar_width=dp(3))
     message_box = BoxLayout(orientation="vertical", size_hint_y=None, padding=[0, 0, dp(4), 0])
