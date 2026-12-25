@@ -8,7 +8,7 @@ class LoanApplicationBase(BaseModel):
     purpose: Optional[str] = None
 
 class LoanApplicationCreate(LoanApplicationBase):
-    pass
+    quote_token: Optional[str] = None
 
 class LoanApplicationUpdate(LoanApplicationBase):
     status: Optional[str] = None

@@ -55,6 +55,30 @@ class LoanPolicyResponse(BaseModel):
     late_fee_grace_hours: int
     period_help_text: str
     fee_help_text: str
+    kyc_approved: bool = False
+    recent_transaction_volume: float = 0.0
+    required_transaction_volume: float = 500.0
+    max_eligible_loan_amount: float = 0.0
+    can_apply: bool = False
+    eligibility_message: str = "Loan eligibility is unavailable. Refresh and try again."
+
+
+class LoanQuoteResponse(BaseModel):
+    quote_token: str
+    principal_amount: float
+    repayment_duration_days: int
+    service_fee_percentage: float
+    service_fee_amount: float
+    total_repayment_amount: float
+    repayment_due_at: datetime
+    late_fee_percentage: float
+    late_fee_amount: float
+    late_fee_grace_hours: int
+    total_if_late: float
+    insurance_amount: float = 0.0
+    early_repayment_fee: float = 0.0
+    max_eligible_loan_amount: float
+    quote_expires_in_seconds: int
 
 
 class LoanAutoDeductionUpdateRequest(BaseModel):

@@ -321,10 +321,13 @@ class LoanScreen(ActionScreen):
     manual_repayment_enabled = BooleanProperty(False)
     transaction_volume_total = NumericProperty(0.0)
     eligible_amount_total = NumericProperty(0.0)
+    can_apply_loan = BooleanProperty(False)
+    kyc_approved = BooleanProperty(False)
+    required_transaction_volume = NumericProperty(500.0)
     eligibility_status_text = StringProperty("Checking eligibility...")
     eligibility_line = StringProperty("Checking your loan limit...")
     eligibility_hint_text = StringProperty(
-        "Your eligible limit is based on 25% of your last 30 days total transactions."
+        "Loan eligibility requires approved identity verification, more than GHS 500.00 in eligible activity in the last 30 days, and available platform loan funding."
     )
     eligibility_status_color = ListProperty([0.74, 0.76, 0.80, 1])
     transaction_volume_text = StringProperty("GHS 0.00")
@@ -414,13 +417,12 @@ class LoanScreen(ActionScreen):
         self.loan_refresh_busy = True
         self._loan_refresh_generation += 1
         generation = self._loan_refresh_generation
-        self._loan_refresh_pending = 3
+        self._loan_refresh_pending = 2
         self._loan_refresh_show_popup = not silent
         self._loan_refresh_errors = []
 
         requests = (
             ("policy", "GET", "/loans/my-policy", None),
-            ("eligibility", "GET", "/wallet/transactions/me", {"limit": 1000}),
             ("active", "GET", "/loans/my-active-loan", None),
         )
         for kind, method, path, params in requests:
@@ -469,7 +471,6 @@ class LoanScreen(ActionScreen):
                     self._loan_refresh_errors.append(message)
             if kind == "policy":
                 self.load_policy(result)
-            elif kind == "eligibility":
                 self.load_eligibility(result)
             else:
                 self.view_active_loan(show_popup=False, response=result)
@@ -546,73 +547,68 @@ class LoanScreen(ActionScreen):
         self.allowed_periods = [1, 7, 14, 30]
         self.period_fee_percentages = {}
         self.is_agent_eligible = False
-        self._ensure_selected_duration()
-
-    def load_eligibility(self, response=None) -> None:
-        self.eligibility_status_text = "Calculating eligibility..."
-        self.eligibility_status_color = [0.74, 0.76, 0.80, 1]
-        if response is None:
-            response = self._request("GET", "/wallet/transactions/me", params={"limit": 1000})
-        ok, payload = response
-        if ok and isinstance(payload, list):
-            total_volume = 0.0
-            unknown_count = 0
-            cutoff = datetime.now(timezone.utc) - timedelta(days=30)
-            for item in payload:
-                if not isinstance(item, dict):
-                    continue
-                raw_ts = item.get("timestamp") or item.get("created_at") or item.get("date") or ""
-                if raw_ts:
-                    try:
-                        parsed = datetime.fromisoformat(str(raw_ts).replace("Z", "+00:00"))
-                        if parsed.tzinfo is None:
-                            parsed = parsed.replace(tzinfo=timezone.utc)
-                    except Exception:
-                        parsed = None
-                else:
-                    parsed = None
-
-                if parsed is None:
-                    unknown_count += 1
-                    continue
-                if parsed < cutoff:
-                    continue
-                amount = safe_float(item.get("amount"))
-                total_volume += abs(amount)
-
-            self.transaction_volume_total = round(total_volume, 2)
-            self.transaction_volume_text = f"GHS {self.transaction_volume_total:,.2f}"
-
-            suffix = f" ({unknown_count} undated transaction(s) excluded)" if unknown_count else ""
-            if self.transaction_volume_total >= 200.0:
-                self.eligible_amount_total = round(self.transaction_volume_total * 0.25, 2)
-                self.eligible_amount_text = f"GHS {self.eligible_amount_total:,.2f}"
-                self.eligibility_status_text = "Eligible for a wallet loan"
-                self.eligibility_line = f"Available loan limit: GHS {self.eligible_amount_total:,.2f}"
-                self.eligibility_status_color = [0.60, 0.88, 0.72, 1]
-                self.eligibility_hint_text = (
-                    "You can request up to 25% of your last 30 days total transactions." + suffix
-                )
-            else:
-                remaining = max(0.0, round(200.0 - self.transaction_volume_total, 2))
-                self.eligible_amount_total = 0.0
-                self.eligible_amount_text = "GHS 0.00"
-                self.eligibility_status_text = "Not eligible yet"
-                self.eligibility_line = "No loan limit is available yet."
-                self.eligibility_status_color = [0.98, 0.48, 0.41, 1]
-                self.eligibility_hint_text = (
-                    f"Complete at least GHS 200 in the last 30 days total transactions. Remaining: GHS {remaining:,.2f}.{suffix}"
-                )
-            return
-
-        self.transaction_volume_total = 0.0
+        self.can_apply_loan = False
         self.eligible_amount_total = 0.0
-        self.transaction_volume_text = "GHS 0.00"
         self.eligible_amount_text = "GHS 0.00"
         self.eligibility_status_text = "Eligibility unavailable"
         self.eligibility_line = "Loan limit unavailable. Refresh to try again."
         self.eligibility_status_color = [0.98, 0.48, 0.41, 1]
-        self.eligibility_hint_text = "We could not load transactions. Please refresh later."
+        self.eligibility_hint_text = "Loan eligibility could not be checked. Refresh to try again."
+        self._ensure_selected_duration()
+
+    def load_eligibility(self, response=None) -> None:
+        self.eligibility_status_text = "Checking eligibility..."
+        self.eligibility_status_color = [0.74, 0.76, 0.80, 1]
+        if response is None:
+            response = self._request("GET", "/loans/my-policy")
+        ok, payload = response
+        if not ok or not isinstance(payload, dict):
+            self.can_apply_loan = False
+            self.kyc_approved = False
+            self.transaction_volume_total = 0.0
+            self.eligible_amount_total = 0.0
+            self.transaction_volume_text = "GHS 0.00"
+            self.eligible_amount_text = "GHS 0.00"
+            self.eligibility_status_text = "Eligibility unavailable"
+            self.eligibility_line = "Loan limit unavailable. Refresh to try again."
+            self.eligibility_status_color = [0.98, 0.48, 0.41, 1]
+            self.eligibility_hint_text = "Loan eligibility could not be checked. Refresh to try again."
+            return
+
+        self.kyc_approved = bool(payload.get("kyc_approved", False))
+        self.transaction_volume_total = max(0.0, safe_float(payload.get("recent_transaction_volume")))
+        self.required_transaction_volume = max(0.0, safe_float(payload.get("required_transaction_volume", 500.0)))
+        self.eligible_amount_total = max(0.0, safe_float(payload.get("max_eligible_loan_amount")))
+        self.can_apply_loan = bool(payload.get("can_apply", False))
+        self.transaction_volume_text = f"GHS {self.transaction_volume_total:,.2f}"
+        self.eligible_amount_text = f"GHS {self.eligible_amount_total:,.2f}"
+        self.eligibility_hint_text = self._friendly_loan_error(
+            {"detail": payload.get("eligibility_message")},
+            "Refresh your loan options before applying.",
+        )
+        if self.can_apply_loan:
+            self.eligibility_status_text = "Eligible for a wallet loan"
+            self.eligibility_line = (
+                f"Available loan limit: {self.eligible_amount_text} "
+                "(maximum GHS 200.00)"
+            )
+            self.eligibility_status_color = [0.60, 0.88, 0.72, 1]
+        elif not self.kyc_approved:
+            self.eligibility_status_text = "KYC approval required"
+            self.eligibility_line = "Pass identity verification to unlock loan eligibility."
+            self.eligibility_status_color = [0.98, 0.48, 0.41, 1]
+        elif self.transaction_volume_total <= self.required_transaction_volume:
+            self.eligibility_status_text = "More activity needed"
+            self.eligibility_line = "Complete more than GHS 500.00 in eligible activity within 30 days."
+            self.eligibility_status_color = [0.98, 0.48, 0.41, 1]
+        elif self.eligible_amount_total <= 0:
+            self.eligibility_status_text = "Loan funding unavailable"
+            self.eligibility_line = "There is no loan funding available right now."
+            self.eligibility_status_color = [0.98, 0.68, 0.35, 1]
+        else:
+            self.eligibility_status_text = "Loan request unavailable"
+            self.eligibility_line = self.eligibility_hint_text
+            self.eligibility_status_color = [0.98, 0.68, 0.35, 1]
 
     def update_amount_preview(self, raw_amount: str) -> None:
         amount = self._parse_float(raw_amount)
@@ -660,17 +656,18 @@ class LoanScreen(ActionScreen):
         duration = int(self.selected_duration or 0)
         purpose = str(self.ids.apply_purpose.text or "").strip()
 
-        if self.transaction_volume_total < 200.0:
-            self._set_feedback("You are not eligible for a loan yet.", "error")
-            self._show_popup("Not Eligible", "At least GHS 200 in recent transactions is required.")
-            return
-        if self.eligible_amount_total > 0 and amount > self.eligible_amount_total:
-            self._set_feedback("Requested amount exceeds your eligible limit.", "error")
-            self._show_popup("Amount Too High", f"Your current maximum is {self.eligible_amount_text}.")
+        if not self.can_apply_loan:
+            detail = self.eligibility_hint_text or "Loan eligibility is unavailable. Refresh to try again."
+            self._set_feedback(detail, "warning")
+            self._show_popup("Loan Not Available", detail)
             return
         if amount <= 0:
             self._set_feedback("Enter a valid loan amount in Ghana cedis.", "error")
             self._show_popup("Invalid Amount", "Enter an amount greater than zero.")
+            return
+        if amount > self.eligible_amount_total:
+            self._set_feedback("Requested amount exceeds your eligible limit.", "error")
+            self._show_popup("Amount Too High", f"Your current maximum is {self.eligible_amount_text}.")
             return
         if duration <= 0 or not self.period_available(duration):
             self._set_feedback("Select an available repayment period.", "error")
@@ -678,20 +675,126 @@ class LoanScreen(ActionScreen):
             return
 
         self.loan_submit_busy = True
-        self._set_feedback("Submitting your loan request...", "info")
-        self.feedback_hint = "You can keep this screen open while we process it."
+        self._set_feedback("Preparing your loan terms...", "info")
+        self.feedback_hint = "Review the exact fee, total, and due date before confirming."
         try:
             Thread(
-                target=self._submit_loan_worker,
+                target=self._quote_loan_worker,
                 args=(amount, duration, purpose),
                 daemon=True,
             ).start()
         except Exception:
             self.loan_submit_busy = False
-            self._set_feedback("Unable to start the loan request. Please try again.", "error")
+            self._set_feedback("Unable to prepare the loan quote. Please try again.", "error")
+            self._show_popup("Loan Quote Unavailable", "Unable to prepare your loan terms. Please try again.")
+
+    def _quote_loan_worker(self, amount: float, duration: int, purpose: str) -> None:
+        try:
+            result = self._request(
+                "POST",
+                "/loans/quote",
+                payload={
+                    "amount": amount,
+                    "repayment_duration": duration,
+                    "purpose": purpose or None,
+                },
+            )
+        except Exception as exc:
+            result = (False, {"detail": str(exc) or "Unable to prepare loan terms."})
+        Clock.schedule_once(
+            lambda _dt: self._finish_loan_quote(result, amount, duration, purpose),
+            0,
+        )
+
+    def _finish_loan_quote(self, result, amount: float, duration: int, purpose: str) -> None:
+        ok, payload = result
+        current_purpose = str(self.ids.apply_purpose.text or "").strip()
+        if (
+            abs(self._parse_float(self.ids.apply_amount.text) - amount) >= 0.005
+            or int(self.selected_duration or 0) != duration
+            or current_purpose != purpose
+        ):
+            self.loan_submit_busy = False
+            self._set_feedback(
+                "Loan details changed while the quote was loading. Review them and request a fresh quote.",
+                "warning",
+            )
+            self.feedback_hint = "No loan was created."
+            self._show_popup(
+                "Quote Updated",
+                "Your loan details changed before the terms arrived. Review your details and request a new quote.",
+            )
+            return
+        if not ok or not isinstance(payload, dict) or not str(payload.get("quote_token") or "").strip():
+            self.loan_submit_busy = False
+            detail = self._friendly_loan_error(payload, "Loan terms could not be prepared. Refresh and try again.")
+            self._set_feedback(detail, "error")
+            self.feedback_hint = "No loan was created."
+            self._show_popup("Loan Quote Unavailable", detail)
+            return
+
+        due_date = self._format_due_date(payload.get("repayment_due_at"))
+        principal = safe_float(payload.get("principal_amount"))
+        service_rate = safe_float(payload.get("service_fee_percentage"))
+        service_fee = safe_float(payload.get("service_fee_amount"))
+        scheduled_total = safe_float(payload.get("total_repayment_amount"))
+        late_rate = safe_float(payload.get("late_fee_percentage"))
+        late_fee = safe_float(payload.get("late_fee_amount"))
+        late_total = safe_float(payload.get("total_if_late"))
+        grace_hours = self._parse_int(str(payload.get("late_fee_grace_hours", 24)))
+        day_label = "day" if duration == 1 else "days"
+        message = (
+            f"Principal to your wallet: GHS {principal:,.2f}.\n"
+            f"Service fee ({service_rate:.2f}%): GHS {service_fee:,.2f}.\n"
+            f"Total due by {due_date}: GHS {scheduled_total:,.2f}.\n"
+            f"Repayment term: {duration} {day_label}.\n"
+            f"If any amount remains unpaid {grace_hours} hours after the due date, "
+            f"a one-time {late_rate:.2f}% late fee of GHS {late_fee:,.2f} applies; "
+            f"the total would be GHS {late_total:,.2f}. The late fee is not compounded.\n"
+            "There is no insurance charge or early repayment fee. Payments are applied to fees first, then principal. "
+            "Eligible deposits, agent deposits, card withdrawals, investment payouts, transfers, and escrow receipts may be automatically applied to your outstanding balance. "
+            "This quote expires in 3 minutes."
+        )
+        self._set_feedback("Review the complete loan terms before confirming.", "info")
+        self.feedback_hint = "The server will recheck eligibility and available funding before crediting your wallet."
+        manager = getattr(self, "manager", None)
+        if manager is not None and str(getattr(manager, "current", "") or "") != str(self.name or ""):
+            self.loan_submit_busy = False
+            return
+        show_confirm_dialog(
+            self,
+            title="Review Loan Terms",
+            message=message,
+            confirm_label="Accept and Borrow",
+            cancel_label="Cancel",
+            on_confirm=lambda: self._start_loan_submission(
+                amount,
+                duration,
+                purpose,
+                str(payload.get("quote_token")),
+            ),
+            on_cancel=self._cancel_loan_quote,
+        )
+
+    def _cancel_loan_quote(self) -> None:
+        self.loan_submit_busy = False
+        self._set_feedback("Loan request cancelled. No funds were borrowed.", "warning")
+        self.feedback_hint = "You can review a new quote whenever you are ready."
+
+    def _start_loan_submission(self, amount: float, duration: int, purpose: str, quote_token: str) -> None:
+        self._set_feedback("Submitting your confirmed loan request...", "info")
+        try:
+            Thread(
+                target=self._submit_loan_worker,
+                args=(amount, duration, purpose, quote_token),
+                daemon=True,
+            ).start()
+        except Exception:
+            self.loan_submit_busy = False
+            self._set_feedback("Unable to submit the loan request. Please try again.", "error")
             self._show_popup("Loan Request Failed", "Unable to start your request. Please try again.")
 
-    def _submit_loan_worker(self, amount: float, duration: int, purpose: str) -> None:
+    def _submit_loan_worker(self, amount: float, duration: int, purpose: str, quote_token: str) -> None:
         try:
             result = self._request(
                 "POST",
@@ -700,6 +803,7 @@ class LoanScreen(ActionScreen):
                     "amount": amount,
                     "repayment_duration": duration,
                     "purpose": purpose or None,
+                    "quote_token": quote_token,
                 },
             )
         except Exception as exc:

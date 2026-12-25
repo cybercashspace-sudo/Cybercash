@@ -209,7 +209,7 @@ class TransactionEngine:
             amount=amount,
             status="pending",
             metadata_json=json.dumps(metadata or {}),
-            idempotency_key=escrow_release_key,
+            idempotency_key=escrow_release_key or metadata.get("idempotency_key") or None,
         )
         provider = str((metadata or {}).get("provider", "") or "").strip()
         if normalized_type == TransactionType.DATA:
@@ -383,7 +383,7 @@ class TransactionEngine:
                     currency=wallet.currency or "GHS",
                     status="failed",
                     metadata_json=json.dumps(failure_metadata),
-                    idempotency_key=escrow_release_key,
+                    idempotency_key=escrow_release_key or metadata.get("idempotency_key") or None,
                 )
                 self.db.add(failed_tx)
                 await self.db.commit()
@@ -924,13 +924,74 @@ class TransactionEngine:
             entries.append({"account_name": "Loan Principal (Asset)", "debit": amount})
             entries.append({"account_name": "Customer Wallets (Liability)", "credit": amount})
 
+            funding_required = bool(metadata.get("loan_funding_required"))
+            reserve_amount = _money(metadata.get("loan_funding_reserve_amount", 0.0))
+            allocations = metadata.get("loan_funding_revenue_allocations")
+            allocated = Decimal("0.00")
+            if funding_required:
+                if reserve_amount != amount or not isinstance(allocations, list):
+                    raise ValueError("Loan funding reserve does not match the approved principal.")
+                for allocation in allocations:
+                    if not isinstance(allocation, dict):
+                        raise ValueError("Loan revenue allocation is invalid.")
+                    account_name = str(allocation.get("account_name") or "").strip()
+                    part = _money(allocation.get("amount", 0.0))
+                    if not account_name.startswith("Revenue - ") or part <= 0:
+                        raise ValueError("Loan revenue allocation is invalid.")
+                    entries.append({
+                        "account_name": account_name,
+                        "debit": part,
+                        "description": f"Platform revenue reserved for loan {metadata.get('loan_id')}",
+                    })
+                    allocated += part
+                if allocated != reserve_amount:
+                    raise ValueError("Loan funding reserve does not match its revenue allocations.")
+                entries.append({
+                    "account_name": "Loan Funding Reserve (Liability)",
+                    "credit": reserve_amount,
+                })
+            elif reserve_amount != Decimal("0.00") or allocations:
+                raise ValueError("Loan funding reserve metadata is invalid.")
+
         elif tx_type == TransactionType.LOAN_REPAY:
             interest = _money(metadata.get("interest_amount", 0.0))
-            principal_repayment = amount - interest
+            if interest < 0 or interest > amount:
+                raise ValueError("Loan repayment fee allocation is invalid.")
+            principal_repayment = _money(amount - interest)
+            reserve_release = _money(metadata.get("loan_funding_revenue_release_amount", 0.0))
+            if reserve_release < 0 or reserve_release > principal_repayment:
+                raise ValueError("Loan funding reserve release is invalid.")
+            release_allocations = metadata.get("loan_funding_revenue_release_allocations")
+            allocated_release = Decimal("0.00")
+            if reserve_release > 0 and not isinstance(release_allocations, list):
+                raise ValueError("Loan funding reserve release allocations are missing.")
+            if isinstance(release_allocations, list):
+                for allocation in release_allocations:
+                    if not isinstance(allocation, dict):
+                        raise ValueError("Loan funding reserve release allocation is invalid.")
+                    account_name = str(allocation.get("account_name") or "").strip()
+                    part = _money(allocation.get("amount", 0.0))
+                    if not account_name.startswith("Revenue - ") or part <= 0:
+                        raise ValueError("Loan funding reserve release allocation is invalid.")
+                    allocated_release += part
+            if allocated_release != reserve_release:
+                raise ValueError("Loan funding reserve release does not match its revenue allocations.")
+
             entries.append({"account_name": "Customer Wallets (Liability)", "debit": amount})
             entries.append({"account_name": "Loan Principal (Asset)", "credit": principal_repayment})
             if interest > 0:
                 entries.append({"account_name": "Revenue - Loan Interest", "credit": interest})
+            if reserve_release > 0:
+                entries.append({
+                    "account_name": "Loan Funding Reserve (Liability)",
+                    "debit": reserve_release,
+                })
+                for allocation in release_allocations:
+                    entries.append({
+                        "account_name": str(allocation["account_name"]),
+                        "credit": _money(allocation["amount"]),
+                        "description": "Returned loan principal to its original revenue account.",
+                    })
 
         # --- ESCROW ---
         elif tx_type == TransactionType.ESCROW_CREATE:

@@ -37,6 +37,7 @@ class LedgerService:
             {"name": "Escrow Dispute Review (Liability)", "type": "Liability", "description": "Customer escrow funds temporarily segregated for admin dispute review."},
             {"name": "Customer Investments (Liability)", "type": "Liability", "description": "Funds held in customer investment accounts."},
             {"name": "Investment Profit Reserve (Liability)", "type": "Liability", "description": "Admin revenue reserved to fund matured customer investment profits."},
+            {"name": "Loan Funding Reserve (Liability)", "type": "Liability", "description": "Platform revenue reserved to back outstanding customer loan principal."},
             {"name": "Customer Crypto Balances (Liability)", "type": "Liability", "description": "Cryptocurrency owed to customers in their crypto wallets."},
             {"name": "Commissions Payable (Liability)", "type": "Liability", "description": "Commissions earned by agents, not yet paid out."},
             {"name": "Accounts Payable (Agent Commission)", "type": "Liability", "description": "Commission payable to agents from airtime/data sales."},
@@ -125,6 +126,7 @@ class LedgerService:
                     await self.db.flush()
                 elif name in {
                     "Investment Profit Reserve (Liability)",
+                    "Loan Funding Reserve (Liability)",
                     "Escrow Dispute Review (Liability)",
                     "Provider Orders Payable (Liability)",
                 }:
@@ -134,6 +136,8 @@ class LedgerService:
                         description=(
                             "Admin revenue reserved to fund matured customer investment profits."
                             if name == "Investment Profit Reserve (Liability)"
+                            else "Platform revenue reserved to back outstanding customer loan principal."
+                            if name == "Loan Funding Reserve (Liability)"
                             else "Wallet funds held for accepted third-party provider orders."
                             if name == "Provider Orders Payable (Liability)"
                             else "Customer escrow funds temporarily segregated for admin dispute review."

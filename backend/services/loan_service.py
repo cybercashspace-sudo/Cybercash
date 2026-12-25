@@ -1,8 +1,14 @@
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, func, and_, or_
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal, ROUND_HALF_UP
 from typing import Any
+import base64
+import binascii
+import hashlib
+import hmac
+import json
+import time
 
 from backend.core.transaction_types import TransactionType
 from backend.services.ledger_service import LedgerService
@@ -21,6 +27,23 @@ LOAN_FEE_BASE_PERIOD_DAYS = 30
 LATE_LOAN_FEE_PERCENTAGE = Decimal("20.00")
 LATE_FEE_GRACE_HOURS = 24
 OPEN_LOAN_STATUSES = ("active", "overdue")
+LOAN_ELIGIBILITY_WINDOW_DAYS = 30
+LOAN_ELIGIBILITY_MINIMUM_VOLUME = Decimal("500.00")
+SELF_SERVICE_LOAN_MAX_AMOUNT = Decimal("200.00")
+LOAN_QUOTE_TTL_SECONDS = 180
+LOAN_FUNDING_RESERVE_ACCOUNT = "Loan Funding Reserve (Liability)"
+LOAN_ELIGIBILITY_TRANSACTION_TYPES = (
+    TransactionType.FUNDING,
+    TransactionType.AGENT_DEPOSIT,
+    TransactionType.AGENT_WITHDRAWAL,
+    TransactionType.AIRTIME,
+    TransactionType.DATA,
+    TransactionType.MOBILE_MONEY,
+    TransactionType.CARD_SPEND,
+    TransactionType.CARD_LOAD,
+    TransactionType.CARD_WITHDRAW,
+    TransactionType.VIRTUAL_CARD_ISSUANCE_FEE,
+)
 
 
 def _money(value: Any) -> Decimal:
@@ -82,11 +105,264 @@ def get_allowed_periods_text(allowed_periods: tuple[int, ...] | list[int]) -> st
     return ", ".join(labels)
 
 
-async def get_loan_policy_for_user(db: AsyncSession, user: models.User) -> dict:
+async def _get_recent_loan_transaction_volume(db: AsyncSession, user_id: int) -> Decimal:
+    cutoff = datetime.now(timezone.utc) - timedelta(days=LOAN_ELIGIBILITY_WINDOW_DAYS)
+    result = await db.execute(
+        select(func.coalesce(func.sum(models.Transaction.amount), 0)).where(
+            models.Transaction.user_id == user_id,
+            models.Transaction.status == "completed",
+            func.upper(models.Transaction.currency) == "GHS",
+            func.upper(models.Transaction.type).in_(LOAN_ELIGIBILITY_TRANSACTION_TYPES),
+            models.Transaction.timestamp >= cutoff,
+        )
+    )
+    return _money(result.scalar_one() or 0)
+
+
+async def _get_revenue_balances(
+    db: AsyncSession, *, lock_accounts: bool = False
+) -> tuple[Decimal, list[tuple[str, Decimal]]]:
+    stmt = select(models.Account).where(
+        models.Account.type == "Revenue",
+        models.Account.name.like("Revenue - %"),
+    ).order_by(models.Account.id)
+    if lock_accounts:
+        stmt = stmt.with_for_update()
+    accounts = (await db.execute(stmt)).scalars().all()
+    total = Decimal("0.00")
+    balances: list[tuple[str, Decimal]] = []
+    for account in accounts:
+        totals = await db.execute(
+            select(
+                func.coalesce(func.sum(models.LedgerEntry.credit), 0),
+                func.coalesce(func.sum(models.LedgerEntry.debit), 0),
+            ).where(models.LedgerEntry.account_id == account.id)
+        )
+        credits, debits = totals.one()
+        balance = _money(Decimal(str(credits or 0)) - Decimal(str(debits or 0)))
+        total += balance
+        balances.append((str(account.name), max(Decimal("0.00"), balance)))
+    return max(Decimal("0.00"), _money(total)), balances
+
+
+async def _reserve_loan_funding_from_revenue(db: AsyncSession, amount: Decimal) -> list[dict[str, str]]:
+    required = _money(amount)
+    available, balances = await _get_revenue_balances(db, lock_accounts=True)
+    if required <= 0 or required > available:
+        raise ValueError("Loan funding is temporarily unavailable. Please try again later.")
+    remaining = required
+    allocations: list[dict[str, str]] = []
+    for account_name, balance in balances:
+        part = min(remaining, balance)
+        if part > 0:
+            allocations.append({"account_name": account_name, "amount": str(_money(part))})
+            remaining = _money(remaining - part)
+        if remaining <= 0:
+            break
+    if remaining > 0:
+        raise ValueError("Loan funding is temporarily unavailable. Please try again later.")
+    return allocations
+
+
+async def _get_self_service_loan_eligibility(
+    db: AsyncSession,
+    user: models.User,
+    *,
+    lock_revenue: bool = False,
+) -> dict:
     allowed_periods, active_agent = await get_allowed_periods_for_user(db, user)
+    wallet_stmt = select(models.Wallet).where(models.Wallet.user_id == user.id)
+    if lock_revenue:
+        wallet_stmt = wallet_stmt.with_for_update()
+    wallet = (await db.execute(wallet_stmt)).scalars().first()
+
+    profile_result = await db.execute(
+        select(models.AgentProfile).where(models.AgentProfile.user_id == user.id)
+    )
+    profile = profile_result.scalars().first()
+    profile_approved = bool(profile and str(profile.kyc_status or "").strip().lower() == "approved")
+    kyc_approved = int(getattr(user, "kyc_tier", 1) or 1) >= 3
+    if active_agent:
+        kyc_approved = kyc_approved and profile_approved
+    else:
+        kyc_approved = kyc_approved or profile_approved
+
+    volume = await _get_recent_loan_transaction_volume(db, user.id)
+    revenue, _balances = await _get_revenue_balances(db, lock_accounts=lock_revenue)
+    eligible_by_activity = volume > LOAN_ELIGIBILITY_MINIMUM_VOLUME
+    eligible_limit = (
+        min(SELF_SERVICE_LOAN_MAX_AMOUNT, revenue)
+        if kyc_approved and eligible_by_activity
+        else Decimal("0.00")
+    )
+
+    active_loan = await get_open_loan_for_user(
+        db, user.id, active_agent.id if active_agent else None, with_for_update=lock_revenue
+    )
+    pending_stmt = select(models.LoanApplication).where(
+        _loan_owner_filter(models.LoanApplication, user.id, active_agent.id if active_agent else None),
+        models.LoanApplication.status.in_(["pending_admin_approval", "approved"]),
+    )
+    if lock_revenue:
+        pending_stmt = pending_stmt.with_for_update()
+    pending_application = (await db.execute(pending_stmt)).scalars().first()
+    frozen = bool(active_agent and active_agent.is_borrowing_frozen)
+    account_usable = bool(
+        getattr(user, "is_active", True)
+        and not bool(getattr(user, "is_deleted", False))
+    )
+
+    if not account_usable:
+        message = "This account cannot apply for a loan right now. Please contact support."
+    elif not kyc_approved:
+        message = "Complete and pass identity verification before applying for a loan."
+    elif not eligible_by_activity:
+        remaining = max(
+            Decimal("0.00"),
+            _money(LOAN_ELIGIBILITY_MINIMUM_VOLUME - volume) + Decimal("0.01"),
+        )
+        message = (
+            "Complete more than GHS 500.00 in eligible activity during the last 30 days. "
+            f"GHS {remaining:,.2f} more is required."
+        )
+    elif frozen:
+        message = "Loan access is temporarily paused for this agent profile."
+    elif active_loan:
+        message = "You already have an active loan. Repay it before requesting another one."
+    elif pending_application:
+        message = "You already have a loan request being processed. Complete that loan first."
+    elif eligible_limit <= 0:
+        message = "Loan funding is temporarily unavailable. Please try again later."
+    elif wallet is None:
+        message = "Your wallet is unavailable. Please contact support."
+    elif wallet.is_frozen:
+        message = "Your wallet is frozen. Contact support before applying for a loan."
+    else:
+        message = "You are eligible to request a loan. Review the complete repayment terms before confirming."
+
+    can_apply = bool(
+        account_usable
+        and kyc_approved
+        and eligible_by_activity
+        and not frozen
+        and active_loan is None
+        and pending_application is None
+        and eligible_limit > 0
+        and wallet is not None
+        and not bool(wallet.is_frozen)
+    )
+    return {
+        "allowed_periods": allowed_periods,
+        "active_agent": active_agent,
+        "kyc_approved": kyc_approved,
+        "recent_transaction_volume": volume,
+        "eligible_amount": eligible_limit,
+        "can_apply": can_apply,
+        "eligibility_message": message,
+        "active_loan": active_loan,
+        "pending_application": pending_application,
+        "wallet": wallet,
+    }
+
+
+def _encode_loan_quote(
+    user_id: int,
+    amount: Decimal,
+    duration: int,
+    fee_percentage: Decimal,
+    due_at: datetime,
+) -> str:
+    secret = str(settings.SECRET_KEY or "").strip()
+    if not secret:
+        raise RuntimeError("Loan quote signing is not configured.")
+    payload = {
+        "user_id": int(user_id),
+        "amount": str(_money(amount)),
+        "duration": int(duration),
+        "fee_percentage": str(fee_percentage),
+        "due_at": due_at.isoformat(),
+        "expires_at": int(time.time()) + LOAN_QUOTE_TTL_SECONDS,
+    }
+    encoded = base64.urlsafe_b64encode(
+        json.dumps(payload, separators=(",", ":")).encode("utf-8")
+    ).decode("ascii").rstrip("=")
+    signature = hmac.new(secret.encode("utf-8"), encoded.encode("ascii"), hashlib.sha256).digest()
+    return f"{encoded}.{base64.urlsafe_b64encode(signature).decode('ascii').rstrip('=')}"
+
+
+def _decode_loan_quote(token: str, user_id: int) -> dict:
+    secret = str(settings.SECRET_KEY or "").strip()
+    try:
+        encoded, supplied_signature = str(token or "").split(".", 1)
+        expected = hmac.new(secret.encode("utf-8"), encoded.encode("ascii"), hashlib.sha256).digest()
+        padded_signature = supplied_signature + "=" * (-len(supplied_signature) % 4)
+        actual = base64.urlsafe_b64decode(padded_signature.encode("ascii"))
+        if not secret or not hmac.compare_digest(expected, actual):
+            raise ValueError
+        padded_payload = encoded + "=" * (-len(encoded) % 4)
+        payload = json.loads(base64.urlsafe_b64decode(padded_payload.encode("ascii")).decode("utf-8"))
+        if not isinstance(payload, dict):
+            raise ValueError
+        if int(payload.get("user_id")) != int(user_id) or int(payload.get("expires_at", 0)) <= int(time.time()):
+            raise ValueError
+        return payload
+    except (ValueError, TypeError, KeyError, UnicodeError, json.JSONDecodeError, binascii.Error):
+        raise ValueError("This loan quote has expired or is invalid. Refresh the terms and try again.")
+
+
+async def quote_self_service_loan(
+    db: AsyncSession, user: models.User, application: LoanApplicationCreate
+) -> dict:
+    amount = _money(application.amount)
+    duration = int(application.repayment_duration or 0)
+    eligibility = await _get_self_service_loan_eligibility(db, user)
+    if not eligibility["can_apply"]:
+        raise ValueError(eligibility["eligibility_message"])
+    if duration not in eligibility["allowed_periods"]:
+        raise ValueError("Choose one of the repayment periods enabled for your account.")
+    if amount <= 0 or amount > SELF_SERVICE_LOAN_MAX_AMOUNT:
+        raise ValueError(
+            f"Enter a loan amount from GHS 0.01 to GHS {SELF_SERVICE_LOAN_MAX_AMOUNT:,.2f}."
+        )
+    if amount > eligibility["eligible_amount"]:
+        raise ValueError("The available loan limit is lower than the amount requested. Refresh your loan options.")
+
+    fee_percentage = loan_fee_percentage_for_duration(duration)
+    service_fee = _money(amount * fee_percentage / Decimal("100.00"))
+    late_fee = _money(amount * LATE_LOAN_FEE_PERCENTAGE / Decimal("100.00"))
+    due_at = datetime.now(timezone.utc) + timedelta(days=duration)
+    return {
+        "quote_token": _encode_loan_quote(user.id, amount, duration, fee_percentage, due_at),
+        "principal_amount": float(amount),
+        "repayment_duration_days": duration,
+        "service_fee_percentage": float(fee_percentage),
+        "service_fee_amount": float(service_fee),
+        "total_repayment_amount": float(_money(amount + service_fee)),
+        "repayment_due_at": due_at,
+        "late_fee_percentage": float(LATE_LOAN_FEE_PERCENTAGE),
+        "late_fee_amount": float(late_fee),
+        "late_fee_grace_hours": LATE_FEE_GRACE_HOURS,
+        "total_if_late": float(_money(amount + service_fee + late_fee)),
+        "insurance_amount": 0.0,
+        "early_repayment_fee": 0.0,
+        "max_eligible_loan_amount": float(eligibility["eligible_amount"]),
+        "quote_expires_in_seconds": LOAN_QUOTE_TTL_SECONDS,
+    }
+
+
+async def get_loan_policy_for_user(db: AsyncSession, user: models.User) -> dict:
+    eligibility = await _get_self_service_loan_eligibility(db, user)
+    allowed_periods = eligibility["allowed_periods"]
+    active_agent = eligibility["active_agent"]
     return {
         "allowed_periods": [int(period) for period in allowed_periods],
         "is_agent_eligible": bool(active_agent),
+        "kyc_approved": bool(eligibility["kyc_approved"]),
+        "recent_transaction_volume": float(eligibility["recent_transaction_volume"]),
+        "required_transaction_volume": float(LOAN_ELIGIBILITY_MINIMUM_VOLUME),
+        "max_eligible_loan_amount": float(eligibility["eligible_amount"]),
+        "can_apply": bool(eligibility["can_apply"]),
+        "eligibility_message": eligibility["eligibility_message"],
         "auto_deduction_enabled": True,
         "base_fee_percentage": BASE_LOAN_FEE_PERCENTAGE,
         "fee_rate_base_period_days": LOAN_FEE_BASE_PERIOD_DAYS,
@@ -101,10 +377,12 @@ async def get_loan_policy_for_user(db: AsyncSession, user: models.User) -> dict:
             f"Available periods: {get_allowed_periods_text(allowed_periods)}."
         ),
         "fee_help_text": (
-            f"Service fee is prorated from {BASE_LOAN_FEE_PERCENTAGE:.0f}% per {LOAN_FEE_BASE_PERIOD_DAYS} days "
-            "based on the selected repayment term. "
-            f"If a balance is still unpaid {LATE_FEE_GRACE_HOURS} hours after the due date, "
-            f"a one-time {LATE_LOAN_FEE_PERCENTAGE:.0f}% overdue fee is added on the original loan amount."
+            f"Service fee is prorated from {BASE_LOAN_FEE_PERCENTAGE:.0f}% per "
+            f"{LOAN_FEE_BASE_PERIOD_DAYS} days based on the selected repayment term. "
+            f"If any balance is still unpaid {LATE_FEE_GRACE_HOURS} hours after the due date, "
+            f"a one-time {LATE_LOAN_FEE_PERCENTAGE:.0f}% overdue fee is added on the original loan amount; it is not compounded. "
+            "Eligible deposits, agent deposits, card withdrawals, investment payouts, transfers, and escrow receipts may be automatically applied to the outstanding balance. "
+            "No insurance charge or early repayment fee applies."
         ),
     }
 
@@ -206,6 +484,90 @@ async def _fetch_user_wallet_and_agent(
     return user, wallet, active_agent
 
 
+async def _get_revenue_backing_for_loan(
+    db: AsyncSession, user_id: int, loan_id: int
+) -> dict | None:
+    result = await db.execute(
+        select(models.Transaction.metadata_json).where(
+            models.Transaction.user_id == user_id,
+            models.Transaction.type == TransactionType.LOAN_DISBURSE,
+            models.Transaction.status == "completed",
+        ).order_by(models.Transaction.id.desc())
+    )
+    for raw_metadata in result.scalars().all():
+        try:
+            metadata = json.loads(raw_metadata or "{}")
+            if int(metadata.get("loan_id", 0)) == int(loan_id):
+                return metadata if bool(metadata.get("loan_funding_required")) else None
+        except (TypeError, ValueError, json.JSONDecodeError):
+            continue
+    return None
+
+
+async def _loan_funding_release_allocations(
+    db: AsyncSession,
+    user_id: int,
+    loan_id: int,
+    original_allocations: list,
+    release_amount: Decimal,
+) -> list[dict[str, str]]:
+    previously_released: dict[str, Decimal] = {}
+    result = await db.execute(
+        select(models.Transaction.metadata_json).where(
+            models.Transaction.user_id == user_id,
+            models.Transaction.type == TransactionType.LOAN_REPAY,
+            models.Transaction.status == "completed",
+        )
+    )
+    for raw_metadata in result.scalars().all():
+        try:
+            metadata = json.loads(raw_metadata or "{}")
+            if int(metadata.get("loan_id", 0)) != int(loan_id):
+                continue
+            allocations = metadata.get("loan_funding_revenue_release_allocations")
+            if not isinstance(allocations, list):
+                continue
+            for allocation in allocations:
+                if not isinstance(allocation, dict):
+                    continue
+                name = str(allocation.get("account_name") or "").strip()
+                amount = _money(allocation.get("amount", 0))
+                if name and amount > 0:
+                    previously_released[name] = _money(
+                        previously_released.get(name, Decimal("0.00")) + amount
+                    )
+        except (TypeError, ValueError, json.JSONDecodeError):
+            continue
+
+    remaining = _money(release_amount)
+    if remaining <= 0:
+        return []
+    if not isinstance(original_allocations, list):
+        raise ValueError("Loan funding records need administrator review before repayment can continue.")
+
+    release_allocations: list[dict[str, str]] = []
+    for allocation in original_allocations:
+        if not isinstance(allocation, dict):
+            raise ValueError("Loan funding records need administrator review before repayment can continue.")
+        name = str(allocation.get("account_name") or "").strip()
+        reserved = _money(allocation.get("amount", 0))
+        if not name.startswith("Revenue - ") or reserved <= 0:
+            raise ValueError("Loan funding records need administrator review before repayment can continue.")
+        available = max(
+            Decimal("0.00"),
+            _money(reserved - previously_released.get(name, Decimal("0.00"))),
+        )
+        part = min(remaining, available)
+        if part > 0:
+            release_allocations.append({"account_name": name, "amount": str(part)})
+            remaining = _money(remaining - part)
+        if remaining <= 0:
+            break
+
+    if remaining > 0:
+        raise ValueError("Loan funding records need administrator review before repayment can continue.")
+    return release_allocations
+
 async def repay_loan_for_user(
     db: AsyncSession,
     user_id: int,
@@ -249,6 +611,17 @@ async def repay_loan_for_user(
     fee_paid_so_far = min(total_fee, paid_so_far)
     remaining_fee = max(Decimal("0.00"), _money(total_fee - fee_paid_so_far))
     fee_component = min(capped_amount, remaining_fee)
+    principal_component = _money(capped_amount - fee_component)
+    revenue_backing = await _get_revenue_backing_for_loan(db, user.id, db_loan.id)
+    funding_release_allocations = []
+    if revenue_backing and principal_component > 0:
+        funding_release_allocations = await _loan_funding_release_allocations(
+            db,
+            user.id,
+            db_loan.id,
+            revenue_backing.get("loan_funding_revenue_allocations"),
+            principal_component,
+        )
 
     ledger_service = LedgerService(db)
     transaction_engine = TransactionEngine(db, ledger_service)
@@ -261,6 +634,8 @@ async def repay_loan_for_user(
             "loan_id": db_loan.id,
             "application_id": db_loan.application_id,
             "interest_amount": fee_component,
+            "loan_funding_revenue_release_amount": str(principal_component if revenue_backing else Decimal("0.00")),
+            "loan_funding_revenue_release_allocations": funding_release_allocations,
             "repayment_trigger": trigger,
         },
     )
@@ -347,54 +722,87 @@ async def create_self_service_loan(
     transaction_metadata: dict | None = None,
 ) -> models.LoanApplication:
     amount = _money(application.amount)
-    if amount <= 0:
-        raise ValueError("Loan amount must be greater than zero.")
-
-    allowed_periods, active_agent = await get_allowed_periods_for_user(db, user)
     duration = int(application.repayment_duration or 0)
-    if duration not in allowed_periods:
-        raise ValueError(
-            "Unsupported repayment period selected. "
-            f"Choose one of: {get_allowed_periods_text(allowed_periods)}."
-        )
+    token = str(getattr(application, "quote_token", "") or "").strip()
+    if not token:
+        raise ValueError("Review a fresh loan quote before submitting your request.")
+    claims = _decode_loan_quote(token, user.id)
+    try:
+        quoted_amount = _money(claims.get("amount"))
+        quoted_duration = int(claims.get("duration"))
+        quoted_fee = _money(claims.get("fee_percentage"))
+        repayment_due_date = datetime.fromisoformat(str(claims.get("due_at")))
+    except (TypeError, ValueError, OverflowError):
+        raise ValueError("This loan quote is invalid. Refresh the terms and try again.")
+    if amount != quoted_amount or duration != quoted_duration:
+        raise ValueError("The requested amount or period changed. Review a fresh quote and try again.")
 
-    if active_agent and active_agent.is_borrowing_frozen:
-        raise ValueError("Loan access is temporarily paused for this agent profile.")
-
-    existing_loan = await get_open_loan_for_user(db, user.id, active_agent.id if active_agent else None)
-    if existing_loan:
-        raise ValueError("You already have an active loan. Repay it before requesting another one.")
-
-    result = await db.execute(
-        select(models.LoanApplication).filter(
-            _loan_owner_filter(models.LoanApplication, user.id, active_agent.id if active_agent else None),
-            models.LoanApplication.status.in_(["pending_admin_approval", "approved"]),
-        )
+    quote_key = "loan-quote:" + hashlib.sha256(token.encode("utf-8")).hexdigest()
+    wallet_result = await db.execute(
+        select(models.Wallet).where(models.Wallet.user_id == user.id).with_for_update()
     )
-    pending_application = result.scalars().first()
-    if pending_application:
-        raise ValueError("You already have a loan request being processed. Complete that loan first.")
+    wallet = wallet_result.scalars().first()
+    if wallet is None:
+        raise ValueError("Your wallet is unavailable. Please contact support.")
+    if wallet.is_frozen:
+        raise ValueError("Your wallet is frozen. Contact support before applying for a loan.")
+
+    duplicate_result = await db.execute(
+        select(models.Transaction.id).where(models.Transaction.idempotency_key == quote_key).with_for_update()
+    )
+    if duplicate_result.scalar_one_or_none() is not None:
+        raise ValueError("This loan quote has already been used. Refresh the terms to request again.")
+
+    eligibility = await _get_self_service_loan_eligibility(db, user, lock_revenue=True)
+    if not eligibility["can_apply"]:
+        raise ValueError(eligibility["eligibility_message"])
+    if duration not in eligibility["allowed_periods"]:
+        raise ValueError("Choose one of the repayment periods enabled for your account.")
+    if amount <= 0 or amount > SELF_SERVICE_LOAN_MAX_AMOUNT or amount > eligibility["eligible_amount"]:
+        raise ValueError(
+            f"The requested amount exceeds your current eligible limit of GHS {eligibility['eligible_amount']:,.2f}."
+        )
 
     fee_percentage = loan_fee_percentage_for_duration(duration)
-    base_fee_amount = _money(amount * (fee_percentage / Decimal("100.00")))
+    if quoted_fee != fee_percentage:
+        raise ValueError("Loan pricing changed after this quote. Refresh the terms before submitting.")
+    if repayment_due_date.tzinfo is None:
+        repayment_due_date = repayment_due_date.replace(tzinfo=timezone.utc)
+    if repayment_due_date <= datetime.now(timezone.utc):
+        raise ValueError("This loan quote has expired. Refresh the terms and try again.")
+
+    base_fee_amount = _money(amount * fee_percentage / Decimal("100.00"))
     total_due = _money(amount + base_fee_amount)
-    now = datetime.now()
-    repayment_due_date = now + timedelta(days=duration)
-    risk_score = await calculate_credit_score(db, active_agent.id) if active_agent else 75
+    now = datetime.now(timezone.utc)
+    active_agent = eligibility["active_agent"]
+    risk_score = 75
+    if active_agent:
+        risk_result = await db.execute(
+            select(models.AgentRiskProfile.credit_score).where(
+                models.AgentRiskProfile.agent_id == active_agent.id
+            )
+        )
+        stored_score = risk_result.scalar_one_or_none()
+        if stored_score is not None:
+            try:
+                risk_score = max(0, min(100, int(stored_score)))
+            except (TypeError, ValueError):
+                risk_score = 75
+    funding_allocations = await _reserve_loan_funding_from_revenue(db, amount)
 
     db_application = models.LoanApplication(
         user_id=user.id,
         agent_id=active_agent.id if active_agent else None,
         amount=amount,
         repayment_duration=duration,
-        purpose=application.purpose,
+        purpose=str(application.purpose or "").strip()[:200] or None,
         approved_amount=amount,
         fee_percentage=fee_percentage,
         offered_repayment_duration=duration,
         status="disbursed",
         approved_date=now,
         reviewed_at=now,
-        review_note="Instant approval under the current wallet loan policy.",
+        review_note="Instant approval under the revenue-backed self-service loan policy.",
         risk_score=risk_score,
     )
     db.add(db_application)
@@ -429,6 +837,10 @@ async def create_self_service_loan(
             "wallet_loan_balance_increase": str(total_due),
             "repayment_due_date": repayment_due_date.isoformat(),
             "repayment_duration": duration,
+            "loan_funding_required": True,
+            "loan_funding_reserve_amount": str(amount),
+            "loan_funding_revenue_allocations": funding_allocations,
+            "idempotency_key": quote_key,
         }
     )
     await transaction_engine.process_transaction(
@@ -781,35 +1193,18 @@ async def reject_loan_application(
     return db_application
 
 async def disburse_loan(db: AsyncSession, application_id: int):
-    result = await db.execute(select(models.LoanApplication).filter(models.LoanApplication.id == application_id))
+    result = await db.execute(
+        select(models.LoanApplication).filter(models.LoanApplication.id == application_id).with_for_update()
+    )
     db_application = result.scalars().first()
     if not db_application or db_application.status != "approved" or not db_application.approved_amount:
         return None
 
-    # Create the actual loan record
-    offered_duration = int(db_application.offered_repayment_duration or db_application.repayment_duration or 0)
-    repayment_due_date = datetime.now() + timedelta(days=offered_duration)
-    loan_principal = _money(db_application.approved_amount)
-    loan_fee_percentage = Decimal(str(db_application.fee_percentage or "0.00"))
-    loan_fee_amount = _money(loan_principal * (loan_fee_percentage / Decimal("100.00")))
-    total_outstanding = _money(loan_principal + loan_fee_amount)
-    
-    db_loan = models.Loan(
-        user_id=db_application.user_id,
-        agent_id=db_application.agent_id,
-        application_id=db_application.id,
-        amount=loan_principal, # Original approved principal
-        repayment_duration=offered_duration,
-        base_fee_percentage=loan_fee_percentage,
-        base_fee_amount=loan_fee_amount,
-        late_fee_percentage=LATE_LOAN_FEE_PERCENTAGE,
-        late_fee_amount=Decimal("0.00"),
-        outstanding_balance=total_outstanding, # Principal + Fee
-        repayment_due_date=repayment_due_date,
-        status="active"
+    existing_loan_result = await db.execute(
+        select(models.Loan).where(models.Loan.application_id == db_application.id).with_for_update()
     )
-    
-    db.add(db_loan)
+    if existing_loan_result.scalars().first():
+        raise ValueError("This loan has already been disbursed.")
 
     result = await db.execute(select(models.Agent).filter(models.Agent.id == db_application.agent_id))
     agent = result.scalars().first()
@@ -820,10 +1215,70 @@ async def disburse_loan(db: AsyncSession, application_id: int):
     user = result.scalars().first()
     if not user:
         return None
-    if db_loan.user_id is None:
-        db_loan.user_id = user.id
+    if not bool(getattr(user, "is_active", True)) or bool(getattr(user, "is_deleted", False)):
+        raise ValueError("This account cannot receive a loan right now.")
+    if str(agent.status or "").strip().lower() != "active":
+        raise ValueError("Only an active agent can receive an agent loan.")
+    if bool(agent.is_borrowing_frozen):
+        raise ValueError("Agent borrowing is currently paused by administration.")
+
+    profile_result = await db.execute(
+        select(models.AgentProfile).where(models.AgentProfile.user_id == user.id)
+    )
+    profile = profile_result.scalars().first()
+    profile_approved = bool(profile and str(profile.kyc_status or "").strip().lower() == "approved")
+    kyc_approved = int(getattr(user, "kyc_tier", 1) or 1) >= 3 and profile_approved
+    if not kyc_approved:
+        raise ValueError("Complete and pass identity verification before loan disbursement.")
+    recent_volume = await _get_recent_loan_transaction_volume(db, user.id)
+    if recent_volume <= LOAN_ELIGIBILITY_MINIMUM_VOLUME:
+        raise ValueError(
+            "The user needs more than GHS 500.00 in eligible activity during the last 30 days."
+        )
+
+    wallet_result = await db.execute(
+        select(models.Wallet).where(models.Wallet.user_id == user.id).with_for_update()
+    )
+    wallet = wallet_result.scalars().first()
+    if wallet is None or wallet.is_frozen:
+        raise ValueError("The user's wallet is unavailable for loan disbursement.")
+
+    active_loan = await get_open_loan_for_user(db, user.id, agent.id, with_for_update=True)
+    if active_loan:
+        raise ValueError("The user already has an active loan.")
     if db_application.user_id is None:
         db_application.user_id = user.id
+
+    offered_duration = int(db_application.offered_repayment_duration or db_application.repayment_duration or 0)
+    if offered_duration <= 0:
+        raise ValueError("The approved repayment period is invalid.")
+    repayment_due_date = datetime.now(timezone.utc) + timedelta(days=offered_duration)
+    loan_principal = _money(db_application.approved_amount)
+    if loan_principal <= 0 or loan_principal > SELF_SERVICE_LOAN_MAX_AMOUNT:
+        raise ValueError(
+            f"Approved loan principal must be between GHS 0.01 and GHS {SELF_SERVICE_LOAN_MAX_AMOUNT:,.2f}."
+        )
+    loan_fee_percentage = Decimal(str(db_application.fee_percentage or "0.00"))
+    loan_fee_amount = _money(loan_principal * (loan_fee_percentage / Decimal("100.00")))
+    total_outstanding = _money(loan_principal + loan_fee_amount)
+    funding_allocations = await _reserve_loan_funding_from_revenue(db, loan_principal)
+
+    db_loan = models.Loan(
+        user_id=user.id,
+        agent_id=agent.id,
+        application_id=db_application.id,
+        amount=loan_principal,
+        repayment_duration=offered_duration,
+        base_fee_percentage=loan_fee_percentage,
+        base_fee_amount=loan_fee_amount,
+        late_fee_percentage=LATE_LOAN_FEE_PERCENTAGE,
+        late_fee_amount=Decimal("0.00"),
+        outstanding_balance=total_outstanding,
+        repayment_due_date=repayment_due_date,
+        status="active",
+    )
+    db.add(db_loan)
+    await db.flush()
 
     ledger_service = LedgerService(db)
     transaction_engine = TransactionEngine(db, ledger_service)
@@ -840,23 +1295,26 @@ async def disburse_loan(db: AsyncSession, application_id: int):
             "wallet_loan_balance_increase": str(total_outstanding),
             "repayment_due_date": repayment_due_date.isoformat(),
             "repayment_duration": offered_duration,
+            "loan_funding_required": True,
+            "loan_funding_reserve_amount": str(loan_principal),
+            "loan_funding_revenue_allocations": funding_allocations,
+            "idempotency_key": f"admin-loan-disburse:{db_application.id}",
         },
     )
 
     db_application.status = "disbursed"
-    result = await db.execute(select(models.Wallet).filter(models.Wallet.user_id == user.id))
-    wallet = result.scalars().first()
-    if wallet:
-        await sync_wallet_loan_balance(
-            db,
-            user.id,
-            wallet=wallet,
-            active_agent_id=agent.id,
-        )
+    db.add(db_application)
+    await sync_wallet_loan_balance(
+        db,
+        user.id,
+        wallet=wallet,
+        active_agent_id=agent.id,
+    )
     await db.commit()
     await db.refresh(db_application)
     await db.refresh(db_loan)
     return db_loan
+
 
 async def repay_loan(db: AsyncSession, loan_id: int, repayment_amount: float):
     result = await db.execute(select(models.Loan).filter(models.Loan.id == loan_id))

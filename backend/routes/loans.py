@@ -12,7 +12,13 @@ from ..services import loan_service # Import your loan_service
 from ..services.loan_service import loan_fee_percentage_for_duration
 from backend.schemas.loan_application import LoanApplicationCreate, LoanApplicationInDB # Explicit imports
 from backend.schemas.loan_admin import AgentCreditProfileResponse, LoanApplicationDecisionRequest # Explicit import
-from backend.schemas.loan import LoanInDB, LoanAutoDeductionUpdateRequest, LoanAutoDeductionResponse, LoanPolicyResponse # Explicit import
+from backend.schemas.loan import (
+    LoanInDB,
+    LoanAutoDeductionUpdateRequest,
+    LoanAutoDeductionResponse,
+    LoanPolicyResponse,
+    LoanQuoteResponse,
+) # Explicit import
 from backend.core.config import settings # Needed for RISK_SCORE_APPROVAL_THRESHOLD
 
 router = APIRouter(
@@ -120,6 +126,29 @@ async def preview_loan_offer(
         simulated_application.offered_repayment_duration = offered_repayment_duration
 
         return LoanApplicationInDB.from_orm(simulated_application)
+    finally:
+        await db.close()
+
+
+@router.post("/quote", response_model=LoanQuoteResponse)
+async def quote_loan(
+    application: LoanApplicationCreate,
+    db: AsyncSession = Depends(get_db),
+    current_user: models.User = Depends(get_current_user),
+):
+    try:
+        return await loan_service.quote_self_service_loan(
+            db=db,
+            user=current_user,
+            application=application,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Loan terms are temporarily unavailable. Please try again later.",
+        ) from exc
     finally:
         await db.close()
 
@@ -305,6 +334,8 @@ async def disburse_loan(
         if not db_loan:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Could not disburse loan (application not found or not approved)")
         return db_loan
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
     finally:
         await db.close()
 
