@@ -9,6 +9,7 @@ import hashlib
 import hmac
 import json
 import time
+import uuid
 
 from backend.core.transaction_types import TransactionType
 from backend.services.ledger_service import LedgerService
@@ -310,22 +311,80 @@ def _decode_loan_quote(token: str, user_id: int) -> dict:
         raise ValueError("This loan quote has expired or is invalid. Refresh the terms and try again.")
 
 
+async def _register_loan_funding_watch(
+    db: AsyncSession, user: models.User, amount: Decimal
+) -> None:
+    amount = _money(amount)
+    prefix = f"loan-funding-watch:{int(user.id)}:{amount:.2f}:"
+    # Serialize repeated quote submissions for this account so concurrent
+    # requests cannot create duplicate reminders for the same amount.
+    await db.execute(
+        select(models.User.id)
+        .where(models.User.id == user.id)
+        .with_for_update()
+    )
+    existing = await db.execute(
+        select(models.UserNotification.id).where(
+            models.UserNotification.user_id == user.id,
+            models.UserNotification.notification_type == "loan_funding_watch",
+            models.UserNotification.dedupe_key.like(f"{prefix}%"),
+        ).limit(1)
+    )
+    if existing.scalar_one_or_none() is not None:
+        return
+    db.add(
+        models.UserNotification(
+            user_id=user.id,
+            notification_type="loan_funding_watch",
+            title="Loan funding update",
+            message=(
+                f"Funding is not currently available for a GHS {amount:,.2f} loan. "
+                "We will notify you when enough funding is available."
+            ),
+            dedupe_key=f"{prefix}{uuid.uuid4().hex}",
+        )
+    )
+    await db.commit()
+
+
 async def quote_self_service_loan(
     db: AsyncSession, user: models.User, application: LoanApplicationCreate
 ) -> dict:
     amount = _money(application.amount)
     duration = int(application.repayment_duration or 0)
-    eligibility = await _get_self_service_loan_eligibility(db, user)
-    if not eligibility["can_apply"]:
-        raise ValueError(eligibility["eligibility_message"])
-    if duration not in eligibility["allowed_periods"]:
-        raise ValueError("Choose one of the repayment periods enabled for your account.")
     if amount <= 0 or amount > SELF_SERVICE_LOAN_MAX_AMOUNT:
         raise ValueError(
             f"Enter a loan amount from GHS 0.01 to GHS {SELF_SERVICE_LOAN_MAX_AMOUNT:,.2f}."
         )
-    if amount > eligibility["eligible_amount"]:
-        raise ValueError("The available loan limit is lower than the amount requested. Refresh your loan options.")
+
+    eligibility = await _get_self_service_loan_eligibility(db, user)
+    if duration not in eligibility["allowed_periods"]:
+        raise ValueError("Choose one of the repayment periods enabled for your account.")
+    can_watch_for_funding = bool(
+        eligibility["kyc_approved"]
+        and eligibility["recent_transaction_volume"] > LOAN_ELIGIBILITY_MINIMUM_VOLUME
+        and eligibility["active_loan"] is None
+        and eligibility["pending_application"] is None
+        and not bool(eligibility["active_agent"] and eligibility["active_agent"].is_borrowing_frozen)
+        and eligibility["wallet"] is not None
+        and not bool(eligibility["wallet"].is_frozen)
+        and bool(getattr(user, "is_active", True))
+        and not bool(getattr(user, "is_deleted", False))
+        and amount > eligibility["eligible_amount"]
+    )
+    if not eligibility["can_apply"] or amount > eligibility["eligible_amount"]:
+        if can_watch_for_funding:
+            await _register_loan_funding_watch(db, user, amount)
+            raise ValueError(
+                f"Loan funding is not available for GHS {amount:,.2f} right now. "
+                "We will notify you when enough funding is available."
+            )
+        detail = (
+            eligibility["eligibility_message"]
+            if not eligibility["can_apply"]
+            else "The available loan limit is lower than the amount requested. Refresh your loan options."
+        )
+        raise ValueError(detail)
 
     fee_percentage = loan_fee_percentage_for_duration(duration)
     service_fee = _money(amount * fee_percentage / Decimal("100.00"))

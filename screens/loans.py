@@ -752,7 +752,7 @@ class LoanScreen(ActionScreen):
             f"a one-time {late_rate:.2f}% late fee of GHS {late_fee:,.2f} applies; "
             f"the total would be GHS {late_total:,.2f}. The late fee is not compounded.\n"
             "There is no insurance charge or early repayment fee. Payments are applied to fees first, then principal. "
-            "Eligible deposits, agent deposits, card withdrawals, investment payouts, transfers, and escrow receipts may be automatically applied to your outstanding balance. "
+            "Supported incoming wallet credits may be automatically applied to your outstanding balance. "
             "This quote expires in 3 minutes."
         )
         self._set_feedback("Review the complete loan terms before confirming.", "info")
