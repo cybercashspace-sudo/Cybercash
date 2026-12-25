@@ -16,14 +16,18 @@ def test_login_screen_has_only_required_credentials_and_compact_copy():
     assert 'id: pin_input' in login_kv
     assert 'text: "Forgot PIN?"' in login_kv
     assert 'text: "Create New Account"' in login_kv
-    assert "fingerprint" not in login_kv.lower()
-    assert "biometric" not in login_py.lower()
+    assert 'id: fingerprint_button' in login_kv
+    assert 'icon: "fingerprint"' in login_kv
+    assert 'on_release: root.login_with_fingerprint()' in login_kv
+    assert login_kv.index('text: "Create New Account"') < login_kv.index('id: fingerprint_button')
+    assert "_offer_fingerprint_setup" in login_py
+    assert "encrypt_payload" in login_py
     assert 'id: first_name_input' not in login_kv
     assert 'lookup_registered_name' not in login_py
     assert "Use your 10-digit registered Ghana MoMo number" not in login_kv
 
 
-def test_app_has_no_fingerprint_authentication_path():
+def test_fingerprint_sign_in_keeps_keystore_and_server_authentication():
     auth_sources = "\n".join(
         _read(path)
         for path in (
@@ -36,8 +40,10 @@ def test_app_has_no_fingerprint_authentication_path():
     ).lower()
 
     assert "request_biometric_auth" not in auth_sources
-    assert "fingerprint" not in auth_sources
-    assert "use_biometric" not in auth_sources
+    assert "decrypt_payload" in auth_sources
+    assert "encrypt_payload" in auth_sources
+    assert "login_with_fingerprint" in auth_sources
+    assert "apply_login_result" in auth_sources
 
 
 def test_auth_loading_keeps_navigation_touchable():

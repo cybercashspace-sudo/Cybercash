@@ -14,7 +14,7 @@ from core.message_sanitizer import extract_backend_message
 from core.navigation import navigate
 from core.session import session
 from components.app_snackbar import show_app_snackbar
-from core.popup_manager import show_message_dialog
+from core.popup_manager import show_confirm_dialog, show_message_dialog
 from features.auth.auth_controller import AuthController
 from core.responsive_screen import ResponsiveScreen
 from utils.network import normalize_ghana_number
@@ -234,7 +234,7 @@ class LoginScreen(ResponsiveScreen):
         generation = self._login_generation
         worker = Thread(
             target=self._login_worker,
-            args=(momo_number, pin, generation),
+            args=(momo_number, pin, generation, True),
             daemon=True,
         )
         try:
@@ -341,7 +341,7 @@ class LoginScreen(ResponsiveScreen):
         self._set_loading(True)
         worker = Thread(
             target=self._login_worker,
-            args=(momo_number, pin, generation),
+            args=(momo_number, pin, generation, False),
             daemon=True,
             name="cybercash-fingerprint-login",
         )
@@ -353,7 +353,13 @@ class LoginScreen(ResponsiveScreen):
             self._set_loading(False)
             self.show_message("Sign-in is temporarily unavailable. Please try again.")
 
-    def _login_worker(self, momo_number: str, pin: str, generation: int) -> None:
+    def _login_worker(
+        self,
+        momo_number: str,
+        pin: str,
+        generation: int,
+        offer_fingerprint_setup: bool = False,
+    ) -> None:
         try:
             result = self.controller.login(momo_number, pin, defer_apply=True)
         except Exception as exc:
@@ -364,11 +370,22 @@ class LoginScreen(ResponsiveScreen):
             Clock.schedule_once(lambda _dt, msg=message, gen=generation: self._finish_login_failure(msg, gen))
             return
 
+        saved_pin = ""
+        if (
+            offer_fingerprint_setup
+            and isinstance(result, dict)
+            and str(result.get("access_token", "") or "").strip()
+        ):
+            saved_pin = str(pin or "")
         Clock.schedule_once(
-            lambda _dt, res=result, momo=momo_number, gen=generation: self._apply_login_response(
+            lambda _dt, res=result, momo=momo_number, gen=generation,
+            offer=bool(offer_fingerprint_setup), pin_value=saved_pin:
+            self._apply_login_response(
                 momo,
                 res,
                 gen,
+                pin_value,
+                offer,
             )
         )
 
@@ -386,7 +403,14 @@ class LoginScreen(ResponsiveScreen):
         title = "Incorrect PIN" if message.startswith("Incorrect PIN.") else "Sign-in failed"
         show_message_dialog(self, title=title, message=message, close_label="Close")
 
-    def _apply_login_response(self, momo_number: str, result: dict, generation: int | None = None) -> None:
+    def _apply_login_response(
+        self,
+        momo_number: str,
+        result: dict,
+        generation: int | None = None,
+        pin: str = "",
+        offer_fingerprint_setup: bool = False,
+    ) -> None:
         self._login_inflight = False
         # Clear the loading popup even when this response belongs to an older
         # screen visit and should no longer update the UI.
@@ -417,7 +441,6 @@ class LoginScreen(ResponsiveScreen):
                 self.controller.apply_login_result(result, momo_number=momo_number, prepared=True)
                 if self.remember_me:
                     self._save_remember_me(momo_number, result)
-                self.show_message("Welcome back! You are signed in.")
                 app = MDApp.get_running_app()
                 target_screen = "home"
                 if app is not None:
@@ -428,15 +451,133 @@ class LoginScreen(ResponsiveScreen):
                         target_screen = "admin_dashboard"
                     elif bool(getattr(app, "is_agent_active", False)):
                         target_screen = "agent_dashboard"
-                if not self._go_to_screen(target_screen, fallback=""):
-                    self._schedule_authenticated_navigation(target_screen)
+                if offer_fingerprint_setup and pin and self._can_offer_fingerprint_setup():
+                    self._offer_fingerprint_setup(
+                        momo_number,
+                        pin,
+                        target_screen,
+                        generation,
+                    )
+                else:
+                    self.show_message("Welcome back! You are signed in.")
+                    self._finish_authenticated_navigation(target_screen)
                 return
 
             self._show_login_error(result)
         except Exception:
             self._show_login_error("Login failed. Please try again.", fallback="Login failed. Please try again.")
         finally:
+            pin = ""
             self._set_loading(False)
+
+    def _can_offer_fingerprint_setup(self) -> bool:
+        try:
+            if session.get_biometric_pin_blob():
+                self.fingerprint_enabled = True
+                return False
+            from core.biometric import fingerprint_available
+            return bool(fingerprint_available())
+        except Exception:
+            return False
+
+    def _offer_fingerprint_setup(
+        self,
+        momo_number: str,
+        pin: str,
+        target_screen: str,
+        generation: int | None,
+    ) -> None:
+        pin_holder = {"value": str(pin or "")}
+
+        def _enable() -> None:
+            pin_for_enrollment = pin_holder.pop("value", "")
+            self._begin_post_login_fingerprint_enrollment(
+                momo_number,
+                pin_for_enrollment,
+                target_screen,
+                generation,
+            )
+
+        def _skip() -> None:
+            pin_holder.clear()
+            self.show_message("Welcome back! You are signed in.")
+            self._finish_authenticated_navigation(target_screen)
+
+        show_confirm_dialog(
+            self,
+            title="Enable Fingerprint Sign-In",
+            message="Use your device fingerprint to sign in faster next time? Your PIN will be encrypted on this device and will only be available after fingerprint verification.",
+            on_confirm=_enable,
+            confirm_label="Enable",
+            cancel_label="Not now",
+            on_cancel=_skip,
+        )
+
+    def _begin_post_login_fingerprint_enrollment(
+        self,
+        momo_number: str,
+        pin: str,
+        target_screen: str,
+        generation: int | None,
+    ) -> None:
+        try:
+            from core.biometric import encrypt_payload, fingerprint_available
+            if not fingerprint_available():
+                self.show_message("Fingerprint is unavailable. You are signed in.")
+                self._finish_authenticated_navigation(target_screen)
+                return
+            payload = json.dumps(
+                {"momo_number": momo_number, "pin": pin},
+                separators=(",", ":"),
+            )
+            started = encrypt_payload(
+                payload,
+                lambda status, sealed: Clock.schedule_once(
+                    lambda _dt, state=status, blob=sealed, target=target_screen, gen=generation:
+                    self._finish_post_login_fingerprint_enrollment(state, blob, target, gen)
+                ),
+            )
+            payload = ""
+            pin = ""
+            if not started:
+                self.show_message("Fingerprint setup could not start. You are signed in.")
+                self._finish_authenticated_navigation(target_screen)
+        except Exception:
+            logger.exception("Post-login fingerprint enrollment could not start.")
+            self.show_message("Fingerprint setup is unavailable. You are signed in.")
+            self._finish_authenticated_navigation(target_screen)
+
+    def _finish_post_login_fingerprint_enrollment(
+        self,
+        status: str,
+        sealed_blob: str,
+        target_screen: str,
+        generation: int | None,
+    ) -> None:
+        if not self._active or generation != self._login_generation:
+            return
+        if status == "success" and session.set_biometric_pin_blob(sealed_blob):
+            self.fingerprint_enabled = True
+            self.show_message("Fingerprint sign-in is ready.")
+        else:
+            if status == "success":
+                session.clear_biometric_pin_blob()
+                try:
+                    from core.biometric import delete_local_key
+                    delete_local_key()
+                except Exception:
+                    pass
+                message = "Secure fingerprint setup could not be saved. You are signed in."
+            elif status == "cancelled":
+                message = "Fingerprint setup was cancelled. You are signed in."
+            else:
+                message = "Fingerprint setup could not be completed. You are signed in."
+            self.show_message(message)
+        self._finish_authenticated_navigation(target_screen)
+
+    def _finish_authenticated_navigation(self, target_screen: str) -> None:
+        if not self._go_to_screen(target_screen, fallback=""):
+            self._schedule_authenticated_navigation(target_screen)
 
     def _save_remember_me(self, momo_number: str, result: dict) -> None:
         first_name = ""

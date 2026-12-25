@@ -203,7 +203,7 @@ def test_login_does_not_save_number_before_successful_authentication(monkeypatch
     monkeypatch.setattr(login, "Thread", _Worker)
     login.LoginScreen.login(_Harness())
     assert saved == []
-    assert started == [("0241234567", "1234", 7)]
+    assert started == [("0241234567", "1234", 7, True)]
 
 
 def test_complete_phone_input_is_not_saved_before_login():

@@ -169,6 +169,13 @@
                             height: dp(56 * root.layout_scale)
                             on_release: root.submit()
 
+                        MDTextButton:
+                            text: "Create New Account"
+                            theme_text_color: "Custom"
+                            text_color: GOLD
+                            pos_hint: {"center_x": 0.5}
+                            on_release: app.go_to_screen("register")
+
                         MDFillRoundFlatIconButton:
                             id: fingerprint_button
                             text: "Use fingerprint"
@@ -179,11 +186,6 @@
                             height: dp(48 * root.layout_scale) if root.fingerprint_enabled else 0
                             opacity: 1 if root.fingerprint_enabled else 0
                             disabled: not root.fingerprint_enabled or root.loading
-                            on_release: root.login_with_fingerprint()
-                        MDTextButton:
-                            text: "Create New Account"
-                            theme_text_color: "Custom"
-                            text_color: GOLD
                             pos_hint: {"center_x": 0.5}
-                            on_release: app.go_to_screen("register")
+                            on_release: root.login_with_fingerprint()
 
