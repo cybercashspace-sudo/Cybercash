@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import json
 import logging
+import re
 from pathlib import Path
 from threading import Thread
 
@@ -28,6 +30,7 @@ class LoginScreen(ResponsiveScreen):
     password_visible = BooleanProperty(False)
     loading = BooleanProperty(False)
     remember_me = BooleanProperty(True)
+    fingerprint_enabled = BooleanProperty(False)
     feedback_text = StringProperty("")
     feedback_color = ColorProperty((0.74, 0.76, 0.80, 1))
 
@@ -39,6 +42,7 @@ class LoginScreen(ResponsiveScreen):
         self._active = False
         self._syncing_momo_input = False
         self._syncing_remember_toggle = False
+        self._fingerprint_inflight = False
         self._navigation_retry_event = None
         self._navigation_retry_target = ""
         self._navigation_retry_attempts = 0
@@ -46,6 +50,8 @@ class LoginScreen(ResponsiveScreen):
     def on_leave(self, *_args):
         self._active = False
         self._login_generation += 1
+        self._fingerprint_inflight = False
+        self._pending_fingerprint = None
         if self._navigation_retry_event is not None:
             self._navigation_retry_event.cancel()
             self._navigation_retry_event = None
@@ -63,6 +69,7 @@ class LoginScreen(ResponsiveScreen):
         self.password_visible = False
         self._set_text("", "momo_input", "pin_input")
         self._restore_remembered_identity()
+        self._refresh_fingerprint_state()
         pin_input = self.ids.get("pin_input")
         if pin_input is not None and hasattr(pin_input, "password"):
             pin_input.password = True
@@ -247,6 +254,104 @@ class LoginScreen(ResponsiveScreen):
                 button.loading = bool(value)
             else:
                 button.disabled = bool(value)
+        fingerprint_button = self.ids.get("fingerprint_button")
+        if fingerprint_button is not None:
+            fingerprint_button.disabled = bool(value) or not self.fingerprint_enabled
+
+    def _refresh_fingerprint_state(self) -> None:
+        try:
+            from core.biometric import fingerprint_available
+            self.fingerprint_enabled = bool(
+                session.get_biometric_pin_blob() and fingerprint_available()
+            )
+        except Exception:
+            self.fingerprint_enabled = False
+        self._set_loading(self._login_inflight or self._fingerprint_inflight)
+
+    def login_with_fingerprint(self) -> None:
+        if self._login_inflight or self._fingerprint_inflight:
+            return
+        sealed_blob = session.get_biometric_pin_blob()
+        if not sealed_blob:
+            self.fingerprint_enabled = False
+            self.show_message("Fingerprint sign-in is not set up. Sign in with your PIN and enable it in Settings.")
+            return
+        try:
+            from core.biometric import decrypt_payload, fingerprint_available
+            if not fingerprint_available():
+                self.show_message("Fingerprint is unavailable. Sign in with your PIN and check your device settings.")
+                return
+        except Exception:
+            self.show_message("Fingerprint sign-in is unavailable on this device.")
+            return
+
+        self._fingerprint_inflight = True
+        self._set_loading(True)
+        generation = self._login_generation
+        started = decrypt_payload(
+            sealed_blob,
+            lambda status, decrypted: Clock.schedule_once(
+                lambda _dt, result=status, value=decrypted, gen=generation:
+                self._finish_fingerprint_unlock(result, value, gen)
+            ),
+        )
+        if not started:
+            self._fingerprint_inflight = False
+            self._set_loading(False)
+            self.show_message("Fingerprint prompt could not open. Please try again.")
+
+    def _finish_fingerprint_unlock(self, status: str, decrypted: str, generation: int) -> None:
+        self._fingerprint_inflight = False
+        if not self._active or generation != self._login_generation:
+            self._set_loading(self._login_inflight)
+            return
+        if status != "success":
+            self._set_loading(False)
+            if status in {"key_invalid", "corrupt"}:
+                session.clear_biometric_pin_blob()
+                from core.biometric import delete_local_key
+                delete_local_key()
+                self.fingerprint_enabled = False
+                self.show_message("Fingerprint setup changed. Sign in with your PIN and enable fingerprint sign-in again.")
+            elif status != "cancelled":
+                self.show_message("Fingerprint could not be verified. Please try again or sign in with your PIN.")
+            return
+
+        try:
+            credentials = json.loads(decrypted)
+            momo_number = normalize_ghana_number(
+                str(credentials.get("momo_number") or "")
+            )
+            pin = str(credentials.get("pin") or "")
+            if not re.fullmatch(r"0[0-9]{9}", momo_number) or not re.fullmatch(r"[0-9]{4}", pin):
+                raise ValueError("invalid biometric credential")
+        except Exception:
+            session.clear_biometric_pin_blob()
+            from core.biometric import delete_local_key
+            delete_local_key()
+            self.fingerprint_enabled = False
+            self._set_loading(False)
+            self.show_message("Fingerprint setup needs to be repeated. Sign in with your PIN and enable it again.")
+            return
+        finally:
+            # Drop the decrypted bundle as soon as its short-lived values are extracted.
+            decrypted = ""
+
+        self._login_inflight = True
+        self._set_loading(True)
+        worker = Thread(
+            target=self._login_worker,
+            args=(momo_number, pin, generation),
+            daemon=True,
+            name="cybercash-fingerprint-login",
+        )
+        try:
+            worker.start()
+        except Exception:
+            self._login_inflight = False
+            pin = ""
+            self._set_loading(False)
+            self.show_message("Sign-in is temporarily unavailable. Please try again.")
 
     def _login_worker(self, momo_number: str, pin: str, generation: int) -> None:
         try:

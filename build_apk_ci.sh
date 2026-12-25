@@ -31,6 +31,7 @@ copy_paths=(
   app_config.json
   api
   assets
+  android_src
   components
   core
   features

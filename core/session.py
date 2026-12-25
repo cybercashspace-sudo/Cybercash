@@ -167,6 +167,11 @@ class SessionManager:
         self.remember_me = None
         self.privacy_mode = True
         _storage.clear()
+        try:
+            from core.biometric import delete_local_key
+            delete_local_key()
+        except Exception:
+            pass
 
     def set_remember_me(self, momo: str, first_name: str = "") -> bool:
         remembered = {
@@ -208,6 +213,24 @@ class SessionManager:
         if not requested:
             self.remember_me = None
         return True
+
+    def get_biometric_pin_blob(self) -> str:
+        try:
+            return str(_storage.get_biometric_pin_blob() or "")
+        except Exception:
+            return ""
+
+    def set_biometric_pin_blob(self, blob: str) -> bool:
+        try:
+            return _storage.save_biometric_pin_blob(blob) is True
+        except Exception:
+            return False
+
+    def clear_biometric_pin_blob(self) -> bool:
+        try:
+            return _storage.clear_biometric_pin_blob() is True
+        except Exception:
+            return False
 
     def set_privacy_mode(self, enabled: bool) -> None:
         self.privacy_mode = bool(enabled)

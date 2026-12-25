@@ -3,6 +3,7 @@ import base64
 import json
 import hashlib
 import logging
+import re
 import time
 import threading
 import uuid
@@ -485,6 +486,46 @@ def save_remember_me_enabled(enabled: bool) -> bool:
         return False
 
 
+def _is_valid_biometric_pin_blob(value: str) -> bool:
+    if not 32 <= len(value) <= 8192 or not re.fullmatch(r"[A-Za-z0-9+/]+={0,2}", value):
+        return False
+    try:
+        envelope = base64.b64decode(value, validate=True)
+        return len(envelope) >= 29 and envelope[0] == 12
+    except Exception:
+        return False
+
+
+def save_biometric_pin_blob(blob: str) -> bool:
+    """Persist only an Android Keystore AES-GCM envelope, never a raw PIN."""
+    value = str(blob or "").strip()
+    if not _is_valid_biometric_pin_blob(value):
+        return False
+    try:
+        data = _read_secure_data()
+        data["biometric_pin_blob"] = value
+        return _write_secure_data(data) is True
+    except Exception:
+        return False
+
+
+def get_biometric_pin_blob() -> str:
+    try:
+        value = str(_read_secure_data().get("biometric_pin_blob", "") or "").strip()
+        return value if _is_valid_biometric_pin_blob(value) else ""
+    except Exception:
+        return ""
+
+
+def clear_biometric_pin_blob() -> bool:
+    try:
+        data = _read_secure_data()
+        data.pop("biometric_pin_blob", None)
+        return _write_secure_data(data) is True
+    except Exception:
+        return False
+
+
 def save_privacy_mode(enabled: bool):
     try:
         data = _read_secure_data()
@@ -668,6 +709,8 @@ for _storage_function_name in (
     "save_session_expiry", "get_session_expiry", "clear_session_expiry",
     "save_remember_me", "get_remember_me", "clear_remember_me",
     "get_remember_me_enabled", "save_remember_me_enabled",
+    "save_biometric_pin_blob", "get_biometric_pin_blob",
+    "clear_biometric_pin_blob",
     "save_privacy_mode", "get_privacy_mode", "save_last_app_update_notice",
     "get_last_app_update_notice", "save_loan_terms_acceptance",
     "get_loan_terms_acceptance", "get_token", "save_app_run_marker",

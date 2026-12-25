@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import threading
+import re
 
 from kivy.clock import Clock
 from kivy.lang import Builder
@@ -11,6 +12,7 @@ from kivymd.uix.boxlayout import MDBoxLayout
 from kivymd.uix.button import MDRaisedButton
 from kivymd.uix.label import MDLabel
 from kivymd.uix.selectioncontrol import MDSwitch
+from kivymd.uix.textfield import MDTextField
 
 from api.auth import logout
 from api.client import api_client
@@ -19,6 +21,8 @@ from core.navigation import navigate
 from core.popup_manager import show_confirm_dialog, show_custom_dialog, show_message_dialog
 from core.screen_actions import ActionScreen
 from core.app_updates import installed_app_version, open_external_url
+from core.session import session
+from utils.network import normalize_ghana_number
 
 from widgets import GlassCard
 KV = """
@@ -234,6 +238,7 @@ class SettingsItem(GlassCard):
 
 class SettingsScreen(ActionScreen):
     is_admin_gate = BooleanProperty(False)
+    biometric_enabled = BooleanProperty(False)
     role_badge = StringProperty("USER MODE")
     app_version = StringProperty("Version 1.0.3")
 
@@ -403,6 +408,35 @@ class SettingsScreen(ActionScreen):
         privacy_row.add_widget(privacy_label)
         privacy_row.add_widget(privacy_switch)
         content.add_widget(privacy_row)
+        fingerprint_row = MDBoxLayout(
+            orientation="horizontal",
+            size_hint_y=None,
+            height=dp(48),
+            spacing=dp(10),
+        )
+        fingerprint_label = MDLabel(
+            text="Fingerprint sign-in",
+            theme_text_color="Primary",
+            valign="center",
+        )
+        fingerprint_switch = MDSwitch(size_hint=(None, None), size=(dp(48), dp(32)))
+        from core.biometric import fingerprint_available
+        self.biometric_enabled = bool(session.get_biometric_pin_blob() and fingerprint_available())
+        fingerprint_switch.active = self.biometric_enabled
+        fingerprint_switch.bind(active=self._on_fingerprint_switch)
+        self._fingerprint_switch = fingerprint_switch
+        fingerprint_row.add_widget(fingerprint_label)
+        fingerprint_row.add_widget(fingerprint_switch)
+        content.add_widget(fingerprint_row)
+        content.add_widget(
+            MDLabel(
+                text="Save an encrypted PIN credential that only your enrolled fingerprint can unlock.",
+                theme_text_color="Secondary",
+                font_size=sp(12),
+                adaptive_height=True,
+                text_size=(dp(300), None),
+            )
+        )
         content.add_widget(
             MDLabel(
                 text=(
@@ -430,6 +464,220 @@ class SettingsScreen(ActionScreen):
         )
 
         show_custom_dialog(self, title="Security", content_cls=content)
+
+    def _restore_fingerprint_switch(self, enabled: bool) -> None:
+        self.biometric_enabled = bool(enabled)
+        switch = getattr(self, "_fingerprint_switch", None)
+        if switch is not None:
+            switch.active = self.biometric_enabled
+            switch.disabled = False
+
+    def _on_fingerprint_switch(self, _switch, enabled: bool) -> None:
+        requested = bool(enabled)
+        if requested == self.biometric_enabled:
+            return
+        switch = getattr(self, "_fingerprint_switch", None)
+        if switch is not None:
+            switch.disabled = True
+        if requested:
+            self._begin_fingerprint_enrollment()
+        else:
+            threading.Thread(target=self._disable_fingerprint_worker, daemon=True).start()
+
+    def _fingerprint_identity(self) -> str:
+        value = str(getattr(self, "_fingerprint_momo", "") or "").strip()
+        if not value:
+            user = session.get_user() or {}
+            if isinstance(user, dict):
+                value = str(
+                    user.get("momo_number")
+                    or user.get("phone_number")
+                    or user.get("phone")
+                    or user.get("mobile")
+                    or ""
+                ).strip()
+        normalized = normalize_ghana_number(value)
+        return normalized if re.fullmatch(r"0[0-9]{9}", normalized) else ""
+
+    def _begin_fingerprint_enrollment(self) -> None:
+        from core.biometric import fingerprint_available
+        if not fingerprint_available():
+            self._restore_fingerprint_switch(False)
+            self._show_popup(
+                "Fingerprint Unavailable",
+                "Set up a fingerprint in your Android device settings, then try again.",
+            )
+            return
+        momo_number = self._fingerprint_identity()
+        if not re.fullmatch(r"0[0-9]{9}", momo_number):
+            self._restore_fingerprint_switch(False)
+            self._show_popup(
+                "Fingerprint Setup Unavailable",
+                "Your account phone number is unavailable. Sign in again, then try fingerprint setup.",
+            )
+            return
+
+        switch = getattr(self, "_fingerprint_switch", None)
+        self.biometric_enabled = False
+        if switch is not None:
+            switch.active = False
+            switch.disabled = True
+
+        content = MDBoxLayout(
+            orientation="vertical",
+            adaptive_height=True,
+            spacing=dp(12),
+            padding=[dp(8), dp(8), dp(8), dp(8)],
+        )
+        content.add_widget(
+            MDLabel(
+                text="Enter your current 4-digit PIN once. Cyber Cash will verify it, then encrypt it with an Android Keystore key that only your fingerprint can unlock.",
+                theme_text_color="Secondary",
+                adaptive_height=True,
+                text_size=(dp(300), None),
+            )
+        )
+        pin_field = MDTextField(
+            hint_text="Current 4-digit PIN",
+            password=True,
+            input_filter="int",
+            max_text_length=4,
+            size_hint_y=None,
+            height=dp(56),
+        )
+        content.add_widget(pin_field)
+        dialog_state = {"submitted": False}
+
+        def _continue(*_args):
+            pin_value = str(pin_field.text or "").strip()
+            if not re.fullmatch(r"[0-9]{4}", pin_value):
+                self._show_popup("Check Your PIN", "Enter your current 4-digit PIN to continue.")
+                return
+            dialog_state["submitted"] = True
+            popup = getattr(self, "_active_dialog", None)
+            if popup is not None:
+                popup.dismiss()
+            pin_field.text = ""
+            try:
+                threading.Thread(
+                    target=self._verify_fingerprint_pin_worker,
+                    args=(momo_number, pin_value),
+                    daemon=True,
+                    name="cybercash-fingerprint-enrollment",
+                ).start()
+            except Exception:
+                self._restore_fingerprint_switch(False)
+                self._show_popup(
+                    "Fingerprint Setup Failed",
+                    "Secure fingerprint setup could not start. Please try again.",
+                )
+
+        content.add_widget(
+            MDRaisedButton(
+                text="Verify PIN and Continue",
+                size_hint_x=1,
+                on_release=_continue,
+            )
+        )
+
+        def _closed():
+            if not dialog_state["submitted"]:
+                self._restore_fingerprint_switch(False)
+
+        show_custom_dialog(
+            self,
+            title="Set Up Fingerprint Sign-In",
+            content_cls=content,
+            on_close=_closed,
+        )
+
+    def _verify_fingerprint_pin_worker(self, momo_number: str, pin: str) -> None:
+        verified = False
+        pin_value = pin
+        try:
+            from features.auth.auth_controller import AuthController
+            result = AuthController().login(momo_number, pin, defer_apply=True)
+            verified = bool(isinstance(result, dict) and result.get("access_token"))
+            result = None
+        except Exception:
+            verified = False
+        finally:
+            pin = ""
+        Clock.schedule_once(
+            lambda _dt, ok=verified, momo=momo_number, value=pin_value:
+            self._finish_fingerprint_pin_check(ok, momo, value)
+        )
+        pin_value = ""
+
+    def _finish_fingerprint_pin_check(self, verified: bool, momo_number: str, pin: str) -> None:
+        if not verified:
+            self._restore_fingerprint_switch(False)
+            self._show_popup(
+                "PIN Could Not Be Verified",
+                "The current PIN was not accepted. Check it and try fingerprint setup again.",
+            )
+            return
+        import json
+        from core.biometric import encrypt_payload
+        payload = json.dumps(
+            {"momo_number": momo_number, "pin": pin},
+            separators=(",", ":"),
+        )
+        pin = ""
+        started = encrypt_payload(
+            payload,
+            lambda state, sealed: Clock.schedule_once(
+                lambda _dt, result=state, blob=sealed:
+                self._finish_fingerprint_enrollment(result, blob)
+            ),
+        )
+        payload = ""
+        if not started:
+            self._restore_fingerprint_switch(False)
+            self._show_popup(
+                "Fingerprint Setup Failed",
+                "The secure fingerprint operation could not start. Please try again.",
+            )
+
+    def _finish_fingerprint_enrollment(self, status: str, sealed_blob: str) -> None:
+        if status == "success" and session.set_biometric_pin_blob(sealed_blob):
+            self._restore_fingerprint_switch(True)
+            self._show_popup(
+                "Fingerprint Sign-In Ready",
+                "Your PIN is encrypted on this device and can only be used after fingerprint verification. Cyber Cash still requests a fresh sign-in token.",
+            )
+            return
+        if status in {"key_invalid", "corrupt", "success"}:
+            session.clear_biometric_pin_blob()
+            from core.biometric import delete_local_key
+            delete_local_key()
+        self._restore_fingerprint_switch(False)
+        if status == "cancelled":
+            return
+        if status == "success":
+            message = "The encrypted fingerprint credential could not be saved. Please try again."
+        elif status == "unavailable":
+            message = "Fingerprint is unavailable. Check your device settings and try again."
+        else:
+            message = "Fingerprint setup did not complete. Please try again."
+        self._show_popup("Fingerprint Setup Failed", message)
+
+    def _disable_fingerprint_worker(self) -> None:
+        from core.biometric import delete_local_key
+        blob_cleared = session.clear_biometric_pin_blob()
+        key_deleted = delete_local_key()
+        ok = blob_cleared and key_deleted
+        Clock.schedule_once(
+            lambda _dt, success=ok: self._finish_fingerprint_disable(success)
+        )
+
+    def _finish_fingerprint_disable(self, ok: bool) -> None:
+        if ok:
+            self._restore_fingerprint_switch(False)
+            self._show_popup("Fingerprint Sign-In Disabled", "Your PIN will be required the next time you sign in.")
+        else:
+            self._restore_fingerprint_switch(bool(session.get_biometric_pin_blob()))
+            self._show_popup("Could Not Disable Fingerprint", "Secure fingerprint sign-in could not be disabled. Please try again.")
 
     def open_agent_kyc(self) -> None:
         dialog = getattr(self, "_active_dialog", None)
@@ -481,13 +729,19 @@ class SettingsScreen(ActionScreen):
             app.user_name = user_payload.get("full_name") or user_payload.get("first_name") or app.user_name
             app.user_email = user_payload.get("email") or app.user_email
             app.is_admin = bool(user_payload.get("is_admin"))
+            self._fingerprint_momo = str(
+                user_payload.get("momo_number") or user_payload.get("phone_number") or ""
+            ).strip()
             self.refresh_admin_gate()
 
+        settings_ok, settings_payload = platform_result
+        if settings_ok and isinstance(settings_payload, dict):
+            self._apply_user_settings(settings_payload)
         self._set_feedback("Settings loaded.", "success")
 
     def _apply_user_settings(self, payload: dict) -> None:
-        # Map backend settings to UI components if needed
-        pass
+        from core.biometric import fingerprint_available
+        self.biometric_enabled = bool(session.get_biometric_pin_blob() and fingerprint_available())
 
     def _apply_platform_settings(self, payload: dict) -> None:
         self._set_text("admin_registration_fee_input", payload.get("agent_registration_fee", 100.0), "100")

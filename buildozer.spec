@@ -12,11 +12,12 @@ source.exclude_patterns = .env,.env.*,backend/.env,**/.env,**/.env.*,*.log,*.pdb
 version = 1.0.3
 android.numeric_version = 3
 requirements = python3,kivy,kivymd==1.2.0,requests,charset-normalizer,Pillow,python-dotenv,pyjnius
+android.add_src = android_src
 p4a.url = https://github.com/kivy/python-for-android.git
 p4a.branch = v2024.01.21
 orientation = portrait
 fullscreen = 0
-android.permissions = INTERNET,ACCESS_NETWORK_STATE,VIBRATE,READ_EXTERNAL_STORAGE,READ_MEDIA_IMAGES
+android.permissions = INTERNET,ACCESS_NETWORK_STATE,VIBRATE,READ_EXTERNAL_STORAGE,READ_MEDIA_IMAGES,USE_BIOMETRIC,USE_FINGERPRINT
 android.api = 34
 android.minapi = 24
 android.ndk = 25b
