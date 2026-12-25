@@ -205,6 +205,7 @@ def _make_popup(title: str, content, *, auto_dismiss: bool = False, height: floa
         size_hint=(0.9, None),
         height=dp(height),
         separator_color=_ACCENT_GOLD,
+        title_align="center",
         title_color=_ACCENT_GOLD,
         title_size="18sp",
         background_color=_DIALOG_BG_COLOR,
