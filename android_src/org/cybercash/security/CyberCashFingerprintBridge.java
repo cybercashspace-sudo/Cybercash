@@ -176,8 +176,6 @@ public final class CyberCashFingerprintBridge {
                                     output = new String(authenticated.doFinal(decryptBytes), StandardCharsets.UTF_8);
                                 }
                                 finish(callback, completed, signal, "success", output);
-                            } catch (android.security.keystore.KeyPermanentlyInvalidatedException invalidated) {
-                                finish(callback, completed, signal, "key_invalid", "");
                             } catch (Exception failed) {
                                 finish(callback, completed, signal, "failed", "");
                             }
