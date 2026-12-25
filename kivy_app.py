@@ -55,7 +55,7 @@ from api.client import FAST_TIMEOUT, api_client
 install_kivymd_font_style_compat()
 
 logger = get_logger("cybercash.app")
-LOAN_TERMS_VERSION = "2026-12-v4"
+LOAN_TERMS_VERSION = "2026-12-v5"
 
 
 def _install_snackbar_compat() -> None:
@@ -507,15 +507,16 @@ class CyberCashApp(MDApp):
                 owner,
                 title="Cyber Cash Loan Terms",
                 message=(
-                    "Cyber Cash Technologies Ltd. Loan Terms & Agreements (version 2026-12-v4).\n"
-                    "Review these terms before opening Loans. The amount, repayment period, fees, total due, and due date shown in your offer apply to your request.\n\n"
-                    "1. Eligibility and offer: Loan access, limit, repayment period, and approval depend on your current account eligibility and the offer shown in the app. A request does not guarantee approval.\n"
-                    "2. Service fee: The fee is calculated at 15% per 30 days and prorated for the selected repayment period. Check the fee and total repayment shown in the app before submitting a request.\n"
-                    "3. Repayment: Repay the outstanding balance by the due date shown in your loan details. Manual repayment is available while the loan is not overdue.\n"
-                    "4. Automatic recovery: Eligible wallet funds may be applied automatically to an open loan. For Agents, a configured portion of earned commissions may also be applied. Deductions stop when the loan is fully repaid.\n"
-                    "5. Overdue loans: Manual repayment is locked once a loan is overdue. Add funds to your wallet for automatic recovery. If a balance remains unpaid 24 hours after the due date, a one-time late fee of 20% of the original loan amount is applied.\n"
-                    "6. Borrow only what you can repay. Contact Cyber Cash Support if you need help understanding your offer or repayment.\n\n"
-                    "Select Accept & Continue to confirm that you have read and agree to these terms. Select Not Now to return without opening Loans."
+                    "Cyber Cash Technologies Ltd. Loan Terms & Agreements (version 2026-12-v5).\\n\\n"
+                    "Please read this before using Loans. These terms explain how the wallet loan shown in Cyber Cash works. They do not replace the specific offer displayed for your request.\\n\\n"
+                    "1. Eligibility and limit: Loan access, your maximum amount, and available repayment periods depend on the current loan policy and your account information. An eligibility result or limit is not a promise of credit. A loan is confirmed only when the app reports a successful disbursement and shows it as active. You cannot start another loan while you have an active loan or a request already being processed.\\n\\n"
+                    "2. Amount and service fee: Before you submit, review the principal, selected term, service-fee rate, fee amount, and total repayment in the on-screen preview. The current service fee is 15% for 30 days, prorated by the selected number of days (principal x 15% x days / 30). The fee is a one-time charge for the selected term and is not compounded. This loan flow does not add an insurance charge or an early-repayment penalty.\\n\\n"
+                    "3. Disbursement and due date: If your request succeeds, the principal is credited to your Cyber Cash wallet and the loan balance includes the principal and scheduled service fee. Repay by the due date calculated from the successful disbursement and shown in your active loan details. Check that record after disbursement. If the amount, fee, total, or due date is missing or does not match your offer, contact Support before making another request.\\n\\n"
+                    "4. Repayment: While the loan is on schedule, you may make a partial payment or repay the full outstanding balance from your wallet. Repayments are applied to outstanding fees first and then to principal. A payment reduces the loan balance; it does not create a new fee. Keep enough funds available to meet the due date.\\n\\n"
+                    "5. Automatic repayment: When supported wallet funds are credited, the service may automatically apply available funds to an open loan, up to the amount still owed. For active Agents, a configured portion of earned commissions may also be applied to repayment. These deductions are repayments, not additional charges. They stop when the loan is fully repaid.\\n\\n"
+                    "6. Late repayment: A balance remaining after the due date is overdue, and manual repayment may be unavailable while it is overdue. Automatic recovery can continue from eligible wallet credits. If any balance remains unpaid 24 hours after the due date, a one-time late fee equal to 20% of the original principal is added. This late fee is not compounded. The fee and updated balance will appear in your loan details.\\n\\n"
+                    "7. Account records and help: Check your active loan and transaction history for disbursements, repayments, fees, and the remaining balance. If you believe a record is wrong or need help, use Settings > Help & Support and include your loan reference. Never send your PIN or one-time code to Support.\\n\\n"
+                    "By selecting Accept & Continue, you confirm that you have read and agree to these general loan terms. Before submitting a specific request, review its amount, term, fee, and total due in the preview. The exact due date is set at disbursement and shown in Active Loan details; check it immediately after a successful request. Select Not Now to leave without opening Loans."
                 ),
                 confirm_label="Accept & Continue",
                 cancel_label="Not Now",
