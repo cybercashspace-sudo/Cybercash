@@ -518,6 +518,7 @@ class CyberCashApp(MDApp):
                     "7. Account records and help: Check your active loan and transaction history for disbursements, repayments, fees, and the remaining balance. If you believe a record is wrong or need help, use Settings > Help & Support and include your loan reference. Never send your PIN or one-time code to Support.\n\n"
                     "By selecting Accept & Continue, you confirm that you have read and agree to these general loan terms. Before submitting a specific request, review its amount, term, fee, and total due in the preview. The exact due date is set at disbursement and shown in Active Loan details; check it immediately after a successful request. Select Not Now to leave without opening Loans."
                 ),
+                message_is_static_document=True,
                 confirm_label="Accept & Continue",
                 cancel_label="Not Now",
                 on_confirm=accept_terms,

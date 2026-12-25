@@ -39,6 +39,23 @@ def _friendly_title(title: str) -> str:
 def _friendly_message(message: str) -> str:
     return extract_backend_message(message, fallback="Please review this message.")
 
+def _static_document_message(message: str) -> str:
+    """Return bundled, app-authored document text for a scrollable dialog.
+
+    This path is reserved for fixed legal copy in the application. Backend and
+    user-provided messages must continue through _friendly_message so the
+    normal length and diagnostic redaction rules remain in force.
+    """
+    document = str(message or "").strip()
+    if (
+        not document
+        or len(document) > 12000
+        or any(ord(char) < 32 and char not in "\n\r\t" for char in document)
+    ):
+        return "The agreement could not be displayed. Please try again."
+    return document
+
+
 
 def _clear_active_dialog(owner, dialog_obj: Popup | None = None) -> None:
     current = getattr(owner, "_active_dialog", None)
@@ -420,6 +437,7 @@ def show_confirm_dialog(
     confirm_label: str = "Confirm",
     cancel_label: str = "Cancel",
     on_cancel: Optional[Callable[[], None]] = None,
+    message_is_static_document: bool = False,
 ) -> None:
     if not _owner_is_active(owner):
         return
@@ -430,7 +448,12 @@ def show_confirm_dialog(
         spacing=dp(12),
         padding=[dp(14), dp(14), dp(14), dp(14)],
     )
-    message_label = _make_text_label(_friendly_message(message))
+    display_message = (
+        _static_document_message(message)
+        if message_is_static_document
+        else _friendly_message(message)
+    )
+    message_label = _make_text_label(display_message)
     _resize_label_text(message_label)
 
     container.add_widget(_make_dialog_icon("help-circle-outline"))
