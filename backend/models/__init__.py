@@ -35,3 +35,4 @@ from .bill_order_email_outbox import BillOrderEmailOutbox
 from .checker_order import AgentCheckerOrder
 from .device_push_token import DevicePushToken
 from .push_notification_outbox import PushNotificationOutbox
+from .new_year_announcement import NewYearAnnouncementRun, NewYearEmailOutbox

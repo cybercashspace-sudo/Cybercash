@@ -22,6 +22,13 @@ _LOCK_SECONDS = 120
 _MAX_AGE = timedelta(days=7)
 _credentials = None
 _project_id = None
+_wake_event: asyncio.Event | None = None
+
+
+def wake_push_notification_worker() -> None:
+    """Wake an idle FCM worker after a time-sensitive in-app notification is queued."""
+    if _wake_event is not None:
+        _wake_event.set()
 
 
 def _load_fcm_credentials():
@@ -69,7 +76,14 @@ async def _get_access_token() -> str:
     return str(_credentials.token or "")
 
 
-async def _send_to_device(client: httpx.AsyncClient, token: str, notification_id: int) -> str:
+async def _send_to_device(
+    client: httpx.AsyncClient,
+    token: str,
+    notification_id: int,
+    *,
+    title: str = "CYBER CASH",
+    body: str = "You have a new account update. Open Cyber Cash to view it.",
+) -> str:
     access_token = await _get_access_token()
     if not access_token:
         return "configuration"
@@ -77,8 +91,8 @@ async def _send_to_device(client: httpx.AsyncClient, token: str, notification_id
         "message": {
             "token": token,
             "notification": {
-                "title": "CYBER CASH",
-                "body": "You have a new account update. Open Cyber Cash to view it.",
+                "title": title,
+                "body": body,
             },
             "android": {
                 "priority": "high",
@@ -138,6 +152,11 @@ async def _deliver(outbox_id: int, client: httpx.AsyncClient) -> None:
             return
         user_id = int(notification.user_id)
         notification_id = int(notification.id)
+        push_title = "CYBER CASH"
+        push_body = "You have a new account update. Open Cyber Cash to view it."
+        if str(notification.notification_type or "") == "new_year_2027":
+            push_title = str(notification.title or push_title)
+            push_body = str(notification.message or push_body)
         result = await db.execute(
             select(DevicePushToken.id, DevicePushToken.token_hash, DevicePushToken.token).where(
                 DevicePushToken.user_id == user_id,
@@ -156,7 +175,13 @@ async def _deliver(outbox_id: int, client: httpx.AsyncClient) -> None:
     outcomes = []
     invalid_hashes = []
     for device_id, token_hash, token in devices:
-        outcome = await _send_to_device(client, str(token), notification_id)
+        outcome = await _send_to_device(
+            client,
+            str(token),
+            notification_id,
+            title=push_title,
+            body=push_body,
+        )
         outcomes.append(outcome)
         if outcome == "unregistered":
             invalid_hashes.append(str(token_hash))
@@ -183,8 +208,10 @@ async def _deliver(outbox_id: int, client: httpx.AsyncClient) -> None:
 
 
 async def run_push_notification_worker() -> None:
+    global _wake_event
     if not push_notifications_enabled():
         return
+    _wake_event = asyncio.Event()
     logger.info("FCM notification worker started")
     timeout = httpx.Timeout(12.0, connect=5.0)
     async with httpx.AsyncClient(timeout=timeout) as client:
@@ -216,7 +243,14 @@ async def run_push_notification_worker() -> None:
                         await db.commit()
                 for outbox_id in ids:
                     await _deliver(outbox_id, client)
-                await asyncio.sleep(2 if ids else 15)
+                if ids:
+                    await asyncio.sleep(2)
+                else:
+                    try:
+                        await asyncio.wait_for(_wake_event.wait(), timeout=15)
+                    except asyncio.TimeoutError:
+                        pass
+                    _wake_event.clear()
             except asyncio.CancelledError:
                 raise
             except Exception as exc:

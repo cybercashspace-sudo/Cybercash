@@ -437,6 +437,11 @@ async def startup_background_tasks():
     """Start background tasks like daily reconciliation"""
     if os.environ.get("RUNNING_TESTS") != "true":
         asyncio.create_task(_run_daily_reconciliation())
+        from backend.services.new_year_2027_announcement import (
+            run_new_year_2027_announcement_worker,
+        )
+
+        asyncio.create_task(run_new_year_2027_announcement_worker())
         from backend.services.loan_funding_notifications import (
             run_loan_funding_notification_worker,
         )
