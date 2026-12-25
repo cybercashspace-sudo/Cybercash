@@ -47,6 +47,8 @@ def is_safe_english(text: str) -> bool:
 _LIST_ITEM_KEYS = ("msg", "detail", "message", "error")
 
 _RULES: tuple[tuple[re.Pattern[str], str], ...] = (
+    # Provider-specific messages must be handled before broader network rules.
+    (re.compile(r"paystack authentication failed|paystack secret key is not configured|paystack network error|paystack service unavailable|unable to start paystack checkout right now|unable to verify paystack payment right now", re.I), PAYSTACK_UNAVAILABLE_MESSAGE),
     (re.compile(r"\b(?:invalid|incorrect) pin\b", re.I), "Incorrect PIN. Check your PIN and try again."),
     (re.compile(r"could not validate credentials|invalid credentials", re.I), "The details you entered do not match an account. Please try again."),
     (re.compile(r"account not verified|complete otp verification|verification required", re.I), "Please verify your account with the OTP code before signing in."),
@@ -54,20 +56,23 @@ _RULES: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\b(?:test|debug)\s*otp\b", re.I), GENERIC_SERVER_MESSAGE),
     (re.compile(r"number already registered|phone number already registered", re.I), "This MoMo number already has an account. Please sign in instead."),
     (re.compile(r"email already registered|email already exists", re.I), "This email is already linked to an account. Sign in or use a different email address."),
-    (re.compile(r"insufficient available balance|insufficient balance", re.I), "Your available balance is too low for this amount. Add funds or enter a smaller amount and try again."),
+    (re.compile(r"invalid (?:phone|mobile|momo|beneficiary)(?: number)?|phone number is required|beneficiary is required|phone number must", re.I), "Check the phone number and try again."),
+    (re.compile(r"account not found|user not found|no account was found|unknown user", re.I), "No account was found. Check your details and try again."),
+    (re.compile(r"insufficient available balance|insufficient balance|low balance", re.I), "Your available balance is too low for this amount. Add funds or enter a smaller amount and try again."),
     (re.compile(r"pending admin approval|pending approval", re.I), "Your account is pending approval. Please try again after review is complete."),
     (re.compile(r"temporarily locked|failed pin attempts", re.I), "Too many incorrect PIN attempts were entered. Please wait a few minutes and try again."),
     (re.compile(r"agent registration requires", re.I), "To open an agent account, add your business name, Ghana Card ID, and agent location."),
     (re.compile(r"unauthorized|forbidden", re.I), "Please sign in again to continue."),
-    (re.compile(r"unable to connect to the remote server|connection refused|max retries exceeded|connection reset|connection aborted", re.I), GENERIC_CONNECTION_MESSAGE),
-    (re.compile(r"timed out|timeout", re.I), GENERIC_TIMEOUT_MESSAGE),
-    (re.compile(r"internal server error|http 500|http 502|http 503|service unavailable", re.I), GENERIC_SERVER_MESSAGE),
-    (re.compile(r"database system is starting up|cannot connect now|could not connect to server", re.I), GENERIC_BACKEND_UNAVAILABLE_MESSAGE),
+    (re.compile(r"no internet|internet connection is not available|offline|device is offline|network (?:connection )?is unavailable", re.I), "No internet connection. Check your connection and try again."),
+    (re.compile(r"poor connection|slow connection|unstable connection|weak connection|bad network|poor network|slow network|unstable network|weak network|connection is (?:slow|unstable|poor|weak|bad)|network is (?:slow|unstable|poor|weak|bad)", re.I), "Your connection is slow or unstable. Please wait and try again."),
+    (re.compile(r"request in progress|too many requests|rate limit|try again in a few seconds", re.I), "Please wait for the current request to finish, then try again."),
+    (re.compile(r"unable to connect to the remote server|could not connect to host|connection refused|max retries exceeded|connection reset|connection aborted|name resolution|dns lookup|network is unreachable|no route to host", re.I), GENERIC_CONNECTION_MESSAGE),
+    (re.compile(r"timed out|timeout|request took too long", re.I), GENERIC_TIMEOUT_MESSAGE),
+    (re.compile(r"database system is starting up|cannot connect now|could not connect to server|provider could not complete|provider returned an error|endpoint unavailable", re.I), GENERIC_BACKEND_UNAVAILABLE_MESSAGE),
+    (re.compile(r"service unavailable|http 503|maintenance|temporarily unavailable", re.I), GENERIC_BACKEND_UNAVAILABLE_MESSAGE),
+    (re.compile(r"internal server error|http 500|http 502", re.I), GENERIC_SERVER_MESSAGE),
     (re.compile(r"traceback|unboundlocalerror|attributeerror|keyerror|typeerror|valueerror|runtimeerror", re.I), GENERIC_SERVER_MESSAGE),
     (re.compile(r"\b(?:operationalerror|integrityerror|programmingerror|databaseerror|psycopgerror|connectionerror)\b|sqlalchemy|psycopg|sqlstate|stack trace", re.I), GENERIC_SERVER_MESSAGE),
-    (re.compile(r"paystack authentication failed|paystack secret key is not configured", re.I), PAYSTACK_UNAVAILABLE_MESSAGE),
-    (re.compile(r"paystack network error|paystack service unavailable", re.I), PAYSTACK_UNAVAILABLE_MESSAGE),
-    (re.compile(r"unable to start paystack checkout right now|unable to verify paystack payment right now", re.I), PAYSTACK_UNAVAILABLE_MESSAGE),
 )
 
 
@@ -128,6 +133,47 @@ def sanitize_backend_message(message: Any, fallback: str = DEFAULT_FALLBACK_MESS
     if is_safe_english(collapsed):
         return collapsed
     return _safe_fallback(fallback)
+
+
+
+def message_subject(message: Any, fallback: str = "Request Update") -> str:
+    """Return one short, safe English subject for a user-facing response."""
+    detail = sanitize_backend_message(message)
+    lowered = detail.casefold()
+
+    if "incorrect pin" in lowered or "invalid pin" in lowered:
+        return "Wrong PIN"
+    if "please sign in again" in lowered:
+        return "Sign In Required"
+    if "no internet connection" in lowered:
+        return "No Internet"
+    if "slow or unstable" in lowered or "poor connection" in lowered:
+        return "Poor Connection"
+    if "could not reach the server" in lowered:
+        return "Check Connection"
+    if "took too long" in lowered:
+        return "Service Timeout"
+    if "phone number" in lowered or "momo number" in lowered:
+        return "Check Number"
+    if "no account was found" in lowered:
+        return "Invalid User"
+    if "details you entered do not match" in lowered:
+        return "Check Login Details"
+    if "please wait" in lowered or "current request" in lowered:
+        return "Please Wait"
+    if "balance is too low" in lowered:
+        return "Low Balance"
+    if "otp" in lowered:
+        return "OTP Verification"
+    if "temporarily unavailable" in lowered:
+        return "Try Again Later"
+    if "something went wrong on the server" in lowered:
+        return "Service Error"
+
+    candidate = re.sub(r"\s+", " ", str(fallback or "Request Update")).strip()
+    if len(candidate) > 64 or not is_safe_english(candidate):
+        return "Request Update"
+    return candidate
 
 
 def extract_backend_message(payload: Any, fallback: str = DEFAULT_FALLBACK_MESSAGE) -> str:

@@ -13,6 +13,7 @@ except Exception:  # pragma: no cover - compatibility with older KivyMD builds
     from kivymd.uix.label import MDLabel as MDSnackbarText
 
 from theme import ERROR, INFO, PRIMARY, SUCCESS, SURFACE, TEXT_PRIMARY, TEXT_SECONDARY, WARNING
+from core.message_sanitizer import extract_backend_message, is_safe_english, message_subject, sanitize_backend_message
 
 
 class AppSnackbar:
@@ -145,7 +146,18 @@ class AppSnackbar:
     ):
         level_name = AppSnackbar._normalize_level(level)
         config = AppSnackbar.LEVELS[level_name]
-        content = AppSnackbar._build_content(message=message, level=level_name, title=title, icon=icon)
+        safe_message = extract_backend_message(message, fallback="Please try again.")
+        default_title = str(config.get("title") or "")
+        if level_name in {"error", "warning"} and (
+            not title or str(title).strip().casefold() == default_title.casefold()
+        ):
+            safe_title = message_subject(safe_message, fallback=default_title or "Request Update")
+        elif title:
+            candidate = sanitize_backend_message(title, fallback=default_title or "Notice")
+            safe_title = candidate if len(candidate) <= 64 and is_safe_english(candidate) else message_subject(safe_message)
+        else:
+            safe_title = None
+        content = AppSnackbar._build_content(message=safe_message, level=level_name, title=safe_title, icon=icon)
         snackbar = MDSnackbar(content)
 
         if hasattr(snackbar, "md_bg_color"):

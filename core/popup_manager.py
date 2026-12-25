@@ -11,7 +11,7 @@ from kivy.uix.popup import Popup
 from kivy.uix.scrollview import ScrollView
 from kivy.graphics import Color, RoundedRectangle
 
-from core.message_sanitizer import extract_backend_message
+from core.message_sanitizer import extract_backend_message, is_safe_english, message_subject, sanitize_backend_message
 
 
 
@@ -26,9 +26,23 @@ def _normalize_whitespace(text: str) -> str:
     return re.sub(r"\s+", " ", str(text or "")).strip()
 
 
-def _friendly_title(title: str) -> str:
+def _friendly_title(title: str, message: str = "") -> str:
     cleaned = _normalize_whitespace(title)
-    return cleaned if cleaned else "Notice"
+    if not cleaned or len(cleaned) > 64 or not is_safe_english(cleaned):
+        return message_subject(message, fallback="Notice")
+    if cleaned.casefold() in {
+        "notice",
+        "error",
+        "request update",
+        "request failed",
+        "unable to complete",
+        "please check",
+        "update",
+        "sign-in failed",
+        "sign in failed",
+    }:
+        return message_subject(message, fallback=cleaned)
+    return cleaned
 
 
 def _friendly_message(message: str) -> str:
@@ -206,12 +220,14 @@ def show_message_dialog(
         return
     _dismiss_dialog(owner)
 
+    safe_message = _friendly_message(message)
+    safe_title = _friendly_title(title, safe_message)
     container = BoxLayout(
         orientation="vertical",
         spacing=dp(12),
         padding=[dp(14), dp(14), dp(14), dp(14)],
     )
-    message_label = _make_text_label(_friendly_message(message))
+    message_label = _make_text_label(safe_message)
     _resize_label_text(message_label)
 
     scroll = ScrollView(do_scroll_x=False, bar_width=dp(3))
@@ -246,7 +262,7 @@ def show_message_dialog(
     container.add_widget(scroll)
     container.add_widget(actions)
 
-    popup = _make_popup(title, container, auto_dismiss=False, height=360)
+    popup = _make_popup(safe_title, container, auto_dismiss=False, height=360)
     _bind_popup_lifecycle(owner, popup)
     popup.bind(on_dismiss=_resolve_close)
     owner._active_dialog = popup
@@ -256,7 +272,14 @@ def show_message_dialog(
 def show_backend_result_popup(owner, message: object, *, title: str = "Request update") -> None:
     """Show a sanitized backend outcome in a screen-owned dialog."""
     detail = extract_backend_message(message)
-    if detail.lower().startswith(("loading ", "refreshing ", "checking ", "preparing ", "processing ", "submitting ")):
+    lowered = detail.casefold()
+    is_progress = lowered.startswith(
+        ("loading ", "refreshing ", "checking ", "preparing ", "processing ", "submitting ")
+    ) and not any(
+        marker in lowered
+        for marker in ("failed", "error", "could not", "unable", "timed out", "unavailable", "not completed")
+    )
+    if is_progress:
         from components.app_snackbar import show_app_snackbar
 
         show_app_snackbar(detail)

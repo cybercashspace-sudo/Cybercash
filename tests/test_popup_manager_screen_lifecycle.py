@@ -41,7 +41,7 @@ def test_backend_response_popup_sanitizes_internal_errors(monkeypatch):
     show_backend_result_popup(owner, "Traceback: AttributeError: private backend detail")
 
     assert calls[0][0] is owner
-    assert calls[0][1]["title"] == "Request update"
+    assert calls[0][1]["title"] == "Service Error"
     assert calls[0][1]["message"] == "Something went wrong on the server. Please try again."
 
 

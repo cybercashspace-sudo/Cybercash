@@ -16,7 +16,7 @@ from core.environment import (
     resolve_environment,
 )
 from core.session import session
-from core.message_sanitizer import extract_backend_message, sanitize_backend_message
+from core.message_sanitizer import extract_backend_message, message_subject, sanitize_backend_message
 
 load_runtime_environment()
 
@@ -148,7 +148,8 @@ def _sanitize_error_result(result: dict) -> dict:
         return result
 
     data = result.get("data")
-    cleaned = {"detail": extract_backend_message(data)}
+    clean_detail = extract_backend_message(data)
+    cleaned = {"detail": clean_detail, "title": message_subject(clean_detail)}
     if isinstance(data, dict):
         for key in ("code", "error_code"):
             value = data.get(key)

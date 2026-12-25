@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from core.message_sanitizer import extract_backend_message
+from core.message_sanitizer import extract_backend_message, message_subject
 
 
 def classify_auth_error(payload, fallback: str = "Unable to sign in right now.") -> tuple[str, str]:
@@ -31,10 +31,10 @@ def classify_auth_error(payload, fallback: str = "Unable to sign in right now.")
     if "no internet connection" in lowered:
         return "No Internet", message
 
-    if "poor connection" in lowered:
+    if "slow or unstable" in lowered or "poor connection" in lowered:
         return "Poor Connection", message
 
-    if "slow network" in lowered or "timed out" in lowered or "timeout" in lowered or "request took too long" in lowered:
-        return "Timeout", "Sign-in took too long. Check your connection and try again."
+    if "took too long" in lowered:
+        return "Service Timeout", "Sign-in took too long. Check your connection and try again."
 
-    return "Sign-in failed", message
+    return message_subject(message, fallback="Sign-in Failed"), message

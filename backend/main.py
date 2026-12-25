@@ -8,7 +8,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from core.message_sanitizer import sanitize_backend_message
+from core.message_sanitizer import message_subject, sanitize_backend_message
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import inspect, text
 
@@ -64,27 +64,30 @@ async def safe_http_exception_handler(_request: Request, exc: StarletteHTTPExcep
         if exc.status_code >= 500
         else "The request could not be completed. Check your details and try again."
     )
+    detail = sanitize_backend_message(exc.detail, fallback=fallback)
     return JSONResponse(
         status_code=exc.status_code,
-        content={"detail": sanitize_backend_message(exc.detail, fallback=fallback)},
+        content={"detail": detail, "title": message_subject(detail)},
         headers=exc.headers,
     )
 
 
 @app.exception_handler(RequestValidationError)
 async def safe_validation_exception_handler(_request: Request, _exc: RequestValidationError):
+    detail = "Some information is missing or invalid. Check your entries and try again."
     return JSONResponse(
         status_code=422,
-        content={"detail": "Some information is missing or invalid. Check your entries and try again."},
+        content={"detail": detail, "title": "Check Details"},
     )
 
 
 @app.exception_handler(Exception)
 async def safe_unhandled_exception_handler(_request: Request, exc: Exception):
     logger.error("Unhandled request failure (error_type=%s)", type(exc).__name__)
+    detail = "Something went wrong on the server. Please try again."
     return JSONResponse(
         status_code=500,
-        content={"detail": "Something went wrong on the server. Please try again."},
+        content={"detail": detail, "title": message_subject(detail)},
     )
 
 _database_startup_ready = False
