@@ -526,6 +526,24 @@ def clear_biometric_pin_blob() -> bool:
         return False
 
 
+def get_biometric_setup_prompted() -> bool:
+    """Return whether the one-time post-login biometric offer was already shown."""
+    try:
+        return bool(_read_secure_data().get("biometric_setup_prompted", False))
+    except Exception:
+        return False
+
+
+def save_biometric_setup_prompted(prompted: bool = True) -> bool:
+    """Persist the one-time biometric offer decision in encrypted local storage."""
+    try:
+        data = _read_secure_data()
+        data["biometric_setup_prompted"] = bool(prompted)
+        return _write_secure_data(data) is True
+    except Exception:
+        return False
+
+
 def save_privacy_mode(enabled: bool):
     try:
         data = _read_secure_data()

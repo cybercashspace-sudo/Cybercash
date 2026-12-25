@@ -232,6 +232,18 @@ class SessionManager:
         except Exception:
             return False
 
+    def get_biometric_setup_prompted(self) -> bool:
+        try:
+            return _storage.get_biometric_setup_prompted() is True
+        except Exception:
+            return False
+
+    def set_biometric_setup_prompted(self, prompted: bool = True) -> bool:
+        try:
+            return _storage.save_biometric_setup_prompted(bool(prompted)) is True
+        except Exception:
+            return False
+
     def set_privacy_mode(self, enabled: bool) -> None:
         self.privacy_mode = bool(enabled)
         _storage.save_privacy_mode(self.privacy_mode)

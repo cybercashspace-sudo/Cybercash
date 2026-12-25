@@ -28,6 +28,8 @@ from storage import (
     save_biometric_pin_blob,
     get_biometric_pin_blob,
     clear_biometric_pin_blob,
+    get_biometric_setup_prompted,
+    save_biometric_setup_prompted,
     save_refresh_token,
     save_session_expiry,
     save_user,
@@ -99,6 +101,12 @@ class SecureStorage:
 
     def clear_biometric_pin_blob(self) -> bool:
         return clear_biometric_pin_blob() is True
+
+    def get_biometric_setup_prompted(self) -> bool:
+        return get_biometric_setup_prompted() is True
+
+    def save_biometric_setup_prompted(self, prompted: bool = True) -> bool:
+        return save_biometric_setup_prompted(bool(prompted)) is True
 
     def save_privacy_mode(self, enabled: bool) -> None:
         save_privacy_mode(bool(enabled))

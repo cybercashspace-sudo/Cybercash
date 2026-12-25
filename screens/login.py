@@ -474,6 +474,10 @@ class LoginScreen(ResponsiveScreen):
         try:
             if session.get_biometric_pin_blob():
                 self.fingerprint_enabled = True
+                if not session.get_biometric_setup_prompted():
+                    session.set_biometric_setup_prompted(True)
+                return False
+            if session.get_biometric_setup_prompted():
                 return False
             from core.biometric import fingerprint_available
             return bool(fingerprint_available())
@@ -487,6 +491,12 @@ class LoginScreen(ResponsiveScreen):
         target_screen: str,
         generation: int | None,
     ) -> None:
+        # Save this decision before showing Android's biometric prompt so the
+        # app asks only once, including after force-close and app upgrades.
+        if not session.set_biometric_setup_prompted(True):
+            self.show_message("Fingerprint setup is unavailable. You are signed in.")
+            self._finish_authenticated_navigation(target_screen)
+            return
         pin_holder = {"value": str(pin or "")}
 
         def _enable() -> None:
