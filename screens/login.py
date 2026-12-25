@@ -9,6 +9,8 @@ from threading import Thread
 from kivy.clock import Clock
 from kivy.lang import Builder
 from kivy.properties import BooleanProperty, ColorProperty, StringProperty
+from kivy.uix.behaviors import ButtonBehavior
+from kivy.uix.boxlayout import BoxLayout
 from kivymd.app import MDApp
 from core.message_sanitizer import extract_backend_message
 from core.navigation import navigate
@@ -20,6 +22,10 @@ from core.responsive_screen import ResponsiveScreen
 from utils.network import normalize_ghana_number
 
 logger = logging.getLogger("cybercash.app")
+
+
+class FingerprintLoginButton(ButtonBehavior, BoxLayout):
+    """One touch target covering the fingerprint icon, label, and full row."""
 
 
 class LoginScreen(ResponsiveScreen):
