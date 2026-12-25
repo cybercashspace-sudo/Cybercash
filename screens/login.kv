@@ -165,8 +165,10 @@
                             icon: "loading" if root.loading else "login-variant"
                             md_bg_color: GOLD_SOFT
                             text_color: BG
+                            size_hint_x: None
+                            width: self.parent.width
                             size_hint_y: None
-                            height: dp(56 * root.layout_scale)
+                            height: dp(64 * root.layout_scale)
                             on_release: root.submit()
 
                         MDTextButton:
