@@ -66,4 +66,4 @@ def test_raw_backend_error_is_replaced_without_leaking_connection_details():
         "data": {"detail": "postgresql://user:secret@internal-db/app"},
     }
     cleaned = _sanitize_error_result(result)
-    assert cleaned["data"] == {"detail": "Something went wrong on the server. Please try again."}
+    assert cleaned["data"] == {"detail": "Something went wrong on the server. Please try again.", "title": "Service Error"}
