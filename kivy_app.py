@@ -886,6 +886,15 @@ class CyberCashApp(MDApp):
         self._ensure_background_runtime()
         if not str(getattr(self, "access_token", "") or "").strip():
             return
+        if not getattr(self, "_notification_permission_prompted", False):
+            self._notification_permission_prompted = True
+            def request_notification_permission(_dt):
+                try:
+                    from core.permissions import PermissionManager
+                    PermissionManager().request_notifications()
+                except Exception as exc:
+                    logger.debug("Notification permission request unavailable (%s)", type(exc).__name__)
+            Clock.schedule_once(request_notification_permission, 0)
         self._schedule_background_service("connectivity", self._probe_connectivity_worker, interval=45.0, initial_delay=5.0)
         self._schedule_background_service("notifications", self._sync_notifications_worker, interval=60.0, initial_delay=10.0)
         self._schedule_background_service("session", self._refresh_session_worker, interval=300.0, initial_delay=20.0)
@@ -926,11 +935,15 @@ class CyberCashApp(MDApp):
             return
         try:
             from core.push_registration import register_push_token
+            user_state = getattr(getattr(self, "app_state", None), "user", {})
+            user_id = None
+            if isinstance(user_state, dict):
+                user_id = user_state.get("id") or user_state.get("user_id")
             register_push_token(lambda path, payload: api_client.request(
                 "POST", path, payload=payload,
                 headers={"Authorization": f"Bearer {token}"},
                 timeout=FAST_TIMEOUT, failover=False,
-            ))
+            ), user_id=user_id)
         except Exception:
             pass
         try:

@@ -76,6 +76,88 @@ async def _get_access_token() -> str:
     return str(_credentials.token or "")
 
 
+def _push_content(notification_type: str) -> tuple[str, str]:
+    """Return a privacy-safe, branded subject for a notification type."""
+    kind = str(notification_type or "").strip().lower()
+    subjects = {
+        "app_update": (
+            "CYBER CASH - App update available",
+            "A new version is ready. Open CYBER CASH to review and download the update.",
+        ),
+        "deposit": (
+            "CYBER CASH - Deposit update",
+            "Your deposit activity has an update. Open CYBER CASH to review it.",
+        ),
+        "withdrawal": (
+            "CYBER CASH - Withdrawal update",
+            "Your withdrawal activity has an update. Open CYBER CASH to review it.",
+        ),
+        "transfer_sent": (
+            "CYBER CASH - Payment sent",
+            "Your payment activity has an update. Open CYBER CASH to review it.",
+        ),
+        "transfer_received": (
+            "CYBER CASH - Payment received",
+            "Your incoming payment activity has an update. Open CYBER CASH to review it.",
+        ),
+        "airtime": (
+            "CYBER CASH - Airtime update",
+            "Your airtime order has an update. Open CYBER CASH to review it.",
+        ),
+        "data_bundle": (
+            "CYBER CASH - Data bundle update",
+            "Your data bundle order has an update. Open CYBER CASH to review it.",
+        ),
+        "afa": (
+            "CYBER CASH - AFA registration update",
+            "Your AFA registration has an update. Open CYBER CASH to review it.",
+        ),
+        "results_checker": (
+            "CYBER CASH - Results checker update",
+            "Your results checker order has an update. Open CYBER CASH to review it.",
+        ),
+        "commission": (
+            "CYBER CASH - Agent commission update",
+            "Your Agent commission activity has an update. Open CYBER CASH to review it.",
+        ),
+        "revenue": (
+            "CYBER CASH - Admin wallet update",
+            "Your Admin wallet activity has an update. Open CYBER CASH to review it.",
+        ),
+        "loan_funding_available": (
+            "CYBER CASH - Loan update",
+            "Loan funding is available for review. Open CYBER CASH to view the update.",
+        ),
+        "loan_funding_watch": (
+            "CYBER CASH - Loan update",
+            "Your loan funding status has an update. Open CYBER CASH to review it.",
+        ),
+        "loan_funding_watch_closed": (
+            "CYBER CASH - Loan update",
+            "Your loan funding reminder has ended. Open CYBER CASH to review your loan options.",
+        ),
+        "escrow_dispute": (
+            "CYBER CASH - Escrow dispute update",
+            "Your escrow dispute has an update. Open CYBER CASH to review it.",
+        ),
+        "transaction": (
+            "CYBER CASH - Transaction update",
+            "Your transaction activity has an update. Open CYBER CASH to review it.",
+        ),
+    }
+    return subjects.get(
+        kind,
+        (
+            "CYBER CASH - Account reminder",
+            "You have a new account update. Open CYBER CASH to review it.",
+        ),
+    )
+
+
+def _push_title(notification_type: str = "account") -> str:
+    return _push_content(notification_type)[0]
+
+
 async def _send_to_device(
     client: httpx.AsyncClient,
     token: str,
@@ -152,9 +234,11 @@ async def _deliver(outbox_id: int, client: httpx.AsyncClient) -> None:
             return
         user_id = int(notification.user_id)
         notification_id = int(notification.id)
-        push_title = "CYBER CASH"
-        push_body = "You have a new account update. Open Cyber Cash to view it."
-        if str(notification.notification_type or "") == "new_year_2027":
+        push_title, push_body = _push_content(str(notification.notification_type or "account"))
+        notification_type = str(notification.notification_type or "")
+        if notification_type == "app_update":
+            push_body = str(notification.message or push_body)
+        elif notification_type == "new_year_2027":
             push_title = str(notification.title or push_title)
             push_body = str(notification.message or push_body)
         result = await db.execute(

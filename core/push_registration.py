@@ -10,7 +10,7 @@ except Exception:  # pragma: no cover
     kivy_platform = ""
 
 
-_registered_token = None
+_registered_installation = None
 _FIREBASE_CONFIG = Path(__file__).resolve().parent.parent / "android" / "google-services.json"
 _PACKAGE_NAME = "org.cybercash.cybercash"
 
@@ -42,39 +42,44 @@ def _firebase_options():
     return None
 
 
-def register_push_token(post_json) -> bool:
-    """Register a Firebase token after login; silently no-op until Firebase is configured."""
-    global _registered_token
+def register_push_token(post_json, *, user_id=None) -> bool:
+    """Register the current Firebase installation for the authenticated account."""
+    global _registered_installation
     if str(kivy_platform or "").lower() != "android":
-        return False
-    options = _firebase_options()
-    if not options:
         return False
     try:
         from jnius import autoclass
 
         bridge = autoclass("org.cybercash.notifications.CyberCashPushBridge")
+        options = _firebase_options() or {}
         bridge.initialize(
-            options["api_key"], options["app_id"], options["project_id"], options["sender_id"]
+            options.get("api_key", ""), options.get("app_id", ""),
+            options.get("project_id", ""), options.get("sender_id", ""),
         )
         bridge.requestToken()
         token = str(bridge.getToken() or "").strip()
         if not token:
-            # The notification screen loads on a worker thread; allow Firebase time to
-            # generate an installation token without blocking the UI thread.
+            # Token generation runs in the background sync worker, not the UI thread.
             deadline = time.monotonic() + 3.0
             while time.monotonic() < deadline and not token:
                 time.sleep(0.25)
                 token = str(bridge.getToken() or "").strip()
-        if not token or token == _registered_token:
-            return bool(token)
+        if not token:
+            return False
+        account_key = str(user_id or "").strip()
+        installation_key = (account_key, token)
+        if account_key and installation_key == _registered_installation:
+            return True
         response = post_json(
             "/notifications/device-token",
             payload={"token": token, "platform": "android"},
         )
-        if isinstance(response, dict) and response.get("registered"):
-            _registered_token = token
-            return True
+        if isinstance(response, dict):
+            body = response.get("data") if isinstance(response.get("data"), dict) else response
+            status_code = int(response.get("status_code", 200) or 200)
+            if response.get("ok", True) is True and 200 <= status_code < 300 and body.get("registered") is True:
+                _registered_installation = installation_key if account_key else None
+                return True
+        return False
     except Exception:
         return False
-    return False

@@ -15,22 +15,28 @@ public final class CyberCashPushBridge {
     private static final String TOKEN_KEY = "fcm_token";
     private static final String CHANNEL_ID = "cyber_cash_account_updates";
     private static volatile FirebaseApp firebaseApp;
+    private static volatile Context appContext;
 
     private CyberCashPushBridge() {}
 
     public static synchronized void initialize(
             String apiKey, String appId, String projectId, String senderId) {
         try {
-            Context context = org.kivy.android.PythonActivity.mActivity.getApplicationContext();
-            if (apiKey == null || apiKey.isEmpty() || appId == null || appId.isEmpty()
-                    || projectId == null || projectId.isEmpty() || senderId == null || senderId.isEmpty()) {
-                return;
-            }
+            Context activity = org.kivy.android.PythonActivity.mActivity;
+            if (activity == null) return;
+            Context context = activity.getApplicationContext();
+            appContext = context;
+            createChannel(context);
             if (firebaseApp == null) {
                 try {
-                    // Prefer the default app prepared by FirebaseInitProvider from APK resources.
+                    // Prefer the default app prepared from android_res/values/firebase.xml.
                     firebaseApp = FirebaseApp.getInstance();
                 } catch (IllegalStateException notConfiguredByResources) {
+                    if (apiKey == null || apiKey.isEmpty() || appId == null || appId.isEmpty()
+                            || projectId == null || projectId.isEmpty()
+                            || senderId == null || senderId.isEmpty()) {
+                        return;
+                    }
                     FirebaseOptions options = new FirebaseOptions.Builder()
                             .setApiKey(apiKey)
                             .setApplicationId(appId)
@@ -40,7 +46,6 @@ public final class CyberCashPushBridge {
                     firebaseApp = FirebaseApp.initializeApp(context, options);
                 }
             }
-            createChannel(context);
         } catch (Exception ignored) {
             // Firebase setup is optional until the project configuration is installed.
         }
@@ -50,9 +55,10 @@ public final class CyberCashPushBridge {
         try {
             FirebaseApp app = firebaseApp;
             if (app == null) return;
-            FirebaseMessaging.getInstance().getToken().addOnCompleteListener(task -> {
+            FirebaseMessaging.getInstance(app).getToken().addOnCompleteListener(task -> {
                 if (!task.isSuccessful() || task.getResult() == null) return;
-                Context context = org.kivy.android.PythonActivity.mActivity.getApplicationContext();
+                Context context = appContext;
+                if (context == null) return;
                 SharedPreferences prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
                 prefs.edit().putString(TOKEN_KEY, task.getResult()).apply();
             });
@@ -62,7 +68,13 @@ public final class CyberCashPushBridge {
 
     public static String getToken() {
         try {
-            Context context = org.kivy.android.PythonActivity.mActivity.getApplicationContext();
+            Context context = appContext;
+            if (context == null) {
+                Context activity = org.kivy.android.PythonActivity.mActivity;
+                if (activity == null) return "";
+                context = activity.getApplicationContext();
+                appContext = context;
+            }
             return context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(TOKEN_KEY, "");
         } catch (Exception ignored) {
             return "";
@@ -72,10 +84,15 @@ public final class CyberCashPushBridge {
     private static void createChannel(Context context) {
         if (Build.VERSION.SDK_INT < 26) return;
         NotificationManager manager = (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
-        if (manager == null || manager.getNotificationChannel(CHANNEL_ID) != null) return;
-        NotificationChannel channel = new NotificationChannel(
-                CHANNEL_ID, "CYBER CASH account updates", NotificationManager.IMPORTANCE_DEFAULT);
-        channel.setDescription("Important account and wallet reminders");
+        if (manager == null) return;
+        NotificationChannel channel = manager.getNotificationChannel(CHANNEL_ID);
+        if (channel == null) {
+            channel = new NotificationChannel(
+                    CHANNEL_ID, "CYBER CASH alerts and reminders", NotificationManager.IMPORTANCE_DEFAULT);
+        } else {
+            channel.setName("CYBER CASH alerts and reminders");
+        }
+        channel.setDescription("Account activity, wallet alerts, and app updates");
         manager.createNotificationChannel(channel);
     }
 }

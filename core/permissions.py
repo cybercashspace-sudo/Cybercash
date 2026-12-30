@@ -8,10 +8,11 @@ except Exception:
     kivy_platform = ""
 
 try:
-    from android.permissions import Permission, request_permissions
+    from android.permissions import Permission, request_permissions, check_permission
 except Exception:
     Permission = None
     request_permissions = None
+    check_permission = None
 
 
 class PermissionManager:
@@ -54,5 +55,23 @@ class PermissionManager:
         return self.request(permissions)
 
     def request_notifications(self) -> bool:
+        if not self._is_android():
+            return True
+        try:
+            from jnius import autoclass
+            sdk_version = int(autoclass("android.os.Build$VERSION").SDK_INT)
+        except Exception:
+            return False
+        # Android 12 and earlier grant notification delivery without a runtime
+        # permission; Android 13+ requires this user-controlled permission.
+        if sdk_version < 33:
+            return True
         permission = getattr(Permission, "POST_NOTIFICATIONS", "android.permission.POST_NOTIFICATIONS")
+        try:
+            if check_permission is not None and check_permission(permission):
+                return True
+        except Exception:
+            pass
+        if request_permissions is None:
+            return False
         return self.request([permission])

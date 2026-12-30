@@ -240,7 +240,7 @@ class SettingsScreen(ActionScreen):
     is_admin_gate = BooleanProperty(False)
     biometric_enabled = BooleanProperty(False)
     role_badge = StringProperty("USER MODE")
-    app_version = StringProperty("Version 1.0.3")
+    app_version = StringProperty("Version 1.0.4")
 
     def on_kv_post(self, _base_widget):
         super().on_kv_post(_base_widget)

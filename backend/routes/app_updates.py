@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import hashlib
+import json
 import re
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
@@ -8,7 +10,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.database import get_db
 from backend.dependencies.auth import require_admin
-from backend.models import AppRelease, User
+from backend.models import AppRelease, User, UserNotification
+from backend.services.push_notifications import wake_push_notification_worker
 from backend.schemas.app_update import AppReleasePublish
 
 
@@ -75,6 +78,7 @@ async def publish_release(
         select(AppRelease).where(AppRelease.id == 1).with_for_update()
     )
     release = result.scalar_one_or_none()
+    should_notify_users = release is None
     if release is None:
         release = AppRelease(id=1)
         db.add(release)
@@ -87,14 +91,24 @@ async def publish_release(
                 status_code=status.HTTP_409_CONFLICT,
                 detail="Publish a version that is not older than the current release.",
             )
-        if payload.build_number == existing_build:
-            same_release = (
-                payload.version == release.version
-                and payload.apk_url == release.apk_url
-                and payload.release_notes == (release.release_notes or "")
+        if requested_version == existing_version and payload.build_number < existing_build:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Publish a build number that is not older than the current build.",
             )
-            if same_release:
-                return {"message": "This app update is already published.", "release": _release_payload(release)}
+        should_notify_users = (
+            requested_version > existing_version
+            or payload.build_number > existing_build
+            or payload.apk_url != release.apk_url
+            or payload.release_notes != (release.release_notes or "")
+            or not bool(release.is_active)
+        )
+        if not should_notify_users:
+            return {
+                "message": "This app update is already published.",
+                "release": _release_payload(release),
+                "notifications_queued": 0,
+            }
 
     release.version = payload.version
     release.build_number = payload.build_number
@@ -102,6 +116,55 @@ async def publish_release(
     release.release_notes = payload.release_notes
     release.is_active = True
     release.updated_by_user_id = admin.id
+
+    notifications_queued = 0
+    if should_notify_users:
+        # New links or release notes get a fresh reminder; the identical
+        # release snapshot remains idempotent across repeated publish calls.
+        release_fingerprint = hashlib.sha256(
+            json.dumps(
+                [payload.version, payload.build_number, payload.apk_url, payload.release_notes],
+                ensure_ascii=True,
+                separators=(",", ":"),
+            ).encode("utf-8")
+        ).hexdigest()[:24]
+        release_key = f"app-update:{release_fingerprint}"
+        existing_result = await db.execute(
+            select(UserNotification.user_id).where(
+                UserNotification.dedupe_key.like(f"{release_key}:%")
+            )
+        )
+        notified_user_ids = {int(row[0]) for row in existing_result.all()}
+        users_result = await db.execute(
+            select(User.id).where(
+                User.is_active.is_(True),
+                User.is_deleted.is_(False),
+            )
+        )
+        for row in users_result.all():
+            user_id = int(row[0])
+            if user_id in notified_user_ids:
+                continue
+            db.add(
+                UserNotification(
+                    user_id=user_id,
+                    notification_type="app_update",
+                    title="CYBER CASH update available",
+                    message=(
+                        f"Version {payload.version} is ready. Open CYBER CASH "
+                        "to review and download the update."
+                    ),
+                    dedupe_key=f"{release_key}:{user_id}",
+                )
+            )
+            notifications_queued += 1
+
     await db.commit()
     await db.refresh(release)
-    return {"message": "App update published.", "release": _release_payload(release)}
+    if notifications_queued:
+        wake_push_notification_worker()
+    return {
+        "message": "App update published.",
+        "release": _release_payload(release),
+        "notifications_queued": notifications_queued,
+    }

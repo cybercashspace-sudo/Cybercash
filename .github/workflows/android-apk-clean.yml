@@ -92,12 +92,27 @@ jobs:
             zlib1g-dev libncurses-dev libtinfo6 cmake libffi-dev libssl-dev \
             ccache
 
-      - name: Install Firebase Android client config when provided
+      - name: Install and validate Firebase Android client config
         env:
           CYBERCASH_GOOGLE_SERVICES_JSON_B64: ${{ secrets.CYBERCASH_GOOGLE_SERVICES_JSON_B64 }}
         run: |
           if [ -z "${CYBERCASH_GOOGLE_SERVICES_JSON_B64:-}" ]; then
-            echo "Firebase client config is not set; the APK will build without closed-app push registration."
+            python3 - <<'PY'
+          import sys
+          import xml.etree.ElementTree as ET
+          from pathlib import Path
+          path = Path("android_res/values/firebase.xml")
+          required = {"google_app_id", "google_api_key", "gcm_defaultSenderId", "project_id"}
+          try:
+              root = ET.parse(path).getroot()
+              values = {item.attrib.get("name"): (item.text or "").strip() for item in root.findall("string")}
+          except (OSError, ET.ParseError):
+              values = {}
+          if not all(values.get(key) and not values[key].startswith("REPLACE_") for key in required):
+              print("::error::Firebase Android client config is missing. Add CYBERCASH_GOOGLE_SERVICES_JSON_B64 to GitHub Actions or provide valid android_res/values/firebase.xml.")
+              sys.exit(1)
+          print("Using configured Firebase Android resources.")
+          PY
             exit 0
           fi
           mkdir -p android
