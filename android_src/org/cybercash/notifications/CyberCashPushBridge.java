@@ -55,7 +55,7 @@ public final class CyberCashPushBridge {
         try {
             FirebaseApp app = firebaseApp;
             if (app == null) return;
-            FirebaseMessaging.getInstance(app).getToken().addOnCompleteListener(task -> {
+            FirebaseMessaging.getInstance().getToken().addOnCompleteListener(task -> {
                 if (!task.isSuccessful() || task.getResult() == null) return;
                 Context context = appContext;
                 if (context == null) return;
