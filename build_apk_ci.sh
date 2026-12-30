@@ -308,6 +308,109 @@ if [ "${#artifacts[@]}" -eq 0 ]; then
   exit 1
 fi
 
+# Firebase Installations references this AndroidX DataStore class. Fail the
+# release build if D8/R8 leaves it out of DEX.
+for artifact in "${artifacts[@]}"; do
+  case "$artifact" in
+    *.apk)
+      dex_entries="$(unzip -Z1 "$artifact" | grep -E '^classes([0-9]+)?\.dex$' || true)"
+      if [ -z "$dex_entries" ]; then
+        echo "Release APK contains no DEX files: $artifact" >&2
+        exit 1
+      fi
+      datastore_class_found=0
+      while IFS= read -r dex_entry; do
+        if unzip -p "$artifact" "$dex_entry" | strings -a | grep -F 'androidx/datastore/preferences/PreferenceDataStoreDelegateKt' >/dev/null; then
+          datastore_class_found=1
+          break
+        fi
+      done <<< "$dex_entries"
+      if [ "$datastore_class_found" -ne 1 ]; then
+        echo "::error::Release APK is missing PreferenceDataStoreDelegateKt from DEX. Verify the explicit AndroidX DataStore artifact and shrinker rules." >&2
+        exit 1
+      fi
+      echo "Verified Firebase AndroidX DataStore delegate is packaged in DEX."
+      ;;
+    *.aab)
+      echo "Skipping APK DEX class check for Android App Bundle: $artifact"
+      ;;
+  esac
+done
+python3 - "${artifacts[@]}" <<'PY'
+import io
+import sys
+import tarfile
+import zipfile
+
+
+def has_module(names, module_name):
+    # private.tar stores package paths with slashes (screens/login.py).
+    path_module = module_name.replace(".", "/")
+    suffixes = (f"{module_name}.py", f"{module_name}.pyc", f"{path_module}.py", f"{path_module}.pyc")
+    return any(name.endswith(suffixes) for name in names)
+
+
+failures = []
+for artifact in sys.argv[1:]:
+    try:
+        with zipfile.ZipFile(artifact) as apk:
+            private_tar = apk.read("assets/private.tar")
+        with tarfile.open(fileobj=io.BytesIO(private_tar)) as archive:
+            names = set(archive.getnames())
+    except Exception as exc:
+        failures.append(f"{artifact}: unable to inspect assets/private.tar: {exc}")
+        continue
+
+    required_modules = ("main", "kivy_app", "screens.login", "screens.register", "screens.otp", "screens.reset_pin")
+    missing = [module for module in required_modules if not has_module(names, module)]
+    if missing:
+        failures.append(f"{artifact}: missing Android app module(s): {', '.join(missing)}")
+        continue
+
+    required_layouts = ("screens/login.kv", "screens/register.kv")
+    missing_layouts = [layout for layout in required_layouts if not any(name.endswith(layout) for name in names)]
+    if missing_layouts:
+        failures.append(f"{artifact}: missing auth layout(s): {', '.join(missing_layouts)}")
+        continue
+
+    print(f"Verified auth app modules and layouts in {artifact}: {', '.join(required_modules)}, {', '.join(required_layouts)}")
+
+if failures:
+    print("Android artifact validation failed:", file=sys.stderr)
+    for failure in failures:
+        print(f" - {failure}", file=sys.stderr)
+    sys.exit(1)
+PY
+
+cp -f "${artifacts[@]}" "$artifact_dir/"
+echo "Android artifacts copied to $artifact_dir:"
+for artifact in "${artifacts[@]}"; do
+  echo " - $artifact_dir/$(basename "$artifact")"
+done
+ || true)"
+      if [ -z "$dex_entries" ]; then
+        echo "Release APK contains no DEX files: $artifact" >&2
+        exit 1
+      fi
+      datastore_class_found=0
+      while IFS= read -r dex_entry; do
+        if unzip -p "$artifact" "$dex_entry" | strings -a | grep -F 'androidx/datastore/preferences/PreferenceDataStoreDelegateKt' >/dev/null; then
+          datastore_class_found=1
+          break
+        fi
+      done <<< "$dex_entries"
+      if [ "$datastore_class_found" -ne 1 ]; then
+        echo "::error::Release APK is missing PreferenceDataStoreDelegateKt from DEX. Check the explicit AndroidX DataStore Android dependency and release shrinker configuration."
+        exit 1
+      fi
+      echo "Verified Firebase AndroidX DataStore delegate is packaged in DEX."
+      ;;
+    *.aab)
+      echo "Skipping APK DEX class check for Android App Bundle: $artifact"
+      ;;
+  esac
+done
+
 python3 - "${artifacts[@]}" <<'PY'
 import io
 import sys
