@@ -32,6 +32,7 @@ copy_paths=(
   api
   assets
   android_src
+  android_res
   components
   core
   features
@@ -58,6 +59,11 @@ for path in "${copy_paths[@]}"; do
       "$path" "$app_src_dir/"
   fi
 done
+
+if [ ! -s "$app_src_dir/android_res/values/firebase.xml" ]; then
+  echo "Staged Android Firebase resources are missing. Validate Firebase config before building." >&2
+  exit 1
+fi
 
 # Trim backend-only helpers from the Android staging tree.
 rm -f \
