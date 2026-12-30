@@ -115,8 +115,33 @@ jobs:
           PY
             exit 0
           fi
-          mkdir -p android
-          printf '%s' "$CYBERCASH_GOOGLE_SERVICES_JSON_B64" | base64 --decode > android/google-services.json
+          set -euo pipefail
+          python3 - <<'PY'
+          import base64
+          import binascii
+          import json
+          import os
+          from pathlib import Path
+
+          raw = os.environ.get("CYBERCASH_GOOGLE_SERVICES_JSON_B64", "").strip()
+          if raw.startswith("{"):
+              payload = raw.encode("utf-8")
+          else:
+              encoded = "".join(raw.split())
+              try:
+                  payload = base64.b64decode(encoded, validate=True)
+              except (binascii.Error, ValueError):
+                  raise SystemExit("Firebase config secret must contain raw JSON or valid Base64-encoded JSON.")
+          try:
+              config = json.loads(payload.decode("utf-8-sig"))
+          except (UnicodeDecodeError, json.JSONDecodeError):
+              raise SystemExit("Firebase config secret is not valid JSON.")
+          if not isinstance(config, dict):
+              raise SystemExit("Firebase config secret must contain a JSON object.")
+          path = Path("android/google-services.json")
+          path.parent.mkdir(parents=True, exist_ok=True)
+          path.write_text(json.dumps(config), encoding="utf-8")
+          PY
           python3 - <<'PY'
           import json
           from pathlib import Path
