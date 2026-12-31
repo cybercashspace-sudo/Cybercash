@@ -184,6 +184,40 @@ git config --global --add safe.directory "$(pwd)/$p4a_dir" || true
 # Normalize the checkout to a real local branch so Buildozer keeps the patched recipe.
 git -C "$p4a_dir" checkout -B "$p4a_ref"
 
+
+patch_kotlin_gradle_plugin_for_datastore() {
+  python3 - "$p4a_dir" <<'PY'
+from pathlib import Path
+import sys
+
+template = (
+    Path(sys.argv[1])
+    / "pythonforandroid"
+    / "bootstraps"
+    / "common"
+    / "build"
+    / "templates"
+    / "build.tmpl.gradle"
+)
+source = template.read_text(encoding="utf-8")
+android_plugin = "        classpath 'com.android.tools.build:gradle:8.1.1'"
+kotlin_plugin = "        classpath 'org.jetbrains.kotlin:kotlin-gradle-plugin:1.9.22'"
+
+if kotlin_plugin in source:
+    print("Kotlin Gradle plugin workaround is already present.")
+elif android_plugin in source:
+    template.write_text(
+        source.replace(android_plugin, kotlin_plugin + "\\n" + android_plugin, 1),
+        encoding="utf-8",
+    )
+    print("Added Kotlin Gradle plugin workaround for Firebase AndroidX DataStore.")
+else:
+    raise SystemExit("Pinned p4a Gradle template changed; refusing an unsafe patch.")
+PY
+}
+
+patch_kotlin_gradle_plugin_for_datastore
+
 patch_sdl2_image_recipe() {
   python3 - "$p4a_dir" <<'PY'
 from pathlib import Path
