@@ -185,38 +185,49 @@ git config --global --add safe.directory "$(pwd)/$p4a_dir" || true
 git -C "$p4a_dir" checkout -B "$p4a_ref"
 
 
-patch_kotlin_gradle_plugin_for_datastore() {
+patch_firebase_gradle_compatibility() {
   python3 - "$p4a_dir" <<'PY'
 from pathlib import Path
 import sys
 
-template = (
-    Path(sys.argv[1])
-    / "pythonforandroid"
-    / "bootstraps"
-    / "common"
-    / "build"
-    / "templates"
-    / "build.tmpl.gradle"
-)
-source = template.read_text(encoding="utf-8")
-android_plugin = "        classpath 'com.android.tools.build:gradle:8.1.1'"
-kotlin_plugin = "        classpath 'org.jetbrains.kotlin:kotlin-gradle-plugin:1.9.22'"
+root = Path(sys.argv[1])
+template = root / "pythonforandroid" / "bootstraps" / "common" / "build" / "templates" / "build.tmpl.gradle"
+wrapper = root / "pythonforandroid" / "bootstraps" / "common" / "build" / "gradle" / "wrapper" / "gradle-wrapper.properties"
 
-if kotlin_plugin in source:
-    print("Kotlin Gradle plugin workaround is already present.")
-elif android_plugin in source:
-    template.write_text(
-        source.replace(android_plugin, kotlin_plugin + "\n" + android_plugin, 1),
-        encoding="utf-8",
-    )
-    print("Added Kotlin Gradle plugin workaround for Firebase AndroidX DataStore.")
-else:
-    raise SystemExit("Pinned p4a Gradle template changed; refusing an unsafe patch.")
+source = template.read_text(encoding="utf-8")
+old_agp = "        classpath 'com.android.tools.build:gradle:8.1.1'"
+new_agp = "        classpath 'com.android.tools.build:gradle:8.4.2'"
+legacy_kotlin = "        classpath 'org.jetbrains.kotlin:kotlin-gradle-plugin:1.9.22'"
+
+if new_agp not in source:
+    if old_agp not in source:
+        raise SystemExit("Pinned p4a Android Gradle Plugin line changed; refusing an unsafe patch.")
+    source = source.replace(old_agp, new_agp, 1)
+if legacy_kotlin in source:
+    source = source.replace(legacy_kotlin + "\n", "", 1)
+template.write_text(source, encoding="utf-8")
+
+wrapper_text = wrapper.read_text(encoding="utf-8")
+url_lines = [line for line in wrapper_text.splitlines() if line.startswith("distributionUrl=")]
+if len(url_lines) != 1:
+    raise SystemExit("Pinned p4a Gradle wrapper has an unexpected distributionUrl.")
+old_url = "gradle-8.0.2-all.zip"
+new_url = "gradle-8.6-all.zip"
+if new_url not in url_lines[0]:
+    if old_url not in url_lines[0]:
+        raise SystemExit("Pinned p4a Gradle wrapper version changed; refusing an unsafe patch.")
+    wrapper_text = wrapper_text.replace(old_url, new_url, 1)
+    wrapper.write_text(wrapper_text, encoding="utf-8")
+
+if new_agp not in template.read_text(encoding="utf-8"):
+    raise SystemExit("Android Gradle Plugin update did not persist.")
+if new_url not in wrapper.read_text(encoding="utf-8"):
+    raise SystemExit("Gradle wrapper update did not persist.")
+print("Configured Android Gradle Plugin 8.4.2 with Gradle 8.6 for Firebase DataStore.")
 PY
 }
 
-patch_kotlin_gradle_plugin_for_datastore
+patch_firebase_gradle_compatibility
 
 # Discard only the generated app distribution so the patched Gradle template
 # is rendered even when GitHub restores an older Buildozer cache.
