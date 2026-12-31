@@ -84,13 +84,27 @@ jobs:
             ${{ runner.os }}-buildozer-
 
       - name: Install Ubuntu build dependencies
+        env:
+          DEBIAN_FRONTEND: noninteractive
         run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            build-essential git rsync zip unzip openjdk-17-jdk \
-            autoconf libtool pkg-config libsqlite3-dev lld \
-            zlib1g-dev libncurses-dev libtinfo6 cmake libffi-dev libssl-dev \
-            ccache
+          set -euo pipefail
+          apt_with_timeout() {
+            sudo -n timeout --signal=TERM --kill-after=30s 20m apt-get "$@"
+          }
+          apt_with_timeout \
+            -o Acquire::Retries=3 \
+            -o Acquire::http::Timeout=60 \
+            -o Acquire::https::Timeout=60 \
+            update
+          apt_with_timeout \
+            -o Acquire::Retries=3 \
+            -o Acquire::http::Timeout=60 \
+            -o Acquire::https::Timeout=60 \
+            install -y --no-install-recommends \
+              build-essential git rsync zip unzip \
+              autoconf libtool pkg-config libsqlite3-dev lld \
+              zlib1g-dev libncurses-dev libtinfo6 cmake libffi-dev libssl-dev \
+              ccache
 
       - name: Install and validate Firebase Android client config
         env:
