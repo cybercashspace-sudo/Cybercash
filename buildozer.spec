@@ -14,7 +14,7 @@ android.numeric_version = 6
 requirements = python3,kivy,kivymd==1.2.0,requests,charset-normalizer,Pillow,python-dotenv,pyjnius
 android.add_src = android_src/org/cybercash/security,android_src/org/cybercash/notifications
 android.add_resources = android_res
-android.gradle_dependencies = androidx.datastore:datastore-preferences-android:1.1.7,com.google.firebase:firebase-messaging:26.0.3
+android.gradle_dependencies = com.google.firebase:firebase-messaging:25.0.1
 p4a.url = https://github.com/kivy/python-for-android.git
 p4a.branch = v2024.01.21
 orientation = portrait

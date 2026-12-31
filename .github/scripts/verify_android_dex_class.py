@@ -1,12 +1,16 @@
 #!/usr/bin/env python3
-"""Fail Android APK validation unless Firebase's DataStore class is defined in DEX."""
+"""Validate Firebase messaging classes and unresolved DataStore references in APK DEX."""
 from __future__ import annotations
 
 import struct
 import sys
 import zipfile
 
-TARGET = "Landroidx/datastore/preferences/PreferenceDataStoreDelegateKt;"
+DATASTORE_TYPE = b"Landroidx/datastore/preferences/PreferenceDataStoreDelegateKt;"
+REQUIRED_FCM_TYPES = {
+    b"Lcom/google/firebase/messaging/FirebaseMessaging;",
+    b"Lcom/google/firebase/messaging/FirebaseMessagingService;",
+}
 
 
 def read_u32(data: bytes, offset: int) -> int:
@@ -15,7 +19,7 @@ def read_u32(data: bytes, offset: int) -> int:
     return struct.unpack_from("<I", data, offset)[0]
 
 
-def read_uleb128(data: bytes, offset: int) -> tuple[int, int]:
+def read_uleb128(data: bytes, offset: int) -> int:
     value = 0
     shift = 0
     for _ in range(5):
@@ -25,13 +29,13 @@ def read_uleb128(data: bytes, offset: int) -> tuple[int, int]:
         offset += 1
         value |= (byte & 0x7F) << shift
         if byte < 0x80:
-            return value, offset
+            return value
         shift += 7
     raise ValueError("DEX string length is invalid")
 
 
-def class_descriptors(dex: bytes) -> set[str]:
-    if len(dex) < 112 or not dex.startswith(b"dex\n"):
+def read_dex_types(dex: bytes) -> tuple[set[bytes], set[bytes]]:
+    if len(dex) < 112 or not dex.startswith(b"dex\\n"):
         raise ValueError("invalid or truncated DEX file")
     if read_u32(dex, 36) != 112:
         raise ValueError("unsupported DEX header size")
@@ -46,28 +50,47 @@ def class_descriptors(dex: bytes) -> set[str]:
     if class_off + class_count * 32 > len(dex):
         raise ValueError("DEX class table is outside the file")
 
-    def string_at(index: int) -> str:
+    strings: dict[int, bytes] = {}
+
+    def string_at(index: int) -> bytes:
         if index >= string_count:
             raise ValueError("DEX string index is outside the table")
-        data_off = read_u32(dex, string_off + index * 4)
-        _, start = read_uleb128(dex, data_off)
-        end = dex.find(b"\0", start)
-        if end < 0:
-            raise ValueError("DEX string is not terminated")
-        return dex[start:end].decode("ascii")
+        if index not in strings:
+            data_off = read_u32(dex, string_off + index * 4)
+            start = data_off
+            read_uleb128(dex, start)
+            while start < len(dex) and dex[start] < 0x80:
+                start += 1
+            # Re-read the length prefix to locate the start of modified UTF-8 data.
+            prefix = data_off
+            while prefix < len(dex):
+                current = dex[prefix]
+                prefix += 1
+                if current < 0x80:
+                    break
+            end = dex.find(b"\\0", prefix)
+            if end < 0:
+                raise ValueError("DEX string is not terminated")
+            strings[index] = dex[prefix:end]
+        return strings[index]
 
-    types = [read_u32(dex, type_off + i * 4) for i in range(type_count)]
+    type_string_indexes = [
+        read_u32(dex, type_off + i * 4) for i in range(type_count)
+    ]
+    types = [string_at(index) for index in type_string_indexes]
     defined = set()
     for i in range(class_count):
         descriptor_index = read_u32(dex, class_off + i * 32)
         if descriptor_index >= len(types):
             raise ValueError("DEX class descriptor index is invalid")
-        defined.add(string_at(types[descriptor_index]))
-    return defined
+        defined.add(types[descriptor_index])
+    return set(types), defined
 
 
-def apk_defines(apk_path: str) -> bool:
-    with zipfile.ZipFile(apk_path) as archive:
+def inspect_apk(path: str) -> tuple[set[bytes], set[bytes]]:
+    referenced: set[bytes] = set()
+    defined: set[bytes] = set()
+    with zipfile.ZipFile(path) as archive:
         dex_names = sorted(
             name for name in archive.namelist()
             if name == "classes.dex"
@@ -75,7 +98,11 @@ def apk_defines(apk_path: str) -> bool:
         )
         if not dex_names:
             raise ValueError("APK contains no DEX files")
-        return any(TARGET in class_descriptors(archive.read(name)) for name in dex_names)
+        for name in dex_names:
+            refs, defs = read_dex_types(archive.read(name))
+            referenced.update(refs)
+            defined.update(defs)
+    return referenced, defined
 
 
 def main(paths: list[str]) -> int:
@@ -85,10 +112,19 @@ def main(paths: list[str]) -> int:
     failures = []
     for path in paths:
         try:
-            if apk_defines(path):
-                print(f"Verified Firebase DataStore class definition in {path}")
+            referenced, defined = inspect_apk(path)
+            missing_fcm = REQUIRED_FCM_TYPES - defined
+            if missing_fcm:
+                names = ", ".join(
+                    item.decode("ascii") for item in sorted(missing_fcm)
+                )
+                failures.append(f"{path}: missing Firebase class definition(s): {names}")
+            elif DATASTORE_TYPE in referenced and DATASTORE_TYPE not in defined:
+                failures.append(
+                    f"{path}: Firebase references DataStore but its class definition is missing"
+                )
             else:
-                failures.append(f"{path}: required class is referenced or absent, not defined")
+                print(f"Verified Firebase messaging classes and DataStore references in {path}")
         except (OSError, ValueError, zipfile.BadZipFile, struct.error) as exc:
             failures.append(f"{path}: unable to validate DEX: {exc}")
     if failures:

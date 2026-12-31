@@ -187,7 +187,7 @@ jobs:
           PIP_DISABLE_PIP_VERSION_CHECK: "1"
         run: bash ./build_apk_ci.sh
 
-      - name: Verify Firebase DataStore class is defined in release APK
+      - name: Verify Firebase classes and unresolved DataStore references
         run: |
           set -euo pipefail
           mapfile -t apks < <(find bin -maxdepth 1 -type f -name '*-release.apk' -print)
