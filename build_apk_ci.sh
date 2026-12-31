@@ -218,6 +218,35 @@ PY
 
 patch_kotlin_gradle_plugin_for_datastore
 
+# Discard only the generated app distribution so the patched Gradle template
+# is rendered even when GitHub restores an older Buildozer cache.
+arch_suffix="$(python3 - <<'PY'
+from configparser import ConfigParser
+from pathlib import Path
+
+spec = ConfigParser()
+spec.read(Path("buildozer.spec"), encoding="utf-8")
+archs = spec.get("app", "android.archs", fallback="")
+values = [value.strip() for value in archs.split(",") if value.strip()]
+if not values:
+    raise SystemExit("buildozer.spec is missing android.archs")
+print("_".join(values))
+PY
+)"
+cached_dist="$p4a_parent_dir/build-$arch_suffix/dists/cybercash"
+case "$cached_dist" in
+  "$p4a_parent_dir"/build-*/dists/cybercash)
+    if [ -d "$cached_dist" ]; then
+      echo "Removing stale generated Android distribution to apply the patched Gradle template."
+      rm -rf "$cached_dist"
+    fi
+    ;;
+  *)
+    echo "Refusing to remove unexpected Buildozer distribution path: $cached_dist" >&2
+    exit 1
+    ;;
+esac
+
 patch_sdl2_image_recipe() {
   python3 - "$p4a_dir" <<'PY'
 from pathlib import Path
