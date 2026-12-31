@@ -62,9 +62,44 @@ class TransactionController:
             or metadata.get("payment_reference")
             or ""
         ).strip()
+        transaction_type = str(payload.get("type") or payload.get("transaction_type") or "Transaction").strip()
+        friendly_titles = {
+            "FUNDING": "Deposit",
+            "DEPOSIT": "Deposit",
+            "AGENT_DEPOSIT": "Agent deposit",
+            "AGENT_WITHDRAWAL": "Agent withdrawal",
+            "AIRTIME": "Airtime purchase",
+            "AIRTIME_PURCHASE": "Airtime purchase",
+            "DATA": "Data bundle purchase",
+            "DATA_PURCHASE": "Data bundle purchase",
+            "TRANSFER": "Wallet transfer",
+            "ESCROW_CREATE": "Escrow created",
+            "ESCROW_RELEASE": "Escrow released",
+            "ESCROW_FEE": "Escrow fee",
+            "CARD_LOAD": "Card top up",
+            "VIRTUAL_CARD_LOAD": "Card top up",
+            "CARD_WITHDRAW": "Card withdrawal",
+            "VIRTUAL_CARD_WITHDRAWAL": "Card withdrawal",
+            "CARD_SPEND": "Card purchase",
+            "VIRTUAL_CARD_ISSUANCE_FEE": "Card issuance fee",
+            "BTC_DEPOSIT": "Bitcoin deposit",
+            "BTC_WITHDRAW": "Bitcoin withdrawal",
+            "LOAN_DISBURSE": "Loan disbursement",
+            "LOAN_REPAY": "Loan repayment",
+            "INVESTMENT_CREATE": "Investment deposit",
+            "INVESTMENT_PAYOUT": "Investment payout",
+            "MOBILE_MONEY": "Mobile money withdrawal",
+        }
+        normalized_type = transaction_type.upper().replace("-", "_").replace(" ", "_")
+        title = friendly_titles.get(
+            normalized_type,
+            transaction_type.replace("_", " ").replace("-", " ").title(),
+        )
+
         return {
             "transaction_id": str(payload.get("id") or payload.get("transaction_id") or "").strip(),
-            "type": str(payload.get("type") or payload.get("transaction_type") or "Transaction").strip(),
+            "type": transaction_type,
+            "title": title,
             "amount": amount_value,
             "amount_text": f"{'+' if amount_value >= 0 else '-'} GH\u20b5 {abs(amount_value):,.2f}",
             "currency": str(payload.get("currency") or "GHS").strip(),

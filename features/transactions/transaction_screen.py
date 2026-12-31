@@ -167,6 +167,13 @@ class TransactionScreen(RefreshableScreenMixin, ResponsiveScreen):
         self.has_more = len(rows) >= int(self.page_size)
         self._before_id = self._oldest_transaction_id()
         self.apply_view_filters()
+        history_scope = "agent activity" if self._history_is_agent else "wallet activity"
+        if self.has_more:
+            self.history_subtitle = (
+                f"{len(self._all_transactions)} records loaded; older {history_scope} is available"
+            )
+        else:
+            self.history_subtitle = f"All available {history_scope} is loaded"
         if page <= 1:
             self._complete_refresh("Transactions refreshed.")
         else:
@@ -186,6 +193,9 @@ class TransactionScreen(RefreshableScreenMixin, ResponsiveScreen):
             self.show_message("Unable to refresh transactions.")
             return
         self._finish_loading()
+        self.show_message(
+            "Unable to load older transactions. Your loaded history is still available. Please try again."
+        )
 
     def _finish_loading(self):
         self.loading = False
@@ -275,39 +285,50 @@ class TransactionScreen(RefreshableScreenMixin, ResponsiveScreen):
             fee_value = float(row.get("fee")) if row.get("fee") is not None else None
         except (TypeError, ValueError, OverflowError):
             fee_value = None
-        fee_text = f"{currency} {abs(fee_value):,.2f}" if fee_value is not None else "Not provided"
-        return {
-            "Username": self._compact_detail(username, "Account holder"),
-            "Sender": self._compact_detail(sender_name),
-            "Receiver": self._compact_detail(receiver_name),
-            "Sender Number": self._compact_detail(sender_number),
-            "Receiver Number": self._compact_detail(receiver_number),
-            "MoMo Number": self._compact_detail(momo),
-            "Type and Amount": f"{self._compact_detail(row.get('type'), 'Transaction', 60)} - {amount_text}",
-            "Fee": fee_text,
-            "Time and Date": self._format_transaction_time(row.get("created_at", "")),
-            "Reference": self._compact_detail(row.get("reference")),
+        details = {
+            "Transaction": f"{self._compact_detail(row.get('title') or row.get('type'), 'Transaction', 60)} - {amount_text}",
             "Status": self._compact_detail(row.get("status"), "Unknown", 40),
+            "Date and time": self._format_transaction_time(row.get("created_at", "")),
+            "Reference": self._compact_detail(row.get("reference")),
         }
+        if str(row.get("type") or "").strip().upper() == "TRANSFER" and username:
+            details["Username"] = self._compact_detail(username)
+        if fee_value is not None:
+            details["Fee"] = f"{currency} {abs(fee_value):,.2f}"
+        description = self._compact_detail(row.get("description"), "", 160)
+        if description:
+            details["Details"] = description
+        direction_label = {
+            "credit": "Money in",
+            "in": "Money in",
+            "incoming": "Money in",
+            "received": "Money in",
+            "debit": "Money out",
+            "out": "Money out",
+            "outgoing": "Money out",
+            "sent": "Money out",
+            "withdrawal": "Money out",
+        }.get(str(row.get("direction") or "").strip().lower())
+        if direction_label:
+            details["Direction"] = direction_label
+        if sender_name:
+            details["Sender"] = sender_name
+        if sender_number:
+            details["Sender Number"] = sender_number
+        if receiver_name:
+            details["Receiver"] = receiver_name
+        if receiver_number:
+            details["Receiver Number"] = receiver_number
+        if str(row.get("type") or "").strip().upper() == "TRANSFER" and momo:
+            details["MoMo Number"] = self._compact_detail(momo)
+        return details
 
     def show_transaction_details(self, detail_fields: dict):
         if not isinstance(detail_fields, dict):
             return
         message = "\n\n".join(
             f"{label}: {self._compact_detail(detail_fields.get(label), 'Not available')}"
-            for label in (
-                "Username",
-                "Sender",
-                "Receiver",
-                "Sender Number",
-                "Receiver Number",
-                "MoMo Number",
-                "Type and Amount",
-                "Fee",
-                "Time and Date",
-                "Reference",
-                "Status",
-            )
+            for label in detail_fields
         )
         show_message_dialog(self, title="Transaction details", message=message, close_label="Done")
 
@@ -338,9 +359,9 @@ class TransactionScreen(RefreshableScreenMixin, ResponsiveScreen):
         self.show_empty_state = not self.loading
         if query or active_filter != "all":
             self.empty_state_title = "No matching transactions"
-            self.empty_state_message = (
-                "Try a broader search or clear the filter to see all activity."
-            )
+            self.empty_state_message = "Try a broader search or clear the filter to see all activity."
+            if self.has_more:
+                self.empty_state_message += " Load older transactions to search earlier records."
         else:
             self.empty_state_title = "No transactions yet"
             self.empty_state_message = (

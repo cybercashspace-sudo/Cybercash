@@ -134,7 +134,7 @@
                     AppTextField:
                         id: search
                         hint_text: "Search transactions"
-                        helper_text: "Type a reference, amount, or description"
+                        helper_text: "Search loaded records by reference, amount, or name"
                         helper_text_mode: "on_focus"
                         icon_left: "magnify"
                         on_text: root.search_query = self.text
@@ -223,3 +223,12 @@
                             height: self.minimum_height
                             orientation: "vertical"
                             spacing: dp(10)
+
+                    AppButton:
+                        id: load_older_button
+                        text: "Load older transactions" if root.has_more else ("All transaction records loaded" if root.has_transactions else "No transaction records")
+                        variant: "secondary"
+                        size_hint_y: None
+                        height: dp(44)
+                        disabled: root.loading or not root.has_more
+                        on_release: root.load_more()
