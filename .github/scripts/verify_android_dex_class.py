@@ -35,7 +35,7 @@ def read_uleb128(data: bytes, offset: int) -> int:
 
 
 def read_dex_types(dex: bytes) -> tuple[set[bytes], set[bytes]]:
-    if len(dex) < 112 or not dex.startswith(b"dex\\n"):
+    if len(dex) < 112 or not dex.startswith(b"dex\n"):
         raise ValueError("invalid or truncated DEX file")
     if read_u32(dex, 36) != 112:
         raise ValueError("unsupported DEX header size")
@@ -57,18 +57,19 @@ def read_dex_types(dex: bytes) -> tuple[set[bytes], set[bytes]]:
             raise ValueError("DEX string index is outside the table")
         if index not in strings:
             data_off = read_u32(dex, string_off + index * 4)
-            start = data_off
-            read_uleb128(dex, start)
-            while start < len(dex) and dex[start] < 0x80:
-                start += 1
-            # Re-read the length prefix to locate the start of modified UTF-8 data.
+            # DEX string_data_item starts with a UTF-16 length encoded as ULEB128.
+            # Skip that prefix, then read modified UTF-8 through its NUL terminator.
             prefix = data_off
-            while prefix < len(dex):
+            for _ in range(5):
+                if prefix >= len(dex):
+                    raise ValueError("DEX string length is truncated")
                 current = dex[prefix]
                 prefix += 1
                 if current < 0x80:
                     break
-            end = dex.find(b"\\0", prefix)
+            else:
+                raise ValueError("DEX string length is invalid")
+            end = dex.find(b"\0", prefix)
             if end < 0:
                 raise ValueError("DEX string is not terminated")
             strings[index] = dex[prefix:end]
