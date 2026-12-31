@@ -207,7 +207,7 @@ if kotlin_plugin in source:
     print("Kotlin Gradle plugin workaround is already present.")
 elif android_plugin in source:
     template.write_text(
-        source.replace(android_plugin, kotlin_plugin + "\\n" + android_plugin, 1),
+        source.replace(android_plugin, kotlin_plugin + "\n" + android_plugin, 1),
         encoding="utf-8",
     )
     print("Added Kotlin Gradle plugin workaround for Firebase AndroidX DataStore.")
